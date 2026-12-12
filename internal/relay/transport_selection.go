@@ -19,6 +19,10 @@ const (
 	minimumTransportQueueBytes = 16 * 1024
 	// transportQueueHorizon limits ordinary queued admission independently from committed feedback credit.
 	transportQueueHorizon = 50 * time.Millisecond
+
+	// transportDemandInterval bounds the sample of new traffic used to restart capacity discovery.
+	transportDemandInterval = time.Second
+
 	// transportProbeInterval bounds redundant discovery traffic on established paths.
 	transportProbeInterval = 30 * time.Second
 	// minimumTransportProbeDuration lets a high-delay path grow beyond its initial flight.
@@ -71,10 +75,14 @@ func (s *Scheduler) selectTransportCandidates(lanes map[protocol.LaneID]*schedul
 				continue
 			}
 			faster := candidate.deliveryRate > saturatingAdd(primary.deliveryRate, primary.deliveryRate/4)
-			if !faster || !candidate.canAcceptTransport(frameBytes) {
+			if !faster {
 				continue
 			}
-			score := candidate.score(frameBytes)
+			queued, retained, ok := candidate.transportBacklog(frameBytes)
+			if !ok {
+				continue
+			}
+			score := candidate.scoreBacklog(frameBytes, queued, retained)
 			if score >= maximumScore {
 				continue
 			}
@@ -122,10 +130,46 @@ func (s *Scheduler) transportLaneOrder(lanes map[protocol.LaneID]*scheduledLane)
 	return s.transportOrder
 }
 
-// canAcceptTransport bounds unsent work without charging committed flight against the queued budget.
+// canAcceptTransport reports whether the lane can accept one transport frame.
 func (l *scheduledLane) canAcceptTransport(frameBytes uint64) bool {
-	limit := max(uint64(minimumTransportQueueBytes), l.deliveryRate/uint64(time.Second/transportQueueHorizon))
-	return l.registration.Store.canAcceptQueued(frameBytes, limit)
+	_, _, ok := l.transportBacklog(frameBytes)
+	return ok
+}
+
+// transportBacklog bounds unsent work without charging committed flight against the queued budget.
+func (l *scheduledLane) transportBacklog(frameBytes uint64) (queued, retained uint64, ok bool) {
+	return l.registration.Store.transportBacklog(frameBytes, l.transportQueueLimit())
+}
+
+// transportQueueLimit returns the ordinary unsent byte budget at the current delivery rate.
+func (l *scheduledLane) transportQueueLimit() uint64 {
+	return max(uint64(minimumTransportQueueBytes), l.deliveryRate/uint64(time.Second/transportQueueHorizon))
+}
+
+// recordTransportDemand counts newly assigned nonempty transport frames in one-second samples.
+func (s *Scheduler) recordTransportDemand(frameBytes uint64, now time.Time) {
+	if now.Sub(s.transportDemandStart) >= transportDemandInterval {
+		s.transportDemandStart = now
+		s.transportDemandBytes = 0
+	}
+	s.transportDemandBytes = min(baseTransportProbeBytes, s.transportDemandBytes+frameBytes)
+	s.lastTransportAt = now
+}
+
+// canRefreshTransportProbe avoids spending a new discovery period on isolated traffic.
+// A blocked packet signals pressure even if a slow primary cannot fill one queue budget in a second.
+func (s *Scheduler) canRefreshTransportProbe(primary *scheduledLane, now time.Time, reserveBytes uint64) bool {
+	if s.lastTransportAt.IsZero() || now.Sub(s.lastTransportAt) > transportDemandInterval {
+		return false
+	}
+	if reserveBytes > 0 {
+		return true
+	}
+	required := uint64(minimumTransportQueueBytes)
+	if primary != nil {
+		required = min(baseTransportProbeBytes, primary.transportQueueLimit())
+	}
+	return s.transportDemandBytes >= required
 }
 
 // probePadding supplies immutable payload storage shared by capacity probes.
@@ -159,6 +203,7 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		return false
 	}
 	primary := lanes[preferred]
+	refresh := s.canRefreshTransportProbe(primary, now, reserveBytes)
 	var groups map[protocol.PathGroupID]*scheduledLane
 	var probe, boosted *scheduledLane
 	for _, candidate := range lanes {
@@ -172,8 +217,7 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		if active && saturatingAdd(candidate.probeBytes, protocol.ProbeFrameSize) > candidate.probeByteLimit {
 			continue
 		}
-		if !active && (now.Before(candidate.nextProbeAt) || !candidate.nextProbeAt.IsZero() &&
-			(s.lastTransportAt.IsZero() || now.Sub(s.lastTransportAt) > time.Second)) {
+		if !active && (now.Before(candidate.nextProbeAt) || !candidate.nextProbeAt.IsZero() && !refresh) {
 			continue
 		}
 		packets, retained := candidate.registration.Store.backlog()
@@ -262,7 +306,7 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		}
 		probe.probeByteLimit = byteBudget
 		probe.probeUntil = deadline
-		probe.nextProbeAt = deadline.Add(transportProbeInterval)
+		deferGroupProbes(lanes, probe.registration.PathGroupID, deadline.Add(transportProbeInterval))
 	}
 	return progressed
 }
@@ -335,19 +379,26 @@ func probeRepresentativeBetter(candidate, current *scheduledLane, preferred prot
 		candidate.registration.LaneID < current.registration.LaneID
 }
 
-// recordTransportAssignment commits discovery state only after a successful store transfer.
-func (s *Scheduler) recordTransportAssignment(lanes map[protocol.LaneID]*scheduledLane, previous protocol.LaneID,
+// deferGroupProbes prevents a newly elected representative from starting another period on the same path.
+func deferGroupProbes(lanes map[protocol.LaneID]*scheduledLane, group protocol.PathGroupID, until time.Time) {
+	for _, lane := range lanes {
+		if lane.registration.PathGroupID == group && lane.nextProbeAt.Before(until) {
+			lane.nextProbeAt = until
+		}
+	}
+}
+
+// recordTransportPrimary updates discovery cooldowns and the hold interval when the primary changes.
+func (s *Scheduler) recordTransportPrimary(lanes map[protocol.LaneID]*scheduledLane, previous protocol.LaneID,
 	lane *scheduledLane, now time.Time) {
-	s.lastTransportAt = now
 	if previous == lane.registration.LaneID {
 		return
 	}
-	if old := lanes[previous]; old != nil && !now.Before(old.probeUntil) {
-		old.nextProbeAt = now.Add(transportProbeInterval)
+	next := now.Add(transportProbeInterval)
+	if old := lanes[previous]; old != nil && old.registration.PathGroupID != lane.registration.PathGroupID {
+		deferGroupProbes(lanes, old.registration.PathGroupID, next)
 	}
-	if !now.Before(lane.probeUntil) {
-		lane.nextProbeAt = now.Add(transportProbeInterval)
-	}
+	deferGroupProbes(lanes, lane.registration.PathGroupID, next)
 	hold := minimumTransportHoldDuration
 	if lane.rttMicros < uint64(maximumTransportHoldDuration/time.Microsecond)/4 {
 		hold = max(hold, time.Duration(lane.rttMicros*4)*time.Microsecond)
@@ -371,10 +422,18 @@ func (l *scheduledLane) probeWindowBytes(reserveBytes uint64) uint64 {
 func (l *scheduledLane) probeAllowance(reserveBytes uint64) (uint64, bool) {
 	window := l.deliveryWindowBytes()
 	single := !l.rateObserved || window < minimumDeliveryWindow+2*protocol.ProbeFrameSize
-	if !single && reserveBytes == 0 {
+	// Reserve pending traffic against the normal window, independently of the startup padding cap.
+	if reserveBytes > 0 {
+		window -= min(window, reserveBytes)
+	} else if !single {
 		window = min(uint64(l.registration.Store.limits.Bytes), saturatingAdd(window, window-minimumDeliveryWindow))
 	}
-	return window - min(window, reserveBytes), single
+	// The first sample can consume a full token bucket at line rate. Finish one startup window before
+	// expanding padding credit. A partial final frame must still leave room for one whole probe.
+	if !single && l.lastDataBytes > 0 && l.lastDataBytes < initialDeliveryWindow {
+		window = min(window, max(minimumDeliveryWindow, initialDeliveryWindow-l.lastDataBytes))
+	}
+	return window, single
 }
 
 // deliveryWindowBytes bounds committed-unreported flight by four recent feedback cycles and a small sampling allowance.

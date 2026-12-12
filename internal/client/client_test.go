@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	neturl "net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -785,16 +786,11 @@ func TestRawTCPRelayBindsBeforeDial(t *testing.T) {
 }
 
 func TestInitialSessionRecoversAcrossAttempts(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	listener.Close()
+	listener := newOutageListener(t)
 	endpoint, stopTarget := startEchoTarget(t)
 	defer stopTarget()
 	token := []byte("test-token")
-	config := clientConfig(t, "tcp://"+address, endpoint, token, nil)
+	config := clientConfig(t, "tcp://"+listener.Addr().String(), endpoint, token, nil)
 	config.SessionAttemptTimeout = 100 * time.Millisecond
 	instance, err := client.Start(context.Background(), config)
 	if err != nil {
@@ -803,14 +799,11 @@ func TestInitialSessionRecoversAcrossAttempts(t *testing.T) {
 	defer instance.Close()
 	result := make(chan error, 1)
 	go func() { result <- instance.Wait() }()
+	dropConnectionsFor(t, listener, 5*config.SessionAttemptTimeout)
 	select {
 	case err := <-result:
 		t.Fatalf("client stopped during initial outage: %v", err)
-	case <-time.After(5 * config.SessionAttemptTimeout):
-	}
-	listener, err = net.Listen("tcp", address)
-	if err != nil {
-		t.Fatal(err)
+	default:
 	}
 	serverInstance := newServer(t, token, []netip.AddrPort{endpoint})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -835,6 +828,26 @@ func TestInitialSessionRecoversAcrossAttempts(t *testing.T) {
 	instance.Close()
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Wait() after recovery and cancellation = %v", err)
+	}
+}
+
+func dropConnectionsFor(t *testing.T, listener *net.TCPListener, duration time.Duration) {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(duration)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		connection, err := listener.Accept()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		connection.Close()
+	}
+	if err := listener.SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -962,30 +975,28 @@ func TestRuntimeSessionReplacementOutlivesSessionAttemptTimeout(t *testing.T) {
 	defer stopTarget()
 	token := []byte("a-sufficiently-long-test-authentication-token")
 	firstServer := newServer(t, token, []netip.AddrPort{target})
-	firstListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := firstListener.Addr().String()
+	listener := newOutageListener(t)
 	firstContext, stopFirst := context.WithCancel(context.Background())
+	defer stopFirst()
 	firstDone := make(chan error, 1)
-	go func() { firstDone <- firstServer.Serve(firstContext, carrier.NewTCPOptionsListener(firstListener)) }()
+	go func() {
+		firstDone <- firstServer.Serve(firstContext, carrier.NewTCPOptionsListener(pausingListener{listener}))
+	}()
 
-	config := clientConfig(t, "tcp://"+address, target, token, nil)
+	config := clientConfig(t, "tcp://"+listener.Addr().String(), target, token, nil)
 	config.SessionAttemptTimeout = 100 * time.Millisecond
 	instance, err := client.Start(context.Background(), config)
 	if err != nil {
-		stopFirst()
 		t.Fatal(err)
 	}
 	defer instance.Close()
 	peer, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
 	if err != nil {
-		stopFirst()
 		t.Fatal(err)
 	}
 	defer peer.Close()
 	assertRelayExchange(t, peer, instance.LocalAddr())
+	firstSession := instance.SessionID()
 
 	waitResult := make(chan error, 1)
 	go func() { waitResult <- instance.Wait() }()
@@ -994,61 +1005,19 @@ func TestRuntimeSessionReplacementOutlivesSessionAttemptTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	goneListener, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	goneResult := make(chan error, 1)
-	go func() {
-		connection, acceptErr := goneListener.Accept()
-		if acceptErr != nil {
-			goneResult <- acceptErr
-			return
-		}
-		defer connection.Close()
-		hello, readErr := protocol.ReadClientHello(connection)
-		if readErr != nil {
-			goneResult <- readErr
-			return
-		}
-		response := protocol.ServerHello{
-			Result: protocol.ServerRejected, RequestNonce: hello.Nonce, ServerUnixSeconds: time.Now().Unix(),
-			ErrorCode: protocol.ErrorSessionNotFound, ErrorClass: protocol.ErrorSessionGone,
-			ErrorScope: protocol.ErrorScopeSession, Diagnostic: "session is not available",
-		}
-		if signErr := protocol.SignServerHello(&response, token); signErr != nil {
-			goneResult <- signErr
-			return
-		}
-		goneResult <- protocol.WriteServerHello(connection, response)
-	}()
-	select {
-	case err := <-goneResult:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("client did not attempt to join the expired session")
-	}
-	if err := goneListener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(5 * config.SessionAttemptTimeout)
+	rejectExpiredSession(t, listener, firstSession, token)
+	dropConnectionsFor(t, listener, 5*config.SessionAttemptTimeout)
 	select {
 	case err := <-waitResult:
 		t.Fatalf("client exited during runtime recovery: %v", err)
 	default:
 	}
 
-	replacementListener, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
 	replacementServer := newServer(t, token, []netip.AddrPort{target})
 	replacementContext, stopReplacement := context.WithCancel(context.Background())
 	replacementDone := make(chan error, 1)
 	go func() {
-		replacementDone <- replacementServer.Serve(replacementContext, carrier.NewTCPOptionsListener(replacementListener))
+		replacementDone <- replacementServer.Serve(replacementContext, carrier.NewTCPOptionsListener(listener))
 	}()
 	defer func() {
 		stopReplacement()
@@ -1058,6 +1027,43 @@ func TestRuntimeSessionReplacementOutlivesSessionAttemptTimeout(t *testing.T) {
 	}()
 	waitForServer(t, func(snapshot server.Snapshot) bool { return snapshot.Sessions == 1 }, replacementServer)
 	assertRelayExchange(t, peer, instance.LocalAddr())
+	if current := instance.SessionID(); current.IsZero() || current == firstSession {
+		t.Fatal("client did not replace the expired session")
+	}
+}
+
+func rejectExpiredSession(t *testing.T, listener *net.TCPListener, session protocol.SessionID, token []byte) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := connection.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	hello, err := protocol.ReadClientHello(connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hello.Mode != protocol.HelloJoin || hello.SessionID != session {
+		t.Fatal("client did not attempt to join the expired session")
+	}
+	response := protocol.ServerHello{
+		Result: protocol.ServerRejected, RequestNonce: hello.Nonce, ServerUnixSeconds: time.Now().Unix(),
+		ErrorCode: protocol.ErrorSessionNotFound, ErrorClass: protocol.ErrorSessionGone,
+		ErrorScope: protocol.ErrorScopeSession, Diagnostic: "session is not available",
+	}
+	if err := protocol.SignServerHello(&response, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteServerHello(connection, response); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testRelay(t *testing.T, laneURL string, target netip.AddrPort, token []byte, tlsConfig *tls.Config) {

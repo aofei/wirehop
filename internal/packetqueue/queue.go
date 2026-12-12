@@ -117,15 +117,31 @@ func (i *Item[T]) releaseValue() {
 type deque[T any] struct {
 	// earliestDeadline is a conservative lower bound, rebuilt when an expiry scan is due.
 	earliestDeadline time.Time
-	items            []Item[T]
-	head             int
+
+	// unordered indicates that a deadline may precede one earlier in the deque.
+	unordered bool
+
+	items []Item[T]
+	head  int
 }
 
 // push appends item to the deque.
 func (d *deque[T]) push(item Item[T]) {
-	d.items = append(d.items, item)
-	if len(d.items) == 1 || item.Deadline.Before(d.earliestDeadline) {
+	if n := len(d.items); n == 0 {
 		d.earliestDeadline = item.Deadline
+	} else {
+		d.recordDeadline(n, item.Deadline)
+	}
+	d.items = append(d.items, item)
+}
+
+// recordDeadline updates expiry bounds for an item following a live predecessor.
+func (d *deque[T]) recordDeadline(index int, deadline time.Time) {
+	if deadline.Before(d.items[index-1].Deadline) {
+		d.unordered = true
+		if deadline.Before(d.earliestDeadline) {
+			d.earliestDeadline = deadline
+		}
 	}
 }
 
@@ -155,32 +171,26 @@ func (d *deque[T]) resetEmpty() {
 	}
 	d.head = 0
 	d.earliestDeadline = time.Time{}
+	d.unordered = false
 }
 
-// compact releases consumed slots when enough of the backing slice is unused.
+// compact moves the live suffix at most once, shrinking exceptional bursts as occupancy falls.
 func (d *deque[T]) compact() {
-	if d.head < 64 || d.head*2 < len(d.items) {
+	remaining := len(d.items) - d.head
+	if capacity := cap(d.items); capacity > maximumRetainedDequeCapacity && remaining <= capacity/4 {
+		items := make([]Item[T], remaining, max(maximumRetainedDequeCapacity, remaining*2))
+		copy(items, d.items[d.head:])
+		d.items = items
+		d.head = 0
 		return
 	}
-	remaining := len(d.items) - d.head
+	if d.head < 64 || d.head < remaining {
+		return
+	}
 	copy(d.items, d.items[d.head:])
 	clear(d.items[remaining:])
 	d.items = d.items[:remaining]
 	d.head = 0
-	d.shrink()
-}
-
-// shrink releases exceptional capacity after the retained occupancy falls well below it.
-func (d *deque[T]) shrink() {
-	capacity := cap(d.items)
-	if capacity <= maximumRetainedDequeCapacity || len(d.items) > capacity/4 {
-		return
-	}
-	retainedCapacity := max(maximumRetainedDequeCapacity, len(d.items)*2)
-	items := make([]Item[T], len(d.items), retainedCapacity)
-	copy(items, d.items)
-	clear(d.items)
-	d.items = items
 }
 
 // clear releases every retained value and resets the deque.
@@ -189,9 +199,7 @@ func (d *deque[T]) clear() {
 		d.items[index].releaseValue()
 	}
 	clear(d.items)
-	d.items = nil
-	d.head = 0
-	d.earliestDeadline = time.Time{}
+	*d = deque[T]{}
 }
 
 // removeExpired compacts the deque and returns released packet and byte capacity.
@@ -199,32 +207,44 @@ func (d *deque[T]) removeExpired(now time.Time) (int, int) {
 	if d.head == len(d.items) || now.Before(d.earliestDeadline) {
 		return 0, 0
 	}
-	d.earliestDeadline = time.Time{}
-	write := 0
-	removedPackets := 0
-	removedBytes := 0
-	for read := d.head; read < len(d.items); read++ {
-		item := d.items[read]
+	// Packets with a common lifetime normally expire in arrival order.
+	first, removedBytes := d.head, 0
+	for d.head < len(d.items) && !now.Before(d.items[d.head].Deadline) {
+		removedBytes += d.items[d.head].Size
+		d.items[d.head].releaseValue()
+		d.head++
+	}
+	removedPackets := d.head - first
+	clear(d.items[first:d.head])
+	if d.head == len(d.items) {
+		d.resetEmpty()
+		return removedPackets, removedBytes
+	}
+	d.earliestDeadline = d.items[d.head].Deadline
+	if !d.unordered {
+		d.compact()
+		return removedPackets, removedBytes
+	}
+	// Migrated packets can expire behind a live head. Preserve FIFO order and rebuild the bound in one pass.
+	d.unordered = false
+	write := d.head + 1
+	for read := write; read < len(d.items); read++ {
+		item := &d.items[read]
 		if !now.Before(item.Deadline) {
 			removedPackets++
 			removedBytes += item.Size
-			d.items[read].releaseValue()
+			item.releaseValue()
 			continue
 		}
-		if write == 0 || item.Deadline.Before(d.earliestDeadline) {
-			d.earliestDeadline = item.Deadline
+		d.recordDeadline(write, item.Deadline)
+		if write != read {
+			d.items[write] = *item
 		}
-		d.items[write] = item
 		write++
 	}
 	clear(d.items[write:])
 	d.items = d.items[:write]
-	d.head = 0
-	if write == 0 {
-		d.resetEmpty()
-	} else {
-		d.shrink()
-	}
+	d.compact()
 	return removedPackets, removedBytes
 }
 

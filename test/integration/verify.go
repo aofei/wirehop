@@ -317,7 +317,8 @@ func scenarioWorkload(scenario string) flowWorkload {
 func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMeasurement, error) {
 	var failures []error
 	var measurements []throughputMeasurement
-	duration := float64(scenarioWorkload(scenario).Duration)
+	workload := scenarioWorkload(scenario)
+	duration := float64(workload.Duration)
 	if !validTimestamp(flow.Started) {
 		failures = append(failures, fmt.Errorf("missing valid client data-start timestamp"))
 	}
@@ -330,9 +331,16 @@ func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMe
 	if strings.HasSuffix(scenario, "-rekey") {
 		failures = append(failures, verifyRekey(directory, int64(duration)))
 	}
-	if strings.HasSuffix(scenario, "-udp") &&
-		(flow.End.Sent.Bytes == 0 || flow.End.Received.Bytes < flow.End.Sent.Bytes-flow.End.Sent.Bytes/20) {
-		failures = append(failures, fmt.Errorf("UDP delivery lost more than five percent of the controlled offered load"))
+	if workload.Protocol == "UDP" {
+		scheduled := workload.Bitrate * uint64(workload.Duration) / 8
+		sent, received := flow.End.Sent.Bytes, flow.End.Received.Bytes
+		offered := max(scheduled, sent)
+		minimum := offered - offered/20
+		if received < minimum || received > sent {
+			failures = append(failures, fmt.Errorf(
+				"UDP delivery of %d bytes must reach %d without exceeding %d sent bytes (%d scheduled)",
+				received, minimum, sent, scheduled))
+		}
 	}
 	if strings.HasPrefix(scenario, "tcp-asymmetric-stall") {
 		measured, err := verifyRecovery(scenario, flow, duration, 0)
@@ -906,7 +914,7 @@ func verifyParallelCarriers(directory, scenario string) error {
 		return nil
 	}
 	if !slices.Equal(sockets[0], sockets[1]) {
-		return fmt.Errorf("carrier socket identities changed during the flow")
+		return fmt.Errorf("carrier socket identities changed between snapshots")
 	}
 	before, err := tcpActiveOpens(filepath.Join(directory, "client-before.txt"))
 	if err != nil {
@@ -921,7 +929,8 @@ func verifyParallelCarriers(directory, scenario string) error {
 		expected = 3
 	}
 	if after-before != expected {
-		return fmt.Errorf("initiated %d TCP connections during the flow, expected %d for iperf3 control and data", after-before, expected)
+		return fmt.Errorf("initiated %d TCP connections between counter snapshots, expected %d for iperf3 control and data",
+			after-before, expected)
 	}
 	return nil
 }

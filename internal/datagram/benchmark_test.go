@@ -17,7 +17,15 @@ var benchmarkPacketSink Packet
 var benchmarkAddressSink netip.AddrPort
 
 func BenchmarkOwnPacket(b *testing.B) {
-	buffer := wireGuardPacket(4, 1420)
+	benchmarkOwnPacket(b, 1420)
+}
+
+func BenchmarkOwnLargePacket(b *testing.B) {
+	benchmarkOwnPacket(b, 48*1024)
+}
+
+func benchmarkOwnPacket(b *testing.B, size int) {
+	buffer := wireGuardPacket(4, size)
 	b.ReportAllocs()
 	b.SetBytes(int64(len(buffer)))
 	for b.Loop() {
@@ -190,6 +198,39 @@ func BenchmarkRemoteDestination(b *testing.B) {
 		destinations := remote.destinationsLocked(header, buffer[:0], time.Now())
 		remote.mu.Unlock()
 		benchmarkAddressSink = destinations[0]
+	}
+}
+
+func BenchmarkRemoteReceiveBatch(b *testing.B) {
+	for _, tt := range []struct {
+		name        string
+		size, peers int
+	}{
+		{name: "Single", size: 1, peers: 1},
+		{name: "SamePeer", size: MaximumBatchSize, peers: 1},
+		{name: "AlternatingPeers", size: MaximumBatchSize, peers: 2},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			peers := []netip.AddrPort{
+				netip.MustParseAddrPort("192.0.2.1:51820"),
+				netip.MustParseAddrPort("192.0.2.2:51820"),
+			}
+			remote := &Remote{current: peers[0], candidates: peers}
+			messages := make([]udpMessage, tt.size)
+			for i := range messages {
+				messages[i] = udpMessage{payload: wireGuardPacket(4, 1420), peer: peers[i%tt.peers]}
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(tt.size * 1420))
+			var result remoteRead
+			for b.Loop() {
+				result.count = remote.receiveBatch(messages, result.packets[:], time.Now())
+				if result.count != tt.size {
+					b.Fatalf("accepted %d packets, want %d", result.count, tt.size)
+				}
+				result.release()
+			}
+		})
 	}
 }
 

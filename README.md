@@ -20,7 +20,7 @@ translation. The [design document](docs/design.md) describes the scheduling mode
 
 ## Build and test
 
-WireHop requires Go 1.27 or later.
+Building from source requires Go 1.27 or later.
 
 ```sh
 go build ./cmd/wirehop
@@ -31,6 +31,9 @@ go test -race ./...
 The examples below assume `wirehop` is on your `PATH`. To run the local build from the repository root, use `./wirehop`.
 Run `wirehop help client`, `wirehop help server`, or `wirehop help forward` for the complete options and environment
 variables for each command.
+
+On Linux, use a binary or container image for the host kernel's architecture. User-mode emulation across different byte
+orders can silently merge UDP datagrams during [segmentation](docs/design.md#udp-batching-and-buffer-ownership).
 
 Ordinary Go tests require neither a kernel WireGuard interface nor administrator privileges. The optional
 [kernel WireGuard integration tests](test/integration/README.md) use isolated Docker containers to check TCP and UDP
@@ -106,12 +109,17 @@ For either example, configure WireGuard on the machine running the client or for
 
 ### Startup and diagnostics
 
+For `client` and `forward`, use an IP literal and port for `--listen`, such as `127.0.0.1:51821` or `[::1]:51821`. The
+listener and the remote target can use different address families. Bind to loopback unless the local WireGuard device
+needs to reach the listener over a trusted network.
+
 Each client or forward listener serves one local WireGuard UDP source at a time. Replies go to the address and port of
 the latest structurally valid local packet, allowing source changes after a restart. Give concurrent local WireGuard
 devices separate listeners and instances, since sharing one listener can send replies to the wrong device.
 
 Successful startup on fixed ports and graceful shutdown are silent. If you request a dynamic UDP port with
-`--listen 127.0.0.1:0`, read the selected address from standard output and use it as the WireGuard endpoint.
+`--listen 127.0.0.1:0`, read the selected address from standard output and use it as the WireGuard endpoint. For a
+wildcard bind, pair the printed port with a specific address reachable from WireGuard.
 
 | Command | Startup behavior | When the dynamic address is printed |
 | --- | --- | --- |
@@ -133,6 +141,26 @@ Help is written to standard output. Diagnostics and warning logs are written to 
 environment validation errors exit with status `2`, runtime failures exit with status `1`, and help or signal-driven
 graceful shutdown exits with status `0`.
 
+### Server in Docker
+
+To run the [secure WebSocket server](#client-and-server) in a container, set the shared `WIREHOP_TOKEN` on the host.
+Keep the certificate chain and private key outside the Docker build context. This example mounts
+`$HOME/.config/wirehop/certs` at runtime. The image runs as `nobody`, so that user needs read access to the mounted
+files. Publish host TCP port 443 and listen on port 8443 inside the container.
+
+```sh
+docker build -t wirehop .
+docker run --rm --read-only -e WIREHOP_TOKEN -p 443:8443 \
+  --mount "type=bind,src=$HOME/.config/wirehop/certs,dst=/certs,readonly" wirehop server \
+  --listen wss://:8443/_wirehop \
+  --tls-cert /certs/fullchain.pem \
+  --tls-key /certs/private-key.pem \
+  --allow-target wg.example.com:51820
+```
+
+The client still connects to port 443. Choose a target reachable from the container. With Docker bridge networking,
+`127.0.0.1` refers to the container itself. Use the same target name and port in the client's `--target`.
+
 ## Carrier schemes
 
 | Scheme | Carrier | Intended use |
@@ -151,13 +179,33 @@ secure listeners share one certificate and key. The client verifies the certific
 To connect by IP using a certificate issued for a DNS name, set `--tls-server-name` to that name. The override applies
 to every secure lane.
 
+### Fixed lane addresses
+
+To pin one lane to a specific IP address, replace its `--lane` option with a declaration such as
+`--lane 'url=wss://relay.example.com/_wirehop,resolve=203.0.113.10'`.
+
+The structured form takes exactly one `url` and one `resolve` in either order, without spaces around the comma. If the
+URL contains a comma, quote the entire CSV field inside the shell argument, as in
+`--lane '"url=wss://relay.example.com/a,b",resolve=203.0.113.10'`.
+
+`resolve` requires a DNS hostname in the URL and accepts one unbracketed unicast IPv4 or IPv6 address without a zone.
+IPv6 link-local addresses cannot be used as fixed results. The fixed address changes only the socket destination. Unless
+`--tls-server-name` explicitly overrides TLS identity, the URL continues to control the port, HTTP Host, TLS SNI,
+certificate hostname, carrier scheme, and WebSocket path.
+
 ### WebSocket proxies
 
 Only `ws://` and `wss://` lanes honor the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables.
 Secure WebSocket lanes use HTTPS proxy selection and a CONNECT tunnel through HTTP or HTTPS proxies. Selected `socks5`
 and `socks5h` proxy URLs use native SOCKS tunneling. SOCKS user info requires a 1-255 byte username and a password of at
 most 255 bytes. Use a hostname or a unicast IP address for the proxy. Enclose IPv6 literals in brackets, as in
-`http://[2001:db8::1]:8080`. IPv6 link-local addresses also require a zone identifier.
+`http://[2001:db8::1]:8080`. IPv6 link-local addresses also require a zone identifier. Encode its percent sign as `%25`
+in a URL, as in `http://[fe80::1%25eth0]:8080`.
+
+A WebSocket lane with a fixed `resolve` address or an IPv6 zone in the lane URL requires a direct connection. If a
+forward proxy is selected, the client rejects the configuration before binding its UDP socket. Add the URL hostname to
+`NO_PROXY` for a fixed lane. For a scoped IPv6 destination such as `[fe80::1%25eth0]`, use the address without brackets
+or the zone, as in `NO_PROXY=fe80::1`.
 
 A reverse proxy must preserve the exact escaped path, `Authorization` header, WebSocket Upgrade, `wirehop.v1`
 subprotocol, and `WireHop-Rejection` response header. It must not cache or intercept WireHop admission responses. For
@@ -165,17 +213,6 @@ nginx, use `proxy_intercept_errors off` in the WireHop location. If the proxy te
 upstream, configure a `ws://` server listener with `--allow-insecure` on a trusted network. Clients still use `wss://`.
 Allow binary messages up to 131,108 bytes and keep the connection open across idle Ping intervals of up to 15 seconds.
 WireHop does not follow redirects or negotiate WebSocket compression.
-
-### Fixed lane addresses
-
-To pin one lane to a specific IP address, replace its `--lane` option with a declaration such as
-`--lane 'url=wss://relay.example.com/_wirehop,resolve=203.0.113.10'`.
-
-`resolve` requires a DNS hostname in the URL and accepts one unbracketed unicast IPv4 or IPv6 address without a zone.
-IPv6 link-local addresses cannot be used as fixed results. The fixed address changes only the socket destination. Unless
-`--tls-server-name` explicitly overrides TLS identity, the URL continues to control the port, HTTP Host, TLS SNI,
-certificate hostname, carrier scheme, and WebSocket path. A resolved WebSocket lane must connect directly. If proxy
-selection finds a forward proxy, WireHop rejects the configuration and requires a matching `NO_PROXY` entry.
 
 ## Multipath lanes
 
@@ -197,6 +234,14 @@ Each flag occurrence defines one stable lane identity and one TCP connection. Re
 different path group. WireHop selects a primary independently for each direction. It uses bounded padding to measure
 alternative paths and can promote a faster one. WireGuard handshakes and cookie replies use at most two copies,
 preferring different groups.
+
+With two or more healthy path groups, capacity discovery can start before the first WireGuard packet. Before a primary
+is selected, each direction can send up to 2 MiB of padding per probe period on a representative lane in each group.
+With a primary, one alternative at a time can receive a [larger sample](docs/design.md#capacity-discovery). All lanes in
+a group share a 30-second cooldown after a probe period. Restarting discovery requires recent nonempty transport data.
+Unless a packet is blocked, this traffic must also reach a threshold based on the primary's rate. WireGuard keepalives
+alone do not restart discovery. Repeating one identical lane declaration creates only one group and uses no discovery
+padding.
 
 Ordinary transport waits in the bounded ingress queue while the primary's unsent budget is full. Local carrier
 commitment wakes admission without waiting for a peer report. Peer parsing feedback independently controls committed
@@ -391,11 +436,18 @@ not change the WireGuard datagram length.
 
 ### UDP receive capacity and errors
 
-WireHop requests a 4 MiB receive buffer for each local and target UDP socket. This absorbs bursts while retaining system
-socket limits. Linux may silently cap the request at `net.core.rmem_max`, and a rejected request retains the OS default
-with a warning. Check `sysctl net.core.rmem_max`, `ss -u -a -m`, and `nstat -az UdpRcvbufErrors UdpSndbufErrors` on the
-machine or network namespace running WireHop when evaluating sustained throughput. A rising `UdpRcvbufErrors` counter
-indicates kernel receive drops even if no UDP operation returned an error. WireHop does not modify system-wide limits.
+WireHop requests a 4 MiB receive buffer for each local and target UDP socket to absorb bursts. Linux may silently cap
+the request at `net.core.rmem_max`. If the OS rejects the request, WireHop logs a warning and keeps the default buffer
+size. WireHop does not modify system-wide limits.
+
+On Linux, check the limit with `cat /proc/sys/net/core/rmem_max`. Run `ss` and `nstat` in WireHop's network namespace.
+The WireHop image omits both tools, so for Docker deployments use a diagnostic container with iproute2 that shares
+WireHop's network namespace.
+
+Compare `nstat -az UdpRcvbufErrors Udp6RcvbufErrors UdpSndbufErrors Udp6SndbufErrors` before and after a transfer. An
+increase in `UdpRcvbufErrors` or `Udp6RcvbufErrors` indicates kernel receive drops even if no UDP operation returned an
+error. These counters cover the entire namespace. To identify the affected socket, run `ss -u -a -m` while WireHop is
+running and check the drop count (`d`) in each socket's `skmem` output.
 
 On servers, account for up to two target UDP sockets per session when adjusting system receive limits. Kernel socket
 memory is separate from WireHop's aggregate packet retention budget.

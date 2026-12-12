@@ -42,8 +42,11 @@ func TestSchedulerRescuesQueuedTransportWithoutIngress(t *testing.T) {
 	if packets, _ := target.registration.Store.backlog(); packets != 1 {
 		t.Fatalf("unsent transport remained on stalled source without new ingress: target backlog = %d, want 1", packets)
 	}
-	if rescuePreferred != 2 || !scheduler.lastTransportAt.Equal(now) || !scheduler.transportHoldUntil.After(now) {
-		t.Fatal("rescue did not promote the current primary through transport assignment")
+	if rescuePreferred != 2 || !scheduler.transportHoldUntil.After(now) {
+		t.Fatal("rescue did not promote the current primary")
+	}
+	if !scheduler.lastTransportAt.IsZero() {
+		t.Fatal("rescuing queued work counted as new demand for capacity discovery")
 	}
 	if abandoned || source.abandoning || source.registration.Store.closed {
 		t.Fatal("rescuing unsent work closed the committed source generation")

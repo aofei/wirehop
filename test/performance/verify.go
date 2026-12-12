@@ -208,7 +208,7 @@ func verifyEvidence(directory, profile, path string, minimumBytes uint64, allowD
 		slices.Sort(sockets[index])
 	}
 	if !slices.Equal(sockets[0], sockets[1]) {
-		return fmt.Errorf("carrier socket identities changed during the flow")
+		return fmt.Errorf("carrier socket identities changed between snapshots")
 	}
 	encoded, err := os.ReadFile(filepath.Join(directory, "router-qdisc.txt"))
 	if err != nil {
@@ -235,7 +235,7 @@ func verifyEvidence(directory, profile, path string, minimumBytes uint64, allowD
 		return err
 	}
 	if after < before || after-before != 2 {
-		return fmt.Errorf("unexpected TCP active opens during flow: before %d, after %d", before, after)
+		return fmt.Errorf("unexpected TCP active opens between snapshots: before %d, after %d", before, after)
 	}
 	return nil
 }

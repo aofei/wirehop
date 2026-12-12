@@ -97,6 +97,24 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		assertFlightCreditTake(t, store, 2)
 		assertTransmissionStoreInvariants(t, store)
 	})
+	t.Run("StartupPressureRequiresCommittedPadding", func(t *testing.T) {
+		now := time.UnixMicro(1000)
+		store := newFlightCreditStore(t, &now, 65536)
+		store.setDeliveryWindows(65536, 3*protocol.ProbeFrameSize, 0)
+		pushFlightCreditPacket(t, store, 1, 8192, now.Add(time.Second))
+		pushFlightCreditPacket(t, store, 0, protocol.ProbePayloadSize, now.Add(time.Second))
+		assertFlightCreditTake(t, store, 1)
+		if !store.sent.items[store.sent.head].applicationLimited {
+			t.Fatal("blocked padding changed the supply state of a finite transport burst")
+		}
+		now = now.Add(time.Millisecond)
+		acknowledgeFlightCredit(t, store, 1, now)
+		// The writer can commit the first follow-up probe before the scheduler queues the next two.
+		assertFlightCreditTake(t, store, 0)
+		if store.sent.items[store.sent.head].applicationLimited {
+			t.Fatal("an early startup probe was classified as application-limited")
+		}
+	})
 	t.Run("TLSRecordPrefixWithSharedProbeCredit", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)

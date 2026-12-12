@@ -9,9 +9,72 @@ import (
 )
 
 func TestQueueNextDeadline(t *testing.T) {
+	t.Run("OrderedExpiry", testQueueNextDeadlineOrderedExpiry)
 	t.Run("NonFIFOExpiry", testQueueNextDeadlineNonFIFOExpiry)
 	t.Run("FailedControlPreemption", testQueueNextDeadlineFailedControlPreemption)
 	t.Run("PriorityBounds", testQueueNextDeadlinePriorityBounds)
+}
+
+func testQueueNextDeadlineOrderedExpiry(t *testing.T) {
+	const count = 256
+	start := time.Unix(100, 0)
+	now := start
+	budget, err := retention.NewBudget(retention.Limits{Packets: count, Bytes: 2 * count})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := NewWithBudget[ownedQueueValue](Limits{Packets: count, Bytes: 2 * count}, budget,
+		func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.Close()
+	var releases [count + 2]int
+	push := func(index, seconds int) {
+		t.Helper()
+		if err := queue.Push(Item[ownedQueueValue]{
+			Value:    ownedQueueValue{releases: &releases[index]},
+			Size:     2,
+			Deadline: start.Add(time.Duration(seconds) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range count {
+		push(i, i/2+1)
+	}
+	for seconds := 1; seconds <= count/4; seconds++ {
+		now = now.Add(time.Second)
+		if deadline := queue.NextDeadline(now); !deadline.Equal(now.Add(time.Second)) {
+			t.Fatalf("next deadline at %v = %v", now, deadline)
+		}
+		remaining := count - 2*seconds
+		if got := budget.Usage(); got != (retention.Usage{Packets: remaining, Bytes: 2 * remaining}) {
+			t.Fatalf("usage after %d seconds = %+v", seconds, got)
+		}
+	}
+	// Both appended deadlines precede the tail. The second survives the first unordered scan.
+	push(count, count/4+1)
+	push(count+1, count/4+2)
+	for i := range 2 {
+		now = now.Add(time.Second)
+		queue.Expire()
+		if releases[count+i] != 1 || queue.Len() != count/2+2-3*(i+1) {
+			t.Fatalf("expiry %d retained %d items, out-of-order releases = %v", i, queue.Len(), releases[count:])
+		}
+	}
+	if queue.normal.unordered {
+		t.Fatal("surviving deadlines are ordered after the second scan")
+	}
+	now = start.Add(count / 2 * time.Second)
+	if deadline := queue.NextDeadline(now); !deadline.IsZero() || budget.Usage() != (retention.Usage{}) {
+		t.Fatalf("final deadline = %v, usage = %+v", deadline, budget.Usage())
+	}
+	for i, n := range releases {
+		if n != 1 {
+			t.Fatalf("item %d released %d times", i, n)
+		}
+	}
 }
 
 func testQueueNextDeadlineNonFIFOExpiry(t *testing.T) {

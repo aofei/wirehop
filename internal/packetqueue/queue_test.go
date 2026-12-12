@@ -537,6 +537,32 @@ func TestQueueReclaimsUnorderedDeadlines(t *testing.T) {
 }
 
 func TestDequeCapacityRetention(t *testing.T) {
+	t.Run("UnorderedExpiryWithConsumedPrefix", func(t *testing.T) {
+		const retained = maximumRetainedDequeCapacity / 2
+		const total = maximumRetainedDequeCapacity * 8
+		now := time.Unix(100, 0)
+		deque := deque[int]{items: make([]Item[int], 0, total)}
+		for i := range total {
+			deadline := now
+			if i > 0 && i <= retained {
+				deadline = now.Add(time.Second)
+			}
+			deque.push(Item[int]{Value: i, Size: 1, Deadline: deadline})
+		}
+		removed, bytes := deque.removeExpired(now)
+		if removed != total-retained || bytes != removed {
+			t.Fatalf("removed %d items and %d bytes, want %d each", removed, bytes, total-retained)
+		}
+		if len(deque.items) != retained || cap(deque.items) != maximumRetainedDequeCapacity || deque.head != 0 {
+			t.Fatalf("retained length = %d, capacity = %d, head = %d", len(deque.items), cap(deque.items), deque.head)
+		}
+		for i, item := range deque.items {
+			if item.Value != i+1 {
+				t.Fatalf("item %d = %d, want %d", i, item.Value, i+1)
+			}
+		}
+	})
+
 	for _, test := range []struct {
 		name   string
 		empty  func(*testing.T, *deque[int])

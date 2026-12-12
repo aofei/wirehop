@@ -43,8 +43,9 @@ func TestClientSharedOutageRecovery(t *testing.T) {
 			if test.secure {
 				serverTLS, clientTLS = testTLSConfigs(t)
 			}
-			first, address, stopFirst := startSharedOutageServer(t, config, "127.0.0.1:0", test.webSocket, serverTLS)
-			laneURL := test.scheme + "://" + address
+			listener := newOutageListener(t)
+			first, stopFirst := startSharedOutageServer(t, config, pausingListener{listener}, test.webSocket, serverTLS)
+			laneURL := test.scheme + "://" + listener.Addr().String()
 			if test.webSocket {
 				laneURL += "/_wirehop"
 			}
@@ -89,7 +90,10 @@ func TestClientSharedOutageRecovery(t *testing.T) {
 			waitForSharedOutageState(t, first, results, func(snapshot server.Snapshot) bool {
 				return snapshot == (server.Snapshot{})
 			})
-			replacement, _, _ := startSharedOutageServer(t, config, address, test.webSocket, serverTLS)
+			if err := listener.SetDeadline(time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			replacement, _ := startSharedOutageServer(t, config, listener, test.webSocket, serverTLS)
 			waitForSharedOutageState(t, replacement, results, func(snapshot server.Snapshot) bool {
 				for index, instance := range instances {
 					current := instance.SessionID()
@@ -136,18 +140,32 @@ func TestClientSharedOutageRecovery(t *testing.T) {
 	}
 }
 
-func startSharedOutageServer(t *testing.T, config server.Config, address string, webSocket bool,
-	tlsConfig *tls.Config) (*server.Server, string, func()) {
+func newOutageListener(t *testing.T) *net.TCPListener {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	return listener
+}
+
+// pausingListener unblocks the first server's Accept without releasing the port to another test or outgoing dial.
+type pausingListener struct {
+	*net.TCPListener
+}
+
+func (l pausingListener) Close() error {
+	return l.SetDeadline(time.Now())
+}
+
+func startSharedOutageServer(t *testing.T, config server.Config, listener net.Listener, webSocket bool,
+	tlsConfig *tls.Config) (*server.Server, func()) {
 	t.Helper()
 	instance, err := server.New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	address = listener.Addr().String()
 	configured := net.Listener(carrier.NewTCPOptionsListener(listener))
 	if webSocket {
 		configured = instance.WebSocketListener(configured)
@@ -172,13 +190,12 @@ func startSharedOutageServer(t *testing.T, config server.Config, address string,
 		if httpServer != nil {
 			httpServer.Close()
 		}
-		listener.Close()
 		if err := <-done; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			t.Errorf("shared outage server stopped with %v", err)
 		}
 	})
 	t.Cleanup(stop)
-	return instance, address, stop
+	return instance, stop
 }
 
 func waitForSharedOutageState(t *testing.T, instance *server.Server, results []chan error,

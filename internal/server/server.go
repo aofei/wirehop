@@ -705,7 +705,7 @@ func (s *Server) rejectWithKey(connection net.Conn, requestNonce protocol.Nonce,
 	return nil
 }
 
-// WebSocketHandler returns an HTTP handler for authenticated WebSocket creator lanes.
+// WebSocketHandler returns an HTTP handler for authenticated WebSocket creation and join requests.
 func (s *Server) WebSocketHandler(ctx context.Context) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
@@ -877,9 +877,7 @@ func (s *Server) serveWebSocketCreate(ctx context.Context, writer http.ResponseW
 		session.close()
 		return reportLaneError(fmt.Errorf("marshal session creation response: %w", err))
 	}
-	handshakeContext, cancel := context.WithTimeout(ctx, s.config.HandshakeTimeout)
-	defer cancel()
-	if err := stream.WriteFrames(handshakeContext, []protocol.Frame{created}); err != nil {
+	if err := carrier.WriteFramesWithin(ctx, stream, []protocol.Frame{created}, s.config.HandshakeTimeout); err != nil {
 		session.close()
 		return err
 	}
@@ -929,9 +927,7 @@ func (s *Server) serveWebSocketJoin(ctx context.Context, writer http.ResponseWri
 		session.releaseLaneReservation()
 		return reportLaneError(fmt.Errorf("marshal lane acceptance response: %w", err))
 	}
-	handshakeContext, cancel := context.WithTimeout(ctx, s.config.HandshakeTimeout)
-	defer cancel()
-	if err := stream.WriteFrames(handshakeContext, []protocol.Frame{accepted}); err != nil {
+	if err := carrier.WriteFramesWithin(ctx, stream, []protocol.Frame{accepted}, s.config.HandshakeTimeout); err != nil {
 		session.releaseLaneReservation()
 		return err
 	}

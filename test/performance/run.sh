@@ -109,10 +109,12 @@ cleanup() {
     (capture_failure) || true
     if [ "$runner_status" -eq 0 ]; then runner_status=1; fi
   fi
+  cleanup_status=0
   for cid_file in "$client_cid" "$server_cid" "$router_cid"; do
-    if [ -s "$cid_file" ]; then docker rm -f "$(cat "$cid_file")" > /dev/null 2>&1 || true; fi
+    if [ -s "$cid_file" ]; then docker rm -f "$(cat "$cid_file")" > /dev/null || cleanup_status=1; fi
   done
-  if [ -n "$network_id" ]; then docker network rm "$network_id" > /dev/null 2>&1 || true; fi
+  if [ -n "$network_id" ]; then docker network rm "$network_id" > /dev/null || cleanup_status=1; fi
+  if [ "$runner_status" -eq 0 ]; then exit "$cleanup_status"; fi
   exit "$runner_status"
 }
 trap cleanup EXIT
@@ -200,6 +202,7 @@ exec sh /test/node.sh server tcp-asymmetric' > /dev/null
       if [ "$ready" != true ]; then docker logs "$server_id" >&2; exit 1; fi
       server_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server_id")
       docker run -d --cidfile "$client_cid" --name "$client" --network "$network_id" --read-only --cap-add NET_ADMIN --tmpfs /tmp \
+        --sysctl net.ipv4.ip_local_reserved_ports=51822,51823 \
         "$@" \
         -v "$binary:/wirehop:ro" -v "$scripts:/test:ro" -v "$case_results:/results" \
         -e WIREHOP_TEST_ROUTED=true -e "WIREHOP_TEST_SERVER=$server_ip" -e "WIREHOP_TEST_PATH=$path" \

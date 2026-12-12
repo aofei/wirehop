@@ -545,7 +545,8 @@ func rawSockaddrAddrPort(address *unix.RawSockaddrAny) (netip.AddrPort, bool) {
 		value := (*unix.RawSockaddrInet6)(unsafe.Pointer(address))
 		ip := netip.AddrFrom16(value.Addr)
 		if value.Scope_id != 0 {
-			ip = ip.WithZone(interfaceName(value.Scope_id))
+			// Keep the kernel index for replies without enumerating interfaces in either direction.
+			ip = ip.WithZone(strconv.FormatUint(uint64(value.Scope_id), 10))
 		}
 		return netip.AddrPortFrom(ip, networkOrderUint16(value.Port)), true
 	default:
@@ -585,14 +586,6 @@ func networkOrderUint16(value uint16) uint16 {
 	var encoded [2]byte
 	binary.BigEndian.PutUint16(encoded[:], value)
 	return binary.NativeEndian.Uint16(encoded[:])
-}
-
-// interfaceName resolves a received IPv6 scope ID while preserving a numeric fallback.
-func interfaceName(index uint32) string {
-	if value, err := net.InterfaceByIndex(int(index)); err == nil {
-		return value.Name
-	}
-	return strconv.FormatUint(uint64(index), 10)
 }
 
 // interfaceIndex resolves an IPv6 zone name or numeric scope ID.

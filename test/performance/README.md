@@ -27,6 +27,9 @@ Both profiles use 5 ms one-way delay on port 51822 and 150 ms on port 51823:
 | HighCapacity | 10 Mbit/s | 100 Mbit/s |
 | LowCapacity | 100 Mbit/s | 10 Mbit/s |
 
+The client container reserves both ports with `net.ipv4.ip_local_reserved_ports` so an ephemeral source port cannot
+match the router's filter for the other carrier. The setting applies only to the client network namespace.
+
 Each netem queue permits 8192 packets, including delayed data and return traffic. At 100 Mbit/s, 150 ms of one-way
 propagation already requires about 1.875 MB, or roughly 1300 full-sized packets, before accounting for bursts and
 feedback. A smaller packet limit can introduce unintended loss into this healthy-path comparison. Segmentation offloads
@@ -40,11 +43,12 @@ Each flow uses fresh endpoints and runs for 20 seconds by default. In every thre
 first, second, and last once. Result directories preserve iperf3 JSON, carrier sockets before and after the flow, router
 qdisc counters, kernel version, and endpoint logs.
 
-The verifier requires a complete flow with identical carrier endpoint pairs in both socket snapshots, exactly two inner
-iperf3 TCP active opens, and no router drops. It checks both netem queues against the profile's parent classes, packet
-limits, delays, and rates. Each selected queue must carry traffic, and the selected queues together must account for at
-least as many bytes as the inner TCP receiver reports. Background traffic through an unselected queue contributes
-nothing to this check.
+The client takes socket and counter snapshots before starting iperf3 and after it finishes. These checks cover
+connection setup and result exchange as well as the measured data interval. The verifier requires a complete flow with
+identical carrier endpoint pairs in both socket snapshots, exactly two inner iperf3 TCP active opens, and no router
+drops. It checks both netem queues against the profile's parent classes, packet limits, delays, and rates. Each selected
+queue must carry traffic, and the selected queues together must account for at least as many bytes as the inner TCP
+receiver reports. Background traffic through an unselected queue contributes nothing to this check.
 
 Each profile's combined median and every combined flow must retain at least 85 percent of the better standalone median.
 This prevents a median from concealing a collapse in one repetition. The summary reports goodput, retransmissions, and
@@ -76,7 +80,9 @@ collected before creating the test network, so early setup failures retain their
 
 Each created container has a Docker-written `.cid` file. Diagnostics and removal use its recorded ID. The root
 `network.id` identifies the owned bridge. A name collision preserves the existing resource, and a container created
-before a failed start remains eligible for cleanup.
+before a failed start remains eligible for cleanup. The runner reports removal failures and continues cleaning up the
+remaining resources. A cleanup failure makes an otherwise successful run fail and preserves any earlier nonzero exit
+status.
 
 ## Baseline comparison
 
@@ -162,6 +168,17 @@ The benchmarks cover one-, four-, and sixteen-packet batches with local or share
 and partial acceptance under packet or byte pressure. Completed batches report per-packet cost. Rejected and partial
 batches report cost per call, including release of any accepted prefix. Use the kernel WireGuard harness to measure
 delivered goodput and latency.
+
+Measure ingress expiry and target UDP receive processing separately.
+
+```sh
+go test ./internal/relay -run '^$' -bench '^BenchmarkIngress(OrderedExpiry|ExpiryReclaim)$' -benchmem -count=5
+go test ./internal/datagram -run '^$' -bench '^BenchmarkRemoteReceiveBatch$' -benchmem -count=5
+```
+
+The ordered expiry benchmark advances the queue clock by one packet interval and replaces the expired packet. The
+unordered case appends a short-lived packet after longer-lived work. The receive benchmark checks sources and copies
+payloads for a single packet and for full vectors from one or two peers. It excludes socket I/O.
 
 ## Transmission store CPU benchmark
 

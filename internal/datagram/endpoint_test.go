@@ -763,7 +763,7 @@ func TestRemoteDestinationsPreservesConfirmedTarget(t *testing.T) {
 	now := time.Now()
 	firstTransport := wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}
 	secondTransport := wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 12}
-	remote.observeSource(first, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 11}, now)
+	remote.observeSourceLocked(first, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 11}, now)
 	remote.destinationsLocked(firstTransport, nil, now)
 	initiation := wgpacket.Header{Kind: wgpacket.HandshakeInitiation, SenderIndex: 21}
 	for _, elapsed := range []time.Duration{time.Second, 2 * time.Second} {
@@ -776,36 +776,58 @@ func TestRemoteDestinationsPreservesConfirmedTarget(t *testing.T) {
 	if got := remote.destinationsLocked(initiation, nil, now.Add(6*time.Second)); len(got) != 2 {
 		t.Fatalf("unanswered handshake retry destinations = %v, want both candidates", got)
 	}
-	remote.observeSource(second, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 12}, now.Add(7*time.Second))
+	remote.observeSourceLocked(second, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 12}, now.Add(7*time.Second))
 	remote.destinationsLocked(secondTransport, nil, now.Add(7*time.Second))
 	remote.destinationsLocked(firstTransport, nil, now.Add(8*time.Second))
-	remote.observeSource(first, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 11}, now.Add(9*time.Second))
+	remote.observeSourceLocked(first, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 11}, now.Add(9*time.Second))
 	remote.destinationsLocked(firstTransport, nil, now.Add(9*time.Second))
 	if got := remote.destinationsLocked(initiation, nil, now.Add(10*time.Second)); len(got) != 1 || got[0] != second {
 		t.Fatalf("rekey after old-key traffic routes to %v, want selected target %s", got, second)
 	}
 	unsolicited := wgpacket.Header{Kind: wgpacket.HandshakeInitiation, SenderIndex: 31}
-	if remote.observeSource(first, unsolicited, now.Add(11*time.Second)) {
+	if remote.observeSourceLocked(first, unsolicited, now.Add(11*time.Second)) {
 		t.Fatal("an alternate backend's unsolicited rekey displaced a healthy selection")
 	}
-	if !remote.observeSource(first, unsolicited, now.Add(15*time.Second)) {
+	if !remote.observeSourceLocked(first, unsolicited, now.Add(15*time.Second)) {
 		t.Fatal("handshake retry did not permit an alternate backend to recover the peer")
 	}
 }
 
-func TestRemoteDestinationsSameBatch(t *testing.T) {
+func TestRemoteReceiveBatch(t *testing.T) {
 	first := netip.MustParseAddrPort("192.0.2.1:51820")
 	second := netip.MustParseAddrPort("192.0.2.2:51820")
+	unknown := netip.MustParseAddrPort("192.0.2.1:51821")
 	remote := &Remote{
 		candidates:      []netip.AddrPort{first, second},
 		retained:        make(map[netip.AddrPort]int),
 		handshakeRoutes: make(map[uint32]targetRoute),
 		transportRoutes: make(map[uint32]targetRoute),
 	}
-	// A single receive vector shares one timestamp. Confirm its second route before the first.
 	now := time.Now()
-	remote.observeSource(first, wgpacket.Header{Kind: wgpacket.HandshakeInitiation, SenderIndex: 11}, now)
-	remote.observeSource(second, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 12}, now)
+	messages := []udpMessage{
+		{peer: first, payload: indexedWireGuardPacket(4, 32, 0, 1)},
+		{peer: first, payload: indexedWireGuardPacket(4, 48, 0, 2)},
+		{peer: first, payload: wireGuardPacket(4, 31)},
+		{peer: first, payload: indexedWireGuardPacket(1, 148, 11, 0)},
+		{peer: unknown, payload: indexedWireGuardPacket(4, 32, 0, 3)},
+		{peer: unknown, payload: indexedWireGuardPacket(2, 92, 13, 3)},
+		{peer: second, payload: indexedWireGuardPacket(4, 32, 0, 4)},
+		{peer: second, payload: indexedWireGuardPacket(2, 92, 12, 4)},
+		{peer: first, payload: indexedWireGuardPacket(4, 32, 0, 5)},
+	}
+	var read remoteRead
+	defer read.release()
+	read.count = remote.receiveBatch(messages, read.packets[:], now)
+	want := []int{0, 1, 3, 6, 7, 8}
+	if read.count != len(want) || len(remote.handshakeRoutes) != 1 || len(remote.transportRoutes) != 1 {
+		t.Fatalf("accepted %d packets with routes %v and %v", read.count, remote.handshakeRoutes, remote.transportRoutes)
+	}
+	for index, source := range want {
+		if !bytes.Equal(read.packets[index].Payload, messages[source].payload) {
+			t.Fatalf("packet %d does not match message %d", index, source)
+		}
+	}
+	// A single receive vector shares one timestamp. Confirm its second route before the first.
 	remote.destinationsLocked(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 12}, nil, now)
 	initiation := wgpacket.Header{Kind: wgpacket.HandshakeInitiation}
 	remote.destinationsLocked(initiation, nil, now)
@@ -815,6 +837,12 @@ func TestRemoteDestinationsSameBatch(t *testing.T) {
 	}
 	if remote.current != second || remote.handshakeStarted.IsZero() {
 		t.Fatal("an older index from the same batch changed the selection or canceled failover")
+	}
+	read.release()
+	remote.candidates = []netip.AddrPort{second}
+	read.count = remote.receiveBatch(messages[:2], read.packets[:], now.Add(targetRouteLifetime))
+	if read.count != 0 {
+		t.Fatal("source acceptance outlived its batch and retained index")
 	}
 }
 
@@ -850,7 +878,7 @@ func TestRemoteDestinationsRoutesCookies(t *testing.T) {
 				handshakeRoutes: make(map[uint32]targetRoute), transportRoutes: make(map[uint32]targetRoute),
 			}
 			now := time.Now()
-			remote.observeSource(peer, wgpacket.Header{Kind: kind, SenderIndex: 42}, now)
+			remote.observeSourceLocked(peer, wgpacket.Header{Kind: kind, SenderIndex: 42}, now)
 			got := remote.destinationsLocked(wgpacket.Header{Kind: wgpacket.CookieReply, ReceiverIndex: 42}, nil, now)
 			if len(got) != 1 || got[0] != peer {
 				t.Fatalf("cookie reply destinations = %v, want %s", got, peer)
@@ -888,6 +916,34 @@ func TestRemoteRouteRetention(t *testing.T) {
 	remote.pruneRoutesLocked(now)
 	if len(remote.handshakeRoutes) != 0 || len(remote.transportRoutes) != 0 || len(remote.retained) != 0 {
 		t.Fatalf("expired route state = %v, %v, %v", remote.handshakeRoutes, remote.transportRoutes, remote.retained)
+	}
+}
+
+func TestRemoteRememberRouteLocked(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.1:51820")
+	second := netip.MustParseAddrPort("192.0.2.2:51820")
+	remote := &Remote{retained: make(map[netip.AddrPort]int)}
+	routes := make(map[uint32]targetRoute)
+	now := time.Unix(100, 0)
+	for index := range maximumTargetRoutes {
+		address := first
+		if index == 1 {
+			address = second
+		}
+		received := now.Add(time.Duration(index/MaximumBatchSize) * time.Millisecond)
+		remote.rememberRouteLocked(routes, uint32(maximumTargetRoutes-index), address, received)
+	}
+	// Refresh the first entry. The second is now the oldest among the tied receive times.
+	remote.rememberRouteLocked(routes, maximumTargetRoutes, first, now.Add(time.Second))
+	remote.rememberRouteLocked(routes, maximumTargetRoutes+1, first, now.Add(time.Second))
+	if _, ok := routes[maximumTargetRoutes-1]; ok {
+		t.Fatal("oldest unrefreshed route in the first batch survived eviction")
+	}
+	if routes[maximumTargetRoutes].sequence != 1 || routes[maximumTargetRoutes+1].address != first {
+		t.Fatal("eviction changed the refreshed route or lost the new route")
+	}
+	if len(routes) != maximumTargetRoutes || len(remote.retained) != 1 || remote.retained[first] != maximumTargetRoutes {
+		t.Fatalf("route count = %d, retained addresses = %v", len(routes), remote.retained)
 	}
 }
 
@@ -1073,6 +1129,47 @@ func TestPacketOwnership(t *testing.T) {
 	}
 }
 
+func TestLargePacketBuffers(t *testing.T) {
+	previous := largePacketBuffers
+	largePacketBuffers = make(chan *packetBuffer, cap(previous))
+	t.Cleanup(func() { largePacketBuffers = previous })
+
+	small := wireGuardPacket(4, 32769)
+	large := wireGuardPacket(4, protocol.MaxPacketSize)
+	large[len(large)-1] = 42
+	packet := ownPacket(wgpacket.TransportData, small)
+	packet.Release()
+	// The first cached allocation is too small for the next packet.
+	packet = ownPacket(wgpacket.TransportData, large)
+	buffer := packet.buffer
+	retained := packet.Retain()
+	packet.Release()
+	if len(largePacketBuffers) != 0 || !bytes.Equal(retained.Payload, large) {
+		t.Fatal("retained large packet was recycled or truncated")
+	}
+	retained.Release()
+	packet = ownPacket(wgpacket.TransportData, small)
+	if packet.buffer != buffer || !bytes.Equal(packet.Payload, small) {
+		t.Fatal("smaller packet did not reuse the larger allocation at its own length")
+	}
+	packet.Release()
+
+	var burst [MaximumBatchSize + 1]Packet
+	for index := range burst {
+		burst[index] = ownPacket(wgpacket.TransportData, large)
+	}
+	var releases sync.WaitGroup
+	for index := range burst {
+		other := burst[index].Retain()
+		releases.Go(other.Release)
+		releases.Go(burst[index].Release)
+	}
+	releases.Wait()
+	if got := len(largePacketBuffers); got != MaximumBatchSize {
+		t.Fatalf("cached large buffers = %d, want %d", got, MaximumBatchSize)
+	}
+}
+
 func TestPacketBufferClass(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -1085,8 +1182,8 @@ func TestPacketBufferClass(t *testing.T) {
 		{name: "HandshakeInitiation", size: 148, want: 2},
 		{name: "MTUClassMaximum", size: 1536, want: 6},
 		{name: "NextClassMinimum", size: 1537, want: 7},
-		{name: "PooledMaximum", size: 32768, want: 11},
-		{name: "UnpooledMinimum", size: 32769, want: -1},
+		{name: "LargestClassMaximum", size: 32768, want: 11},
+		{name: "LargePacketMinimum", size: 32769, want: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := packetBufferClass(tt.size); got != tt.want {

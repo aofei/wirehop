@@ -59,6 +59,44 @@ func BenchmarkSaturatedIngress(b *testing.B) {
 	}
 }
 
+func BenchmarkIngressOrderedExpiry(b *testing.B) {
+	for _, packets := range []int{64, 1024, 4096, 16384} {
+		b.Run(strconv.Itoa(packets), func(b *testing.B) {
+			now := time.Unix(100, 0)
+			step := 5 * time.Second / time.Duration(packets)
+			limits := packetqueue.Limits{Packets: packets, Bytes: packets * 1452}
+			budget, err := retention.NewBudget(retention.Limits{Packets: packets, Bytes: limits.Bytes})
+			if err != nil {
+				b.Fatal(err)
+			}
+			queue, err := packetqueue.NewWithBudget[Packet](limits, budget, func() time.Time { return now })
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(queue.Close)
+			item := ingressProbeItem(wgpacket.TransportData, 1452, now)
+			for range packets {
+				item.Deadline = item.Deadline.Add(step)
+				if err := queue.Push(item); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				now = now.Add(step)
+				queue.NextDeadline(now)
+				item.Deadline = item.Deadline.Add(step)
+				if err := queue.Push(item); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if queue.Len() != packets {
+				b.Fatalf("retained %d packets, want %d", queue.Len(), packets)
+			}
+		})
+	}
+}
+
 func BenchmarkIngressExpiryReclaim(b *testing.B) {
 	const packets = 1024
 	now := time.Unix(100, 0)
@@ -99,6 +137,36 @@ func BenchmarkIngressExpiryReclaim(b *testing.B) {
 		expiring.Deadline = now.Add(time.Nanosecond)
 		if err := queue.Push(expiring); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkTransmissionDequeExpiry(b *testing.B) {
+	for _, packets := range []int{16, 1024, 4096} {
+		for _, position := range []string{"Head", "Tail"} {
+			b.Run(position+strconv.Itoa(packets), func(b *testing.B) {
+				var deque transmissionDeque
+				for index := range packets - 1 {
+					deadline := uint64(index + 1)
+					if position == "Tail" {
+						deadline = ^uint64(0)
+					}
+					deque.push(retainedTransmission{size: 1024, deadlineMicros: deadline})
+				}
+				delay := uint64(packets)
+				if position == "Tail" {
+					delay = 1
+				}
+				var now int64
+				b.ReportAllocs()
+				for b.Loop() {
+					deque.push(retainedTransmission{size: 1024, deadlineMicros: uint64(now) + delay})
+					now++
+					if count, bytes := deque.removeExpired(time.UnixMicro(now)); count != 1 || bytes != 1024 {
+						b.Fatalf("removeExpired() = %d, %d, want 1, 1024", count, bytes)
+					}
+				}
+			})
 		}
 	}
 }

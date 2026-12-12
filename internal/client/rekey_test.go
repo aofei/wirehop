@@ -15,6 +15,7 @@ import (
 	"github.com/aofei/wirehop/internal/policy"
 	"github.com/aofei/wirehop/internal/server"
 	"github.com/aofei/wirehop/internal/target"
+	"github.com/aofei/wirehop/internal/wgpacket"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/tuntest"
@@ -93,24 +94,29 @@ func testRealWireGuardRekey(t *testing.T, mode string) {
 	payload := tuntest.Ping(netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("10.0.0.1"))
 	writeTUNPacket(t, clientTUN.Outbound, payload)
 	readTUNPacket(t, firstTUN.Inbound, payload)
+	// The proxy reports the receiver index before forwarding the packet to the backend.
+	initialReceiver := <-firstTransport
 	t.Log("the first healthy backend decrypted the initial inner packet")
-	// Respect WireGuard's minimum initiation interval, then perform an ordinary authenticated rekey.
-	time.Sleep(6 * time.Second)
 	favorSecond.Store(true)
-	for len(firstTransport) > 0 {
-		<-firstTransport
-	}
+	// The peer can rekey automatically during the minimum initiation interval. Keep that confirmation
+	// because an explicit request immediately after an automatic one can be rate limited.
+	time.Sleep(device.RekeyTimeout + time.Second)
 	var publicKey device.NoisePublicKey
 	if err := publicKey.FromHex(wireGuardServerPublicKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := clientDevice.LookupPeer(publicKey).SendHandshakeInitiation(false); err != nil {
+	peer := clientDevice.LookupPeer(publicKey)
+	if err := peer.SendHandshakeInitiation(false); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-firstTransport:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no new authenticated key confirmation reached the expected backend")
+	timeout := time.After(5 * time.Second)
+	receiver := initialReceiver
+	for receiver == initialReceiver {
+		select {
+		case receiver = <-firstTransport:
+		case <-timeout:
+			t.Fatal("no new authenticated key confirmation reached the expected backend")
+		}
 	}
 	writeTUNPacket(t, clientTUN.Outbound, payload)
 	readTUNPacket(t, firstTUN.Inbound, payload)
@@ -120,9 +126,9 @@ func testRealWireGuardRekey(t *testing.T, mode string) {
 	default:
 	}
 	// A target failure must still permit an authenticated retry to discover another candidate.
-	time.Sleep(6 * time.Second)
 	dropFirst.Store(true)
-	if err := clientDevice.LookupPeer(publicKey).SendHandshakeInitiation(false); err != nil {
+	time.Sleep(device.RekeyTimeout + time.Second)
+	if err := peer.SendHandshakeInitiation(false); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -151,7 +157,7 @@ func rekeyServer(t *testing.T) (*tuntest.ChannelTUN, *device.Device) {
 }
 
 // rekeyProxy adds a controlled response delay while preserving candidate source addresses.
-func rekeyProxy(t *testing.T, host string, port, targetPort uint16, second bool, favorSecond, dropFirst *atomic.Bool) (uint16, <-chan struct{}) {
+func rekeyProxy(t *testing.T, host string, port, targetPort uint16, second bool, favorSecond, dropFirst *atomic.Bool) (uint16, <-chan uint32) {
 	t.Helper()
 	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host), Port: int(port)})
 	if err != nil {
@@ -164,7 +170,7 @@ func rekeyProxy(t *testing.T, host string, port, targetPort uint16, second bool,
 	}
 	var mu sync.Mutex
 	var source netip.AddrPort
-	transport := make(chan struct{}, 16)
+	transport := make(chan uint32, 16)
 	var workers sync.WaitGroup
 	workers.Go(func() {
 		var buffer [65535]byte
@@ -179,9 +185,9 @@ func rekeyProxy(t *testing.T, host string, port, targetPort uint16, second bool,
 			mu.Lock()
 			source = peer
 			mu.Unlock()
-			if n > 0 && buffer[0] == 4 {
+			if header := wgpacket.Inspect(buffer[:n]); header.Kind == wgpacket.TransportData {
 				select {
-				case transport <- struct{}{}:
+				case transport <- header.ReceiverIndex:
 				default:
 				}
 			}

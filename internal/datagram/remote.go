@@ -483,21 +483,37 @@ func (e *Remote) readSocket(connection *net.UDPConn, batchConnection udpBatchCon
 		if batch == nil {
 			continue
 		}
-		now := time.Now()
 		var result remoteRead
-		for _, message := range batch.messages() {
-			header := wgpacket.Inspect(message.payload)
-			if !header.Kind.Accepted() || !e.observeSource(message.peer, header, now) {
-				continue
-			}
-			result.packets[result.count] = ownPacket(header.Kind, message.payload)
-			result.count++
-		}
+		result.count = e.receiveBatch(batch.messages(), result.packets[:], time.Now())
 		batch.release()
 		if result.count > 0 {
 			e.offerRead(result)
 		}
 	}
+}
+
+// receiveBatch copies accepted datagrams in order and records candidate routes at one receive time.
+func (e *Remote) receiveBatch(messages []udpMessage, packets []Packet, now time.Time) int {
+	var kinds [MaximumBatchSize]wgpacket.Kind
+	e.mu.Lock()
+	e.pruneRoutesLocked(now)
+	for index := range messages {
+		header := wgpacket.Inspect(messages[index].payload)
+		if header.Kind.Accepted() && e.observeSourceLocked(messages[index].peer, header, now) {
+			kinds[index] = header.Kind
+		}
+	}
+	e.mu.Unlock()
+
+	// Keep buffer acquisition and payload copies outside the routing lock.
+	count := 0
+	for index := range messages {
+		if kind := kinds[index]; kind.Accepted() {
+			packets[count] = ownPacket(kind, messages[index].payload)
+			count++
+		}
+	}
+	return count
 }
 
 // retireSocket removes one failed family socket and reports whether another family remains usable.
@@ -523,11 +539,8 @@ func (e *Remote) offerRead(result remoteRead) {
 	}
 }
 
-// observeSource accepts only resolved or retained candidates and records their public WireGuard indexes.
-func (e *Remote) observeSource(peer netip.AddrPort, header wgpacket.Header, now time.Time) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.pruneRoutesLocked(now)
+// observeSourceLocked accepts only resolved or retained candidates and records their public WireGuard indexes.
+func (e *Remote) observeSourceLocked(peer netip.AddrPort, header wgpacket.Header, now time.Time) bool {
 	if !e.acceptsSourceLocked(peer, now) {
 		return false
 	}
@@ -678,11 +691,13 @@ func (e *Remote) rememberRouteLocked(routes map[uint32]targetRoute, index uint32
 	route, exists := routes[index]
 	if !exists && len(routes) >= maximumTargetRoutes {
 		var oldestIndex uint32
-		var oldestExpiry time.Time
+		var oldest targetRoute
 		for candidateIndex, route := range routes {
-			if oldestExpiry.IsZero() || route.expires.Before(oldestExpiry) {
+			// Use observation order to break ties within a receive batch.
+			order := route.expires.Compare(oldest.expires)
+			if oldest.expires.IsZero() || order < 0 || order == 0 && route.sequence < oldest.sequence {
 				oldestIndex = candidateIndex
-				oldestExpiry = route.expires
+				oldest = route
 			}
 		}
 		e.deleteRouteLocked(routes, oldestIndex)

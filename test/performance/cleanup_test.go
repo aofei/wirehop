@@ -79,9 +79,14 @@ func TestRunnersCleanUpOwnedResources(t *testing.T) {
 			if _, err := os.ReadFile(script); err != nil {
 				t.Fatal(err)
 			}
-			for _, stage := range []string{
-				"NetworkCollision", "ServerCollision", "ClientCollision", "PartialStart", "CaseDirectoryFailure", "DiagnosticWriteFailure",
-			} {
+			stages := []string{
+				"NetworkCollision", "ServerCollision", "ClientCollision", "PartialStart", "CaseDirectoryFailure",
+				"DiagnosticWriteFailure", "PartialStartAndCleanupFailure", "NetworkCleanupFailure",
+			}
+			if harness.name == "Performance" {
+				stages = append(stages, "RouterCleanupFailure")
+			}
+			for _, stage := range stages {
 				t.Run(stage, func(t *testing.T) {
 					directory := t.TempDir()
 					results := filepath.Join(directory, "results")
@@ -111,7 +116,8 @@ func TestRunnersCleanUpOwnedResources(t *testing.T) {
 					output, err := exec.Command("sh", script, filepath.Join(directory, "wirehop"), results, harness.argument).CombinedOutput()
 					exit, ok := err.(*exec.ExitError)
 					wantExit := 37
-					if stage == "CaseDirectoryFailure" {
+					switch stage {
+					case "CaseDirectoryFailure", "NetworkCleanupFailure", "RouterCleanupFailure":
 						wantExit = 1
 					}
 					if !ok {
@@ -119,6 +125,9 @@ func TestRunnersCleanUpOwnedResources(t *testing.T) {
 					}
 					if exit.ExitCode() != wantExit {
 						t.Errorf("runner exit = %d, want %d: %s", exit.ExitCode(), wantExit, output)
+					}
+					if strings.HasSuffix(stage, "CleanupFailure") && !strings.Contains(string(output), "fixture removal failed") {
+						t.Errorf("runner lost the removal error: %s", output)
 					}
 					calls, err := os.ReadFile(transcript)
 					if err != nil {
@@ -142,10 +151,11 @@ func TestRunnersCleanUpOwnedResources(t *testing.T) {
 						if harness.name == "Performance" {
 							want[ids["router"]] = true
 						}
-						if stage == "ClientCollision" || stage == "PartialStart" || stage == "DiagnosticWriteFailure" {
+						switch stage {
+						case "ClientCollision", "DiagnosticWriteFailure":
 							want[ids["server"]] = true
-						}
-						if stage == "PartialStart" {
+						case "PartialStart", "PartialStartAndCleanupFailure", "NetworkCleanupFailure", "RouterCleanupFailure":
+							want[ids["server"]] = true
 							want[ids["client"]] = true
 						}
 					}
@@ -185,6 +195,7 @@ case "$1:$2" in
     ;;
   network:inspect) printf '192.0.2.0/24\n' ;;
   inspect:-f) printf '192.0.2.2\n' ;;
+  wait:*) printf '0\n' ;;
   run:*)
     previous= name= cidfile= results=
     for argument in "$@"; do
@@ -200,6 +211,10 @@ case "$1:$2" in
         touch "$results/ready"
         ;;
       *-client)
+        case " $* " in
+          *" --sysctl net.ipv4.ip_local_reserved_ports=51822,51823 "*) ;;
+          *) echo "client omitted the carrier port reservation" >&2; exit 38 ;;
+        esac
         if [ "$WIREHOP_MOCK_FAILURE_STAGE" = DiagnosticWriteFailure ]; then
           mkdir "$results/client-container.json" "$results/client-failure-container.json"
           exit 37
@@ -209,8 +224,24 @@ case "$1:$2" in
         ;;
     esac
     if [ -n "$cidfile" ]; then printf '%s\n' "$id" > "$cidfile"; fi
-    case "$name" in *-client) exit 37 ;; esac
+    case "$name:$WIREHOP_MOCK_FAILURE_STAGE" in
+      *-client:PartialStart|*-client:PartialStartAndCleanupFailure) exit 37 ;;
+    esac
     printf '%s\n' "$id"
+    ;;
+  rm:-f)
+    case "$WIREHOP_MOCK_FAILURE_STAGE:$3" in
+      PartialStartAndCleanupFailure:*|RouterCleanupFailure:"$WIREHOP_MOCK_ROUTER")
+        echo "fixture removal failed for $3" >&2
+        exit 46
+        ;;
+    esac
+    ;;
+  network:rm)
+    if [ "$WIREHOP_MOCK_FAILURE_STAGE" = NetworkCleanupFailure ]; then
+      echo "fixture removal failed for $3" >&2
+      exit 45
+    fi
     ;;
 esac
 exit 0

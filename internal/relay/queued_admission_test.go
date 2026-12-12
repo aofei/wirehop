@@ -224,7 +224,7 @@ func TestSchedulerSelectTransportCandidatesFallback(t *testing.T) {
 	}
 }
 
-func TestTransmissionStoreCanAcceptQueuedAfterDrain(t *testing.T) {
+func TestTransmissionStoreTransportBacklogAfterDrain(t *testing.T) {
 	now := time.Unix(100, 0)
 	store := newFlightCreditStore(t, &now, 65536)
 	pushFlightCreditPacket(t, store, 1, 32, now.Add(time.Second))
@@ -236,7 +236,7 @@ func TestTransmissionStoreCanAcceptQueuedAfterDrain(t *testing.T) {
 	}
 	releaseDatagrams(ownership[:count])
 	releaseTransmissions(store.drain())
-	if store.canAcceptQueued(1, 65536) {
+	if _, _, ok := store.transportBacklog(1, 65536); ok {
 		t.Fatal("drained committed counters underflowed into an admissible queue")
 	}
 	if queued, retained := store.deliveryBacklog(); queued != 0 || retained != 0 {
@@ -260,8 +260,10 @@ func TestTransmissionStoreQueuedAdmissionWake(t *testing.T) {
 			ready := make(chan struct{}, 1)
 			store.admissionReady = ready
 			pushFlightCreditPacket(t, store, 1, 32*1024, now.Add(time.Second))
-			if tt.blocked && store.canAcceptQueued(1200, 16*1024) {
-				t.Fatal("fixture did not block queued admission")
+			if tt.blocked {
+				if _, _, ok := store.transportBacklog(1200, 16*1024); ok {
+					t.Fatal("fixture did not block queued admission")
+				}
 			}
 			if tt.ready {
 				ready <- struct{}{}

@@ -219,7 +219,7 @@ func TestSchedulerHighBDPMultiLaneProbe(t *testing.T) {
 				t.Fatal("simultaneous discovery periods exceeded their aggregate bandwidth funding")
 			}
 			now = candidates[0].nextProbeAt
-			scheduler.lastTransportAt = now
+			scheduler.recordTransportDemand(baseTransportProbeBytes, now)
 			if !scheduler.fillTransportProbe(lanes, 1, now, 0) {
 				t.Fatal("active traffic did not start the next discovery period")
 			}
@@ -246,7 +246,7 @@ func TestSchedulerTransportProbeBudgetRotation(t *testing.T) {
 	}
 	var scheduler Scheduler
 	for _, want := range []protocol.LaneID{2, 3, 4, 2} {
-		scheduler.lastTransportAt = now
+		scheduler.recordTransportDemand(baseTransportProbeBytes, now)
 		// Each alternate completes the same number of batches before the cooldown.
 		// None can exhaust its period allowance in the available time.
 		for range 2 {
@@ -299,10 +299,14 @@ func TestSchedulerTransportProbeBudgetRepresentative(t *testing.T) {
 		t.Fatal("a retired representative kept the larger allowance")
 	}
 	limit, until := lanes[4].probeByteLimit, lanes[4].probeUntil
-	scheduler.recordTransportAssignment(lanes, 1, lanes[3], now)
-	takeOneTransmission(t, lanes[4].registration.Store)
+	scheduler.recordTransportPrimary(lanes, 1, lanes[3], now)
+	// Report one complete startup window so the active representative can refill its measured credit.
+	const frames = initialDeliveryWindow / protocol.ProbeFrameSize
+	for range frames {
+		takeOneTransmission(t, lanes[4].registration.Store)
+	}
 	now = now.Add(200 * time.Millisecond)
-	if progressed, err := lanes[4].applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+	if progressed, err := lanes[4].applyReport(protocol.DeliveryReport{DataFrames: frames}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 		t.Fatalf("probe feedback = %t, %v", progressed, err)
 	}
 	if !scheduler.fillTransportProbe(lanes, 3, now, 0) || scheduler.lastProbeLane != 4 ||

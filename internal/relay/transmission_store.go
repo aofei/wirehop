@@ -97,8 +97,12 @@ func (t *retainedTransmission) releasePacket() {
 type transmissionDeque struct {
 	// earliestDeadline bounds queued-entry or sent-payload expiry and is rebuilt when a scan is due.
 	earliestDeadline uint64
-	items            []retainedTransmission
-	head             int
+
+	// unordered indicates that a queued deadline may precede an earlier one.
+	unordered bool
+
+	items []retainedTransmission
+	head  int
 }
 
 // peek returns the oldest transmission without removing it.
@@ -111,9 +115,18 @@ func (d *transmissionDeque) peek() (retainedTransmission, bool) {
 
 // push appends transmission to the deque.
 func (d *transmissionDeque) push(transmission retainedTransmission) {
+	d.recordDeadline(len(d.items), transmission.deadlineMicros)
 	d.items = append(d.items, transmission)
-	if len(d.items) == 1 || transmission.deadlineMicros < d.earliestDeadline {
-		d.earliestDeadline = transmission.deadlineMicros
+}
+
+// recordDeadline updates expiry bounds while appending or rebuilding a queue in FIFO order.
+func (d *transmissionDeque) recordDeadline(index int, deadline uint64) {
+	if index == 0 {
+		d.earliestDeadline = deadline
+		d.unordered = false
+	} else if deadline < d.items[index-1].deadlineMicros {
+		d.unordered = true
+		d.earliestDeadline = min(d.earliestDeadline, deadline)
 	}
 }
 
@@ -132,7 +145,9 @@ func (d *transmissionDeque) discardPrefix(count int) {
 		d.resetEmpty()
 		return
 	}
-	d.compact()
+	if d.head >= 64 && d.head >= d.len() {
+		d.compact()
+	}
 }
 
 // resetEmpty preserves ordinary reusable capacity while releasing an exceptional historical peak.
@@ -144,32 +159,34 @@ func (d *transmissionDeque) resetEmpty() {
 	}
 	d.head = 0
 	d.earliestDeadline = 0
+	d.unordered = false
 }
 
-// compact releases consumed capacity when enough of the backing slice is unused.
+// compact moves the live suffix at most once, shrinking exceptional bursts as occupancy falls.
 func (d *transmissionDeque) compact() {
-	if d.head < 64 || d.head*2 < len(d.items) {
-		return
+	remaining := d.len()
+	if capacity := cap(d.items); capacity > maximumRetainedDequeCapacity && remaining <= capacity/4 {
+		items := make([]retainedTransmission, remaining, max(maximumRetainedDequeCapacity, remaining*2))
+		copy(items, d.items[d.head:])
+		d.items = items
+	} else if d.head != 0 {
+		copy(d.items, d.items[d.head:])
+		clear(d.items[remaining:])
+		d.items = d.items[:remaining]
 	}
-	remaining := len(d.items) - d.head
-	copy(d.items, d.items[d.head:])
-	clear(d.items[remaining:])
-	d.items = d.items[:remaining]
 	d.head = 0
-	d.shrink()
 }
 
-// shrink releases exceptional capacity after the retained occupancy falls well below it.
-func (d *transmissionDeque) shrink() {
-	capacity := cap(d.items)
-	if capacity <= maximumRetainedDequeCapacity || len(d.items) > capacity/4 {
-		return
+// finishFilter keeps the survivors written to the front of the queue and clears the unused tail.
+func (d *transmissionDeque) finishFilter(count int) {
+	clear(d.items[count:])
+	d.items = d.items[:count]
+	d.head = 0
+	if count == 0 {
+		d.resetEmpty()
+	} else {
+		d.compact()
 	}
-	retainedCapacity := max(maximumRetainedDequeCapacity, len(d.items)*2)
-	items := make([]retainedTransmission, len(d.items), retainedCapacity)
-	copy(items, d.items)
-	clear(d.items)
-	d.items = items
 }
 
 // len returns the number of unconsumed transmissions.
@@ -183,33 +200,38 @@ func (d *transmissionDeque) removeExpired(now time.Time) (int, int) {
 	if d.head == len(d.items) || nowMicros < d.earliestDeadline {
 		return 0, 0
 	}
-	d.earliestDeadline = 0
-	write := 0
-	removedPackets := 0
-	removedBytes := 0
+	if !d.unordered {
+		index, removedBytes := d.head, 0
+		for index < len(d.items) && d.items[index].deadlineMicros <= nowMicros {
+			removedBytes += int(d.items[index].size)
+			d.items[index].releasePacket()
+			index++
+		}
+		removed := index - d.head
+		d.discardPrefix(removed)
+		if d.len() > 0 {
+			d.earliestDeadline = d.items[d.head].deadlineMicros
+		}
+		return removed, removedBytes
+	}
+	// A migrated transmission or capacity probe can expire behind a live head.
+	write, removedBytes := 0, 0
 	for read := d.head; read < len(d.items); read++ {
-		transmission := d.items[read]
+		transmission := &d.items[read]
 		if nowMicros >= transmission.deadlineMicros {
-			removedPackets++
 			removedBytes += int(transmission.size)
-			d.items[read].releasePacket()
+			transmission.releasePacket()
 			continue
 		}
-		if write == 0 || transmission.deadlineMicros < d.earliestDeadline {
-			d.earliestDeadline = transmission.deadlineMicros
+		d.recordDeadline(write, transmission.deadlineMicros)
+		if write != read {
+			d.items[write] = *transmission
 		}
-		d.items[write] = transmission
 		write++
 	}
-	clear(d.items[write:])
-	d.items = d.items[:write]
-	d.head = 0
-	if write == 0 {
-		d.resetEmpty()
-	} else {
-		d.shrink()
-	}
-	return removedPackets, removedBytes
+	removed := d.len() - write
+	d.finishFilter(write)
+	return removed, removedBytes
 }
 
 // releaseExpiredPayloads relinquishes obsolete sent payloads while preserving the cumulative-report prefix.
@@ -256,6 +278,7 @@ type TransmissionStore struct {
 	unreportedSince         time.Time
 	packets                 int
 	bytes                   int
+	queuedControlBytes      int
 	budget                  *retention.Budget
 	sentPackets             uint64
 	sentBytes               uint64
@@ -385,6 +408,7 @@ func (s *TransmissionStore) pushValidatedAt(transmission retainedTransmission, s
 	}
 	if transmission.packet.Kind.Control() {
 		s.control.push(transmission)
+		s.queuedControlBytes += size
 	} else {
 		s.normal.push(transmission)
 	}
@@ -412,6 +436,7 @@ func (s *TransmissionStore) takeBatch(destination []protocol.Data, ownership []d
 	}
 	now := s.now()
 	sentMicros := uint64(now.UnixMicro())
+	startupPadding := false
 	count := 0
 	bytes := 0
 	for count < len(destination) && bytes < targetBytes {
@@ -442,7 +467,12 @@ func (s *TransmissionStore) takeBatch(destination []protocol.Data, ownership []d
 		if committed != 0 && (committed >= window || uint64(size) > window-committed) {
 			break
 		}
+		if padding && s.probeWindow < s.deliveryWindow {
+			// The writer can commit a controlled probe before the scheduler queues its siblings.
+			startupPadding = true
+		}
 		transmission := source.pop()
+		s.accountQueuedPopLocked(source, transmission.size)
 		if s.sent.len() == 0 {
 			s.unreportedSince = now
 			s.firstSentMicros = sentMicros
@@ -468,7 +498,7 @@ func (s *TransmissionStore) takeBatch(destination []protocol.Data, ownership []d
 	}
 	// Preserve supply state with the committed batch. Later queue arrivals cannot reclassify its samples.
 	window := s.deliveryWindow
-	constrained := s.packets >= s.limits.Packets/2+s.limits.Packets%2 ||
+	constrained := startupPadding || s.packets >= s.limits.Packets/2+s.limits.Packets%2 ||
 		uint64(s.bytes) >= window/2+window%2
 	if !constrained {
 		s.applicationLimitedUntil = s.sentPackets
@@ -521,8 +551,16 @@ func (s *TransmissionStore) nextQueuedLocked(nowMicros uint64) (*transmissionDeq
 			return source, int(queued.size), queued.packetID == 0
 		}
 		expired := source.pop()
+		s.accountQueuedPopLocked(source, expired.size)
 		expired.releasePacket()
 		s.releaseBacklogLocked(1, int(expired.size))
+	}
+}
+
+// accountQueuedPopLocked removes the byte charge of a control frame committed or expired at the queue head.
+func (s *TransmissionStore) accountQueuedPopLocked(source *transmissionDeque, size uint32) {
+	if source == &s.control {
+		s.queuedControlBytes -= int(size)
 	}
 }
 
@@ -591,6 +629,17 @@ func (s *TransmissionStore) deliveryBacklog() (uint64, uint64) {
 	return retained - (s.sentBytes - s.reportedBytes), retained
 }
 
+// controlBacklog checks hard capacity and counts only work ahead of a new WireGuard handshake or cookie.
+func (s *TransmissionStore) controlBacklog(frameBytes uint64) (queued, retained uint64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.canAcceptLocked(frameBytes) {
+		return 0, 0, false
+	}
+	queued = uint64(s.queuedControlBytes)
+	return queued, queued + (s.sentBytes - s.reportedBytes), true
+}
+
 // hasProbe reports whether the queued or sent prefix already contains capacity padding.
 func (s *TransmissionStore) hasProbe() bool {
 	s.mu.Lock()
@@ -621,18 +670,25 @@ func (s *TransmissionStore) canAccept(frameBytes uint64) bool {
 	return frameBytes <= uint64(s.limits.Bytes)-bytes
 }
 
-// canAcceptQueued checks capacity and records queued pressure for a local wake. An empty queue permits one larger frame.
-func (s *TransmissionStore) canAcceptQueued(frameBytes, limit uint64) bool {
+// canAcceptLocked checks hard retention limits while the caller holds s.mu.
+func (s *TransmissionStore) canAcceptLocked(frameBytes uint64) bool {
+	return !s.closed && s.packets < s.limits.Packets && s.bytes <= s.limits.Bytes &&
+		frameBytes <= uint64(s.limits.Bytes-s.bytes)
+}
+
+// transportBacklog checks transport admission and snapshots the work ahead of a new transport packet.
+// Queued pressure arms a local wake. An empty queue permits one larger frame.
+func (s *TransmissionStore) transportBacklog(frameBytes, limit uint64) (queued, retained uint64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.packets >= s.limits.Packets || s.bytes > s.limits.Bytes ||
-		frameBytes > uint64(s.limits.Bytes-s.bytes) {
-		return false
+	if !s.canAcceptLocked(frameBytes) {
+		return 0, 0, false
 	}
-	queued := uint64(s.bytes) - (s.sentBytes - s.reportedBytes)
-	accepted := queued == 0 || queued <= limit && frameBytes <= limit-queued
-	s.admissionBlocked = !accepted
-	return accepted
+	retained = uint64(s.bytes)
+	queued = retained - (s.sentBytes - s.reportedBytes)
+	ok = queued == 0 || queued <= limit && frameBytes <= limit-queued
+	s.admissionBlocked = !ok
+	return queued, retained, ok
 }
 
 // expire releases overdue queued entries and sent payloads, and returns the start of outstanding carrier progress.
@@ -728,9 +784,8 @@ func (s *TransmissionStore) transferQueuedTo(destination *TransmissionStore, now
 	destination.removeExpiredQueuedLocked(now)
 	nowMicros := uint64(now.UnixMicro())
 	write, moved := 0, 0
-	s.normal.earliestDeadline = 0
 	for read := s.normal.head; read < len(s.normal.items); read++ {
-		transmission := s.normal.items[read]
+		transmission := &s.normal.items[read]
 		if transmission.packet.Kind == wgpacket.TransportData && !transmission.migrated {
 			size := uint64(transmission.size)
 			backlog := uint64(destination.bytes)
@@ -738,27 +793,20 @@ func (s *TransmissionStore) transferQueuedTo(destination *TransmissionStore, now
 			if destination.packets < destination.limits.Packets && size <= uint64(destination.limits.Bytes-destination.bytes) &&
 				delay(size, queuedBytes, backlog) < transmission.deadlineMicros-nowMicros {
 				transmission.migrated = true
-				destination.normal.push(transmission)
+				destination.normal.push(*transmission)
 				s.addBacklogLocked(-1, -int(size))
 				destination.addBacklogLocked(1, int(size))
 				moved++
 				continue
 			}
 		}
-		if write == 0 || transmission.deadlineMicros < s.normal.earliestDeadline {
-			s.normal.earliestDeadline = transmission.deadlineMicros
+		s.normal.recordDeadline(write, transmission.deadlineMicros)
+		if write != read {
+			s.normal.items[write] = *transmission
 		}
-		s.normal.items[write] = transmission
 		write++
 	}
-	clear(s.normal.items[write:])
-	s.normal.items = s.normal.items[:write]
-	s.normal.head = 0
-	if write == 0 {
-		s.normal.resetEmpty()
-	} else {
-		s.normal.shrink()
-	}
+	s.normal.finishFilter(write)
 	if moved > 0 {
 		destination.notifyLocked()
 		if s.control.len()+s.normal.len() > 0 {
@@ -785,6 +833,7 @@ func (s *TransmissionStore) detach() (queues [3][]retainedTransmission, packets,
 	s.unreportedSince = time.Time{}
 	s.packets = 0
 	s.bytes = 0
+	s.queuedControlBytes = 0
 	s.backlogPackets.Store(0)
 	s.backlogBytes.Store(0)
 	return queues, packets, bytes
@@ -837,6 +886,7 @@ func (s *TransmissionStore) Done() <-chan struct{} {
 // removeExpiredQueuedLocked releases expired work that has not entered the carrier order.
 func (s *TransmissionStore) removeExpiredQueuedLocked(now time.Time) {
 	removedPackets, removedBytes := s.control.removeExpired(now)
+	s.queuedControlBytes -= removedBytes
 	normalPackets, normalBytes := s.normal.removeExpired(now)
 	removedPackets += normalPackets
 	removedBytes += normalBytes

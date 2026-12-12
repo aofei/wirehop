@@ -49,12 +49,18 @@ func TestVerifyResultWorkload(t *testing.T) {
 		{name: "WrongBlockSize", old: `"blksize":1200`, replacement: `"blksize":128`, want: "workload"},
 		{name: "ShortSender", old: `"seconds":20`, replacement: `"seconds":1`, want: "duration"},
 		{name: "ShortReceiver", old: `"seconds":21`, replacement: `"seconds":1`, want: "duration"},
+		{name: "ScheduledThreshold", old: `"bytes":49800000`, replacement: `"bytes":47500000`},
+		{name: "BelowScheduledThreshold", old: `"bytes":49800000`, replacement: `"bytes":47499999`, want: "UDP delivery"},
+		{name: "SentThreshold", old: `"bytes":49998000`, replacement: `"bytes":52421052`},
+		{name: "BelowSentThreshold", old: `"bytes":49998000`, replacement: `"bytes":52421053`, want: "UDP delivery"},
+		{name: "MoreReceivedThanSent", old: `"bytes":49998000`, replacement: `"bytes":49798800`, want: "UDP delivery"},
+		{name: "MissingSentBytes", old: `"bytes":49998000`, replacement: `"bytes":0`, want: "UDP delivery"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
 			data := `{"started_boottime":100,"start":{"started_boottime":100,"test_start":` +
 				`{"protocol":"UDP","duration":20,"reverse":0,"num_streams":1,"target_bitrate":20000000,"blksize":1200}},` +
-				`"end":{"sum_sent":{"bytes":50000400,"seconds":20},"sum_received":{"bytes":49800000,"seconds":21}}}`
+				`"end":{"sum_sent":{"bytes":49998000,"seconds":20},"sum_received":{"bytes":49800000,"seconds":21}}}`
 			if tt.old != "" {
 				if strings.Count(data, tt.old) != 1 {
 					t.Fatalf("fixture must contain exactly one %q", tt.old)

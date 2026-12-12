@@ -36,6 +36,9 @@ var (
 	readBufferPool = sync.Pool{New: func() any { return new([protocol.MaxPacketSize + 1]byte) }}
 	// packetBufferPools retain ordinary owned packet capacities by size class.
 	packetBufferPools = newPacketBufferPools()
+
+	// largePacketBuffers retains at most one batch of payload buffers above the largest size class.
+	largePacketBuffers = make(chan *packetBuffer, MaximumBatchSize)
 )
 
 // packetBuffer is one reference-counted owned UDP payload allocation.
@@ -64,11 +67,16 @@ func (p Packet) Retain() Packet {
 func (p *Packet) Release() {
 	buffer := p.buffer
 	*p = Packet{}
-	if buffer == nil {
+	if buffer == nil || !buffer.release() {
 		return
 	}
-	if buffer.release() && buffer.class >= 0 {
+	if buffer.class >= 0 {
 		packetBufferPools[buffer.class].Put(buffer)
+		return
+	}
+	select {
+	case largePacketBuffers <- buffer:
+	default:
 	}
 }
 
@@ -205,21 +213,27 @@ func WriteBatch(ctx context.Context, endpoint Endpoint, payloads [][]byte, deadl
 	return len(payloads), nil
 }
 
-// ownPacket copies payload into an owned size-classed packet buffer.
+// ownPacket copies payload into a buffer owned by the returned packet.
 func ownPacket(kind wgpacket.Kind, payload []byte) Packet {
 	class := packetBufferClass(len(payload))
 	var buffer *packetBuffer
 	if class >= 0 {
 		buffer = packetBufferPools[class].Get().(*packetBuffer)
 	} else {
-		buffer = &packetBuffer{storage: make([]byte, len(payload)), class: -1}
+		select {
+		case buffer = <-largePacketBuffers:
+		default:
+		}
+		if buffer == nil || len(buffer.storage) < len(payload) {
+			buffer = &packetBuffer{storage: make([]byte, len(payload)), class: -1}
+		}
 	}
 	buffer.refs.Store(1)
 	copy(buffer.storage, payload)
 	return Packet{Kind: kind, Payload: buffer.storage[:len(payload)], buffer: buffer}
 }
 
-// packetBufferClass returns the smallest retained capacity that can hold size.
+// packetBufferClass returns the smallest fitting size class or -1 for a large packet.
 func packetBufferClass(size int) int {
 	for class, capacity := range pooledPacketSizes {
 		if size <= capacity {

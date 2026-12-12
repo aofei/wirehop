@@ -74,7 +74,9 @@ second during an active TCP transfer. Forward cases change the forwarder's targe
 target route. The transfer must resume after the route is restored, and relay cases must retain their original carrier.
 
 The `native-udp`, `forward-udp`, `tcp-udp`, and `wss-udp` cases send 1200-byte UDP datagrams at 20 Mbit/s inside
-WireGuard. At least 95% of the offered bytes must arrive. Iperf3 uses one TCP control connection in UDP mode.
+WireGuard. The receiver must get at least 95% of the 50,000,000 bytes scheduled over 20 seconds and at least 95% of the
+bytes actually sent. A receiver count above the sender's count also fails the test. Iperf3 uses one TCP control
+connection in UDP mode.
 
 ### Low-rate links
 
@@ -92,9 +94,9 @@ beyond the carrier's liveness budget. Inner TCP can also remain in retransmissio
 connected. Inspect the saved queue counters, socket identities, and endpoint logs when a run fails.
 
 The `tcp-multipath-slow32`, `tcp-multipath-slow64`, and `tcp-multipath-slow128` cases keep two TCP lanes behind the same
-32, 64, or 128 kbit/s endpoint-egress bottleneck. Both carriers must remain connected before and after the transfer,
-without additional carrier connection attempts during the flow. These cases check that provisional capacity estimates do
-not cause healthy low-rate generations to be repeatedly abandoned.
+32, 64, or 128 kbit/s endpoint-egress bottleneck. Both carriers must remain connected without additional connection
+attempts between snapshots. These cases check that provisional capacity estimates do not cause healthy low-rate
+generations to be repeatedly abandoned.
 
 The `tcp-multipath-distinct-slow32`, `tcp-multipath-distinct-slow64`, and `tcp-multipath-distinct-slow128` cases use
 distinct TCP destination ports behind those same shared low-rate bottlenecks. This enables capacity discovery and checks
@@ -105,6 +107,9 @@ The `native-slow32` case applies the same low-rate workload and impairments dire
 control for TCP recovery, byte-accounting granularity, and iperf3 result exchange under this bottleneck.
 
 ### Asymmetric paths and capacity changes
+
+The client container reserves ports 51822 and 51823 with `net.ipv4.ip_local_reserved_ports`. This keeps ephemeral source
+ports from matching the traffic filter for the other carrier. The setting applies only to the client network namespace.
 
 The `tcp-asymmetric` case uses distinct TCP path groups with 5 ms one-way delay at 100 Mbit/s and 150 ms one-way delay
 at 20 Mbit/s. `tcp-asymmetric-stall` additionally interrupts only the faster path for four seconds. Its `-reverse` and
@@ -250,15 +255,19 @@ Ordinary single-lane cases check the client's TCP active-open count to detect un
 passive-open counts can include discarded child sockets during concurrent handshake processing and are retained only as
 supporting evidence. Stall, outage, and address-change cases permit reconnection.
 
-Healthy parallel-lane cases permit concurrent admission attempts but require both configured carrier endpoint pairs to
-remain identical before and after the flow, with no additional carrier connection attempts during the flow. The
-asymmetric stall case requires both carriers before fault injection and permits recovery through a new connection. Rekey
-cases require a later kernel handshake while the same iperf3 TCP flow remains active.
+The client captures established sockets and TCP counters before starting iperf3 and again after it finishes. The
+stability check therefore includes connection setup and result exchange outside the measured data interval. Healthy
+parallel-lane cases permit concurrent admission attempts before the first snapshot. Both configured carrier endpoint
+pairs must match across snapshots, with no extra carrier connection attempts between the counter readings.
+
+The asymmetric stall case requires both carriers before fault injection and permits recovery through a new connection.
+Rekey cases require a later kernel handshake while the same iperf3 TCP flow remains active.
 
 Results preserve iperf3 JSON, kernel counters, endpoint qdisc settings and counters, socket receive limits, handshake
-timestamps, software versions, and WireHop diagnostics. Compare goodput, retransmissions, and `UdpRcvbufErrors` across
-repeated runs on the same engine. Kernel counters are namespace totals, so `TcpOutRsts` alone cannot identify an outer
-carrier reset. The tests use MTU 1420 and fixed public test keys exclusively inside the isolated network.
+timestamps, software versions, and WireHop diagnostics. Compare goodput, retransmissions, and changes in both
+`UdpRcvbufErrors` and `Udp6RcvbufErrors` across repeated runs on the same engine. The `nstat` counters cover the entire
+network namespace. Use per-socket observations to locate receive drops. A rise in `TcpOutRsts` alone cannot identify an
+outer carrier reset. The tests use MTU 1420 and fixed public test keys exclusively inside the isolated network.
 
 ### Failure diagnostics and cleanup
 
@@ -272,7 +281,8 @@ counters, WireGuard handshake timestamps, or queue statistics is recorded in `ha
 
 Docker-written `.cid` files identify each created endpoint, and `network.id` records the created test bridge.
 Diagnostics and cleanup use those IDs. A name collision preserves the existing resource, including when creation fails
-before an endpoint starts.
+before an endpoint starts. The runner reports removal failures and continues cleaning up the remaining resources. A
+cleanup failure makes an otherwise successful run fail and preserves any earlier nonzero exit status.
 
 Periodic observations retain UDP socket queue occupancy and per-socket drops alongside namespace UDP counters. Read
 these timestamped snapshots with calibration and fault events when attributing receive-buffer loss. Final namespace

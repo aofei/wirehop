@@ -569,6 +569,78 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 	}
 }
 
+func TestSchedulerFillTransportProbeStartupCredit(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		rtt      time.Duration
+		interval time.Duration
+		reserve  uint64
+		slow     bool
+	}{
+		{name: "Sustained", rtt: 200 * time.Millisecond, interval: 200 * time.Millisecond},
+		{name: "PendingPacket", rtt: 50 * time.Millisecond, interval: 50 * time.Millisecond, reserve: 1452 + maximumFrameOverhead},
+		{name: "TokenBucket", rtt: 20 * time.Millisecond, interval: 1024 * time.Millisecond, slow: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			rtt := uint64(tt.rtt.Microseconds())
+			primary := schedulerLane(t, 1, 1, rtt, 1_000_000)
+			probe := schedulerLaneWithLimits(t, 2, 2, rtt, defaultInitialRateBytesPerSecond,
+				packetqueue.Limits{Packets: 64, Bytes: 128 * 1024})
+			probe.rateObserved = false
+			store := probe.registration.Store
+			store.now = func() time.Time { return now }
+			store.setDeliveryWindows(probe.deliveryWindowBytes(), probe.probeWindowBytes(0), 0)
+			t.Cleanup(primary.registration.Store.discard)
+			t.Cleanup(store.discard)
+			lanes := map[protocol.LaneID]*scheduledLane{1: primary, 2: probe}
+			var scheduler Scheduler
+			report := func(frames uint64, elapsed time.Duration) {
+				t.Helper()
+				now = now.Add(elapsed)
+				if ok, err := probe.applyReport(protocol.DeliveryReport{DataFrames: frames}, uint64(now.UnixMicro()), now); err != nil || !ok {
+					t.Fatalf("report %d = %t, %v", frames, ok, err)
+				}
+			}
+			if !scheduler.fillTransportProbe(lanes, 1, now, tt.reserve) {
+				t.Fatal("missing first sample")
+			}
+			takeOneTransmission(t, store)
+			// A full token bucket can deliver the first 4 KiB at the unloaded RTT even on a slow path.
+			report(1, tt.rtt)
+			for scheduler.fillTransportProbe(lanes, 1, now, tt.reserve) {
+			}
+			if packets, bytes := store.backlog(); packets != 3 || bytes != initialDeliveryWindow-protocol.ProbeFrameSize {
+				t.Fatalf("first sample opened %d packets and %d bytes of padding, want the remaining startup credit", packets, bytes)
+			}
+			if store.deliveryWindow <= initialDeliveryWindow || store.probeWindow != initialDeliveryWindow-protocol.ProbeFrameSize {
+				t.Fatalf("unexpected normal and probe credit: %d, %d", store.deliveryWindow, store.probeWindow)
+			}
+			for range 3 {
+				takeOneTransmission(t, store)
+			}
+
+			report(2, tt.interval)
+			if scheduler.fillTransportProbe(lanes, 1, now, tt.reserve) {
+				t.Fatal("partial feedback refilled the initial padding flight")
+			}
+			report(4, 2*tt.interval)
+			if !scheduler.fillTransportProbe(lanes, 1, now, tt.reserve) {
+				t.Fatal("missing padding after the first window")
+			}
+			if tt.slow {
+				// Three probes took 3.072 s at 32 kbit/s. A full padding window is supply pressure
+				// even if the normal delivery estimate would have allowed a much larger flight.
+				if packets, _ := store.backlog(); packets != 1 || probe.deliveryRate != 4000 {
+					t.Fatalf("slow startup opened %d probes at %d B/s, want one at 4000 B/s", packets, probe.deliveryRate)
+				}
+			} else if store.probeWindow <= initialDeliveryWindow {
+				t.Fatal("a sustained startup flight did not open measured padding credit")
+			}
+		})
+	}
+}
+
 func TestScheduledLaneProbeWindow(t *testing.T) {
 	lane := schedulerLaneWithLimits(t, 1, 1, 200_000, 1000,
 		packetqueue.Limits{Packets: 64, Bytes: 256 * 1024})
@@ -581,6 +653,17 @@ func TestScheduledLaneProbeWindow(t *testing.T) {
 		t.Fatalf("low-rate probe window = %d, want useful-traffic headroom", got)
 	}
 	lane.deliveryRate = 100_000
+	lane.lastDataBytes = initialDeliveryWindow - 1
+	if got := lane.probeWindowBytes(0); got != protocol.ProbeFrameSize {
+		t.Fatalf("partial startup window left %d bytes, want one whole probe", got)
+	}
+	if got := lane.probeWindowBytes(1500); got != protocol.ProbeFrameSize {
+		t.Fatalf("pending data reduced the final startup probe to %d bytes", got)
+	}
+	if got := lane.probeWindowBytes(lane.deliveryWindowBytes() - protocol.ProbeFrameSize + 1); got != protocol.ProbeFrameSize-1 {
+		t.Fatalf("startup padding exceeded remaining normal credit: %d bytes", got)
+	}
+	lane.lastDataBytes = initialDeliveryWindow
 	if got, want := lane.probeWindowBytes(0), uint64(184_096); got != want {
 		t.Fatalf("measured probe window = %d, want %d", got, want)
 	}
@@ -636,7 +719,7 @@ func TestSchedulerSlowProbeStaysSingleFrameAndRefreshes(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = next
-	scheduler.lastTransportAt = now
+	scheduler.recordTransportDemand(baseTransportProbeBytes, now)
 	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || second.probeBytes != protocol.ProbeFrameSize {
 		t.Fatal("slow alternative could not refresh capacity after its cooldown")
 	}
@@ -921,12 +1004,12 @@ func TestSchedulerProbeBudgetAndCooldown(t *testing.T) {
 		t.Fatalf("probe byte cap = %d", second.probeBytes)
 	}
 	now = second.nextProbeAt.Add(-time.Microsecond)
-	scheduler.lastTransportAt = now
+	scheduler.recordTransportDemand(baseTransportProbeBytes, now)
 	if scheduler.fillTransportProbe(lanes, 1, now, 0) {
 		t.Fatal("discovery restarted before its cooldown")
 	}
 	now = second.nextProbeAt
-	scheduler.lastTransportAt = now
+	scheduler.recordTransportDemand(baseTransportProbeBytes, now)
 	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || second.probeBytes >= baseTransportProbeBytes {
 		t.Fatal("active traffic did not restart a fresh bounded period")
 	}
@@ -1011,6 +1094,102 @@ func TestSchedulerInitialKeepaliveStartsDiscoveryWithoutPrimary(t *testing.T) {
 	}
 }
 
+func TestSchedulerScheduleIdleKeepalive(t *testing.T) {
+	now := time.Unix(100, 0)
+	lanes := map[protocol.LaneID]*scheduledLane{
+		1: schedulerLane(t, 1, 1, 10_000, 1_000_000),
+		2: schedulerLane(t, 2, 2, 30_000, 1_000_000),
+	}
+	for _, lane := range lanes {
+		lane.registration.Store.now = func() time.Time { return now }
+		t.Cleanup(lane.registration.Store.discard)
+		lane.nextProbeAt = now.Add(transportProbeInterval)
+	}
+	preferred := protocol.LaneID(1)
+	lastPayload := now
+	scheduler := Scheduler{lastTransportAt: lastPayload}
+	for i := range 3 {
+		now = now.Add(25 * time.Second)
+		item := ingressProbeItem(wgpacket.TransportData, wgpacket.TransportKeepaliveLength, now.Add(5*time.Second))
+		if done, err := scheduler.schedule(lanes, &preferred, &item, now); !done || err != nil {
+			t.Fatalf("keepalive %d: done = %t, err = %v", i, done, err)
+		}
+		data := takeOneTransmission(t, lanes[1].registration.Store)
+		if data.PacketID != uint64(i+1) || len(data.Payload) != wgpacket.TransportKeepaliveLength {
+			t.Fatalf("keepalive %d was not forwarded on the primary", i)
+		}
+		if _, _, err := lanes[1].registration.Store.acknowledge(uint64(i+1), uint64(now.UnixMicro())); err != nil {
+			t.Fatal(err)
+		}
+		if scheduler.fillTransportProbe(lanes, preferred, now, 0) || scheduler.lastTransportAt != lastPayload {
+			t.Fatal("an empty keepalive restarted idle capacity discovery")
+		}
+	}
+	const threshold = 50_000 // 50 ms at the primary's rate.
+	store := lanes[1].registration.Store
+	for sent, size := 0, 48; sent < threshold; size = 1420 {
+		item := ingressProbeItem(wgpacket.TransportData, size, now.Add(5*time.Second))
+		if done, err := scheduler.schedule(lanes, &preferred, &item, now); !done || err != nil {
+			t.Fatalf("data: done = %t, err = %v", done, err)
+		}
+		data := takeOneTransmission(t, store)
+		encoded, err := protocol.DataFrameSize(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent += encoded
+		if _, _, err := store.acknowledge(data.PacketID, uint64(now.UnixMicro())); err != nil {
+			t.Fatal(err)
+		}
+		if got := scheduler.fillTransportProbe(lanes, preferred, now, 0); got != (sent >= threshold) || scheduler.lastTransportAt != now {
+			t.Fatalf("after %d encoded bytes: refreshed = %t, last assignment = %v", sent, got, scheduler.lastTransportAt)
+		}
+	}
+}
+
+func TestSchedulerCanRefreshTransportProbe(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, tt := range []struct {
+		name      string
+		rate      uint64
+		threshold uint64
+	}{
+		{"NoPrimary", 0, minimumTransportQueueBytes},
+		{"SlowPrimary", 4_000, minimumTransportQueueBytes},
+		{"MeasuredPrimary", 1_000_000, 50_000},
+		{"FastPrimary", 100_000_000, baseTransportProbeBytes},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var primary *scheduledLane
+			if tt.rate > 0 {
+				primary = &scheduledLane{deliveryRate: tt.rate}
+			}
+			var scheduler Scheduler
+			if scheduler.canRefreshTransportProbe(primary, now, 1500) {
+				t.Fatal("pending work alone restarted idle discovery")
+			}
+			scheduler.recordTransportDemand(tt.threshold-100, now)
+			if scheduler.canRefreshTransportProbe(primary, now, 0) || !scheduler.canRefreshTransportProbe(primary, now, 1500) {
+				t.Fatal("below the threshold, only blocked traffic should restart discovery")
+			}
+			end := now.Add(transportDemandInterval)
+			scheduler.recordTransportDemand(100, end.Add(-time.Nanosecond))
+			if !scheduler.canRefreshTransportProbe(primary, end, 0) {
+				t.Fatal("the last frame of the sample did not reach the threshold")
+			}
+			scheduler.recordTransportDemand(100, end)
+			if scheduler.canRefreshTransportProbe(primary, end, 0) {
+				t.Fatal("the new sample carried over bytes from its predecessor")
+			}
+			scheduler.recordTransportDemand(tt.threshold-100, end)
+			stale := end.Add(transportDemandInterval + time.Nanosecond)
+			if scheduler.canRefreshTransportProbe(primary, stale, 0) || scheduler.canRefreshTransportProbe(primary, stale, 1500) {
+				t.Fatal("stale traffic permitted a discovery refresh")
+			}
+		})
+	}
+}
+
 func TestSchedulerProbeReservesPendingPacket(t *testing.T) {
 	now := time.Unix(100, 0)
 	first := schedulerLane(t, 1, 1, 10_000, 1_000_000)
@@ -1018,6 +1197,7 @@ func TestSchedulerProbeReservesPendingPacket(t *testing.T) {
 	t.Cleanup(func() { releaseTransmissions(first.registration.Store.drain()) })
 	t.Cleanup(func() { releaseTransmissions(second.registration.Store.drain()) })
 	second.registration.Store.now = func() time.Time { return now }
+	second.nextProbeAt = now
 	scheduler := Scheduler{lastTransportAt: now}
 	if !scheduler.fillTransportProbe(map[protocol.LaneID]*scheduledLane{1: first, 2: second}, 1, now, 1500) {
 		t.Fatal("pending packet prevented all useful discovery")
@@ -1342,7 +1522,7 @@ func TestSchedulerReplacementResetsTransportHold(t *testing.T) {
 	if err := <-result; err != nil || preferred != 0 {
 		t.Fatalf("replacement = %v, preferred %d", err, preferred)
 	}
-	scheduler.recordTransportAssignment(lanes, preferred, lanes[1], now)
+	scheduler.recordTransportPrimary(lanes, preferred, lanes[1], now)
 	if !scheduler.transportHoldUntil.IsZero() {
 		t.Fatal("new generation inherited the removed primary's hold")
 	}
@@ -1454,7 +1634,7 @@ func TestSchedulerReplacementDiscardsProbeState(t *testing.T) {
 			if lanes[1] != fresh || abandonments != 1 || fresh.abandoning || fresh.degraded || fresh.rateObserved || fresh.rttObserved ||
 				fresh.rttMicros != defaultInitialRTTMicros || fresh.minimumRTTMicros != 0 ||
 				fresh.deliveryRate != defaultInitialRateBytesPerSecond || fresh.feedbackDelayMicros != 0 ||
-				fresh.lastDataFrames != 0 || fresh.lastPingID != 0 || fresh.lastProgressAt != now ||
+				fresh.lastDataFrames != 0 || fresh.lastDataBytes != 0 || fresh.lastPingID != 0 || fresh.lastProgressAt != now ||
 				freshStore.transportReported.Load() != 0 || freshStore.reportedPackets != 0 || budget.Usage() != usage {
 				t.Fatal("old generation's late event changed fresh capacity, liveness, or retained ownership")
 			}
@@ -1486,7 +1666,7 @@ func TestSchedulerPromotionPreservesActiveProbe(t *testing.T) {
 		t.Cleanup(func() { releaseTransmissions(lane.registration.Store.drain()) })
 	}
 	var scheduler Scheduler
-	scheduler.recordTransportAssignment(lanes, 1, second, now)
+	scheduler.recordTransportPrimary(lanes, 1, second, now)
 	for _, lane := range lanes {
 		if lane.probeUntil != until || lane.nextProbeAt != until.Add(transportProbeInterval) || lane.probeBytes != protocol.ProbeFrameSize {
 			t.Fatal("promotion reset the active discovery deadline, cooldown, or byte cap")

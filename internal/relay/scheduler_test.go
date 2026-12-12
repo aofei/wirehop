@@ -20,6 +20,54 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
+func TestSchedulerObserveLaneAbandon(t *testing.T) {
+	ingress, scheduler := feedbackScheduler(t)
+	defer ingress.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- scheduler.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run() error = %v, want cancellation", err)
+		}
+	}()
+
+	var abandoned [2]int
+	for index := range abandoned {
+		registration := schedulerRegistration(byte(index+1), 1, feedbackStore(t))
+		registration.Generation = 2
+		registration.Abandon = func() { abandoned[index]++ }
+		if err := scheduler.Register(ctx, registration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The surviving lane carries the request. Only the generation named in its payload may close.
+	survivor := &Lane{laneID: 1, generation: 2, observer: scheduler}
+	var clockSyncPending bool
+	for _, step := range []struct {
+		generation uint64
+		want       int
+	}{
+		{1, 0},
+		{3, 0},
+		{2, 1},
+		{2, 1},
+		{1, 1},
+	} {
+		frame, err := protocol.MarshalLaneAbandon(protocol.LaneGeneration{LaneID: 2, Generation: step.generation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := survivor.readControl(ctx, frame, &clockSyncPending); err != nil {
+			t.Fatal(err)
+		}
+		if want := [2]int{0, step.want}; abandoned != want {
+			t.Fatalf("abandonments after generation %d = %v, want %v", step.generation, abandoned, want)
+		}
+	}
+}
+
 func TestSchedulerCloseSession(t *testing.T) {
 	frame, err := protocol.MarshalSessionClose(protocol.CloseClientShutdown)
 	if err != nil {
@@ -186,6 +234,39 @@ func TestSelectCandidates(t *testing.T) {
 	}
 }
 
+func TestSchedulerScheduleControlPriority(t *testing.T) {
+	now := time.Unix(100, 0)
+	deadline := now.Add(5 * time.Second)
+	lane := schedulerLaneWithLimits(t, 1, 1, 100_000, 3_000, packetqueue.Limits{Packets: 16, Bytes: 32 * 1024})
+	store := lane.registration.Store
+	store.now = func() time.Time { return now }
+	t.Cleanup(store.discard)
+	lanes := map[protocol.LaneID]*scheduledLane{1: lane}
+	preferred := protocol.LaneID(1)
+	var scheduler Scheduler
+	// At 3 kB/s the committed prefix fits the deadline, but the full transport backlog does not.
+	for i := range 14 {
+		item := ingressProbeItem(wgpacket.TransportData, 1400, deadline)
+		if done, err := scheduler.schedule(lanes, &preferred, &item, now); err != nil || !done || scheduler.packetID != uint64(i+1) {
+			t.Fatalf("transport %d: done = %t, err = %v, packet ID = %d", i, done, err, scheduler.packetID)
+		}
+		if i < 3 {
+			takeOneTransmission(t, store)
+		}
+	}
+	for i, kind := range []wgpacket.Kind{wgpacket.HandshakeInitiation, wgpacket.CookieReply} {
+		item := ingressProbeItem(kind, 0, deadline)
+		if done, err := scheduler.schedule(lanes, &preferred, &item, now); err != nil || !done || scheduler.packetID != uint64(15+i) {
+			t.Fatalf("control %v: done = %t, err = %v, packet ID = %d", kind, done, err, scheduler.packetID)
+		}
+	}
+	for _, id := range []uint64{15, 16} {
+		if data := takeOneTransmission(t, store); data.PacketID != id {
+			t.Fatalf("next packet ID = %d, want priority packet %d", data.PacketID, id)
+		}
+	}
+}
+
 func TestSelectTimelyTransportLaneUsesSerializationAndCapacity(t *testing.T) {
 	slow := schedulerLane(t, 1, 1, 2_000, 100_000)
 	fast := schedulerLane(t, 2, 2, 20_000, 10_000_000)
@@ -328,6 +409,7 @@ func TestSelectCandidatesMatchesReference(t *testing.T) {
 			if next()%3 == 0 {
 				lane.registration.Store.sentBytes = retainedBytes
 			}
+			lane.registration.Store.queuedControlBytes = int(next() % (retainedBytes - lane.registration.Store.sentBytes + 1))
 			lane.feedbackDelayMicros = next() % 5000
 		}
 		frameBytes := 40 + next()%2961
@@ -468,6 +550,19 @@ func TestSchedulerDuplicatesControlAcrossPathGroups(t *testing.T) {
 
 func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, control bool,
 	frameBytes, maximumScore uint64) laneCandidates {
+	score := func(lane *scheduledLane) uint64 {
+		if !control {
+			return lane.score(frameBytes)
+		}
+		store := lane.registration.Store
+		queued := uint64(store.queuedControlBytes)
+		return lane.scoreBacklog(frameBytes, queued, queued+store.sentBytes-store.reportedBytes)
+	}
+	better := func(left, right *scheduledLane) bool {
+		leftScore, rightScore := score(left), score(right)
+		return leftScore < rightScore || leftScore == rightScore &&
+			left.registration.LaneID < right.registration.LaneID
+	}
 	result := laneCandidates{}
 	var first *scheduledLane
 	for _, lane := range lanes {
@@ -475,10 +570,10 @@ func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, control
 			continue
 		}
 		result.available = true
-		if lane.score(frameBytes) >= maximumScore {
+		if score(lane) >= maximumScore {
 			continue
 		}
-		if first == nil || referenceLaneBetterForFrame(lane, first, frameBytes) {
+		if first == nil || better(lane, first) {
 			first = lane
 		}
 	}
@@ -493,7 +588,7 @@ func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, control
 	var second *scheduledLane
 	for _, lane := range lanes {
 		if lane == first || lane.degraded || lane.abandoning || !referenceLaneCanAccept(lane, control, frameBytes) ||
-			lane.score(frameBytes) >= maximumScore {
+			score(lane) >= maximumScore {
 			continue
 		}
 		candidateDistinct := lane.registration.PathGroupID != first.registration.PathGroupID
@@ -503,7 +598,7 @@ func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, control
 		}
 		secondDistinct := second.registration.PathGroupID != first.registration.PathGroupID
 		if candidateDistinct && !secondDistinct ||
-			candidateDistinct == secondDistinct && referenceLaneBetterForFrame(lane, second, frameBytes) {
+			candidateDistinct == secondDistinct && better(lane, second) {
 			second = lane
 		}
 	}
@@ -512,12 +607,6 @@ func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, control
 		result.count = 2
 	}
 	return result
-}
-
-func referenceLaneBetterForFrame(left, right *scheduledLane, frameBytes uint64) bool {
-	leftScore, rightScore := left.score(frameBytes), right.score(frameBytes)
-	return leftScore < rightScore || leftScore == rightScore &&
-		left.registration.LaneID < right.registration.LaneID
 }
 
 func referenceLaneCanAccept(lane *scheduledLane, control bool, frameBytes uint64) bool {
@@ -1074,6 +1163,7 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 		old.minimumRTTMicros = 1000
 		old.feedbackDelayMicros = 500
 		old.lastDataFrames = 99
+		old.lastDataBytes = 99 * protocol.ProbeFrameSize
 		lanes := map[protocol.LaneID]*scheduledLane{old.registration.LaneID: old}
 		registration := schedulerRegistration(1, 1, newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now))
 		registration.Generation = 2
@@ -1088,7 +1178,7 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 		}
 		lane := lanes[registration.LaneID]
 		if lane.rttMicros != 12_000 || lane.minimumRTTMicros != 12_000 || !lane.rttObserved ||
-			lane.feedbackDelayMicros != 0 || lane.lastDataFrames != 0 ||
+			lane.feedbackDelayMicros != 0 || lane.lastDataFrames != 0 || lane.lastDataBytes != 0 ||
 			lane.deliveryRate != defaultInitialRateBytesPerSecond {
 			t.Fatal("replacement inherited prediction or feedback from the previous generation")
 		}
@@ -1239,7 +1329,8 @@ func TestScheduledLaneApplyReport(t *testing.T) {
 				t.Fatalf("applyReport() = %t, %v, want %t, %v", progressed, err, test.progressed, test.err)
 			}
 			if !progressed {
-				if lane.lastDataFrames != before.lastDataFrames || lane.lastPingID != before.lastPingID ||
+				if lane.lastDataFrames != before.lastDataFrames || lane.lastDataBytes != before.lastDataBytes ||
+					lane.lastPingID != before.lastPingID ||
 					lane.deliveryRate != before.deliveryRate || lane.lastProgressAt != before.lastProgressAt ||
 					lane.degraded != before.degraded {
 					t.Fatal("nonadvancing report changed lane state")
@@ -1248,7 +1339,8 @@ func TestScheduledLaneApplyReport(t *testing.T) {
 					t.Fatal("nonadvancing report released retained data")
 				}
 			} else if lane.lastProgressAt != time.Unix(9, 0) || lane.degraded ||
-				lane.lastDataFrames != report.DataFrames || lane.lastPingID != report.PingID {
+				lane.lastDataFrames != report.DataFrames || lane.lastDataBytes != prefixBytes[report.DataFrames] ||
+				lane.lastPingID != report.PingID {
 				t.Fatal("advancing report did not update cumulative progress")
 			}
 		})

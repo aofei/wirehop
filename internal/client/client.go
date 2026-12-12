@@ -1348,6 +1348,9 @@ func (c *Client) webSocketRoute(spec lanespec.Spec) (webSocketRoute, error) {
 	if spec.ResolveIP().IsValid() {
 		return webSocketRoute{}, errors.New("resolved WebSocket lane requires a direct connection and a matching NO_PROXY entry")
 	}
+	if address, err := netip.ParseAddr(url.Hostname()); err == nil && address.Zone() != "" {
+		return webSocketRoute{}, errors.New("WebSocket lane with an IPv6 zone requires a direct connection and a matching NO_PROXY entry")
+	}
 	address, err := webSocketProxyAddress(proxy)
 	if err != nil {
 		return webSocketRoute{}, err

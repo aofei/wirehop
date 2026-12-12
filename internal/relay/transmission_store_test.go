@@ -1262,6 +1262,41 @@ func TestTransmissionDequeDiscardPrefix(t *testing.T) {
 	}
 }
 
+func TestTransmissionDequeRemoveExpired(t *testing.T) {
+	var deque transmissionDeque
+	for index, deadline := range []uint64{1, 5, 2, 4, 3, 5} {
+		deque.push(retainedTransmission{packetID: uint64(index + 1), deadlineMicros: deadline, size: uint32(index + 1)})
+	}
+	deque.pop()
+	for _, tt := range []struct {
+		now       int64
+		packets   int
+		bytes     int
+		remaining []uint64
+		earliest  uint64
+		unordered bool
+	}{
+		{now: 1, remaining: []uint64{2, 3, 4, 5, 6}, earliest: 2, unordered: true},
+		{now: 2, packets: 1, bytes: 3, remaining: []uint64{2, 4, 5, 6}, earliest: 3, unordered: true},
+		{now: 3, packets: 1, bytes: 5, remaining: []uint64{2, 4, 6}, earliest: 4, unordered: true},
+		{now: 4, packets: 1, bytes: 4, remaining: []uint64{2, 6}, earliest: 5},
+		{now: 5, packets: 2, bytes: 8},
+	} {
+		packets, bytes := deque.removeExpired(time.UnixMicro(tt.now))
+		if packets != tt.packets || bytes != tt.bytes {
+			t.Fatalf("at %d released %d packets and %d bytes, want %d and %d", tt.now, packets, bytes, tt.packets, tt.bytes)
+		}
+		var remaining []uint64
+		deque.each(func(transmission retainedTransmission) bool {
+			remaining = append(remaining, transmission.packetID)
+			return true
+		})
+		if !slices.Equal(remaining, tt.remaining) || deque.earliestDeadline != tt.earliest || deque.unordered != tt.unordered {
+			t.Fatalf("at %d retained %v, earliest %d, unordered %t", tt.now, remaining, deque.earliestDeadline, deque.unordered)
+		}
+	}
+}
+
 func TestTransmissionDequeCapacityRetention(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -1535,7 +1570,7 @@ func testTransmissionStoreStateMachine(t *testing.T, limits packetqueue.Limits, 
 	if packets, bytes := store.backlog(); packets != 0 || bytes != 0 {
 		t.Fatalf("drained backlog = %d packets and %d bytes", packets, bytes)
 	}
-	if store.sent.len() != 0 || store.control.len() != 0 || store.normal.len() != 0 {
+	if store.sent.len() != 0 || store.control.len() != 0 || store.queuedControlBytes != 0 || store.normal.len() != 0 {
 		t.Fatal("drain retained deque entries")
 	}
 	releaseTransmissions(drained)
@@ -1567,6 +1602,7 @@ func assertTransmissionStoreInvariants(t *testing.T, store *TransmissionStore) {
 		if (deque.len() == 0) != (deque.earliestDeadline == 0) {
 			t.Fatal("expiry bound does not match queued occupancy")
 		}
+		var previous uint64
 		deque.each(func(transmission retainedTransmission) bool {
 			if transmission.packet.Kind.Control() != (deque == &store.control) {
 				t.Fatal("queued packet classification does not match carrier priority")
@@ -1574,6 +1610,10 @@ func assertTransmissionStoreInvariants(t *testing.T, store *TransmissionStore) {
 			if transmission.deadlineMicros < deque.earliestDeadline {
 				t.Fatal("expiry bound is later than a queued deadline")
 			}
+			if !deque.unordered && transmission.deadlineMicros < previous {
+				t.Fatal("queued deadline inversion can bypass expiry")
+			}
+			previous = transmission.deadlineMicros
 			return true
 		})
 	}
@@ -1611,6 +1651,9 @@ func assertTransmissionStoreInvariants(t *testing.T, store *TransmissionStore) {
 	}
 	store.sent.each(func(transmission retainedTransmission) bool { return validate(transmission, true) })
 	store.control.each(func(transmission retainedTransmission) bool { return validate(transmission, false) })
+	if want := bytes - int(sentBytes); store.queuedControlBytes != want {
+		t.Fatalf("queued control bytes = %d, want %d", store.queuedControlBytes, want)
+	}
 	store.normal.each(func(transmission retainedTransmission) bool { return validate(transmission, false) })
 	if retainedSnapshot != uint64(bytes) || queuedSnapshot != uint64(bytes)-sentBytes {
 		t.Fatalf("delivery backlog = %d queued and %d retained bytes, want %d and %d",

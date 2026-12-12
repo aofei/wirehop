@@ -165,6 +165,7 @@ type scheduledLane struct {
 	feedbackDelayMicros  uint64
 	deliveryRate         uint64
 	lastDataFrames       uint64
+	lastDataBytes        uint64
 	lastPingID           uint64
 	rateHistory          [5]rateObservation
 	rateHistoryCount     int
@@ -215,6 +216,8 @@ type Scheduler struct {
 	packetID                uint64
 	transportHoldUntil      time.Time
 	lastTransportAt         time.Time
+	transportDemandStart    time.Time
+	transportDemandBytes    uint64
 	transportQueue          transportQueueControl
 	lastProbeLane           protocol.LaneID
 	lastBoostedProbeLane    protocol.LaneID
@@ -596,13 +599,23 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 	switch event.kind {
 	case schedulerRegister:
 		current := lanes[event.registration.LaneID]
-		if current != nil && current.registration.Generation >= event.registration.Generation {
-			event.result <- ErrStaleLane
-			return
+		if current != nil {
+			if current.registration.Generation >= event.registration.Generation {
+				event.result <- ErrStaleLane
+				return
+			}
+			s.invalidateLaneState(lanes, preferred, current, now)
 		}
 		replacement := &scheduledLane{
 			registration: event.registration, rttMicros: defaultInitialRTTMicros,
 			deliveryRate: defaultInitialRateBytesPerSecond, lastProgressAt: now,
+		}
+		// Share only the path's cooldown. A new generation starts without its predecessor's estimates or padding.
+		for _, sibling := range lanes {
+			if sibling != current && sibling.registration.PathGroupID == event.registration.PathGroupID {
+				replacement.nextProbeAt = sibling.nextProbeAt
+				break
+			}
 		}
 		if event.registration.InitialTiming != nil {
 			replacement.applyTiming(*event.registration.InitialTiming, false)
@@ -610,9 +623,6 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		replacement.registration.Store.mu.Lock()
 		replacement.registration.Store.admissionReady = s.transportReady
 		replacement.registration.Store.mu.Unlock()
-		if current != nil {
-			s.invalidateMeasurementDrain()
-		}
 		if !s.measurementStarted.IsZero() {
 			replacement.registration.Store.beginMeasurementSupplyPause(replacement.drainWindowBytes())
 			if s.measurementQuiet {
@@ -625,9 +635,6 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 			s.measurements.register(event.registration)
 		}
 		if current != nil {
-			if *preferred == event.registration.LaneID {
-				*preferred = 0
-			}
 			current.registration.Abandon()
 			s.migrateTransmissions(lanes, current)
 		}
@@ -638,13 +645,10 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 			if s.measurements != nil {
 				s.measurements.remove(event.laneID, event.generation)
 			}
-			s.invalidateMeasurementDrain()
+			s.invalidateLaneState(lanes, preferred, lane, now)
 			delete(lanes, event.laneID)
 			s.invalidateLaneOrders()
 			s.migrateTransmissions(lanes, lane)
-			if *preferred == event.laneID {
-				*preferred = protocol.LaneID(0)
-			}
 		}
 		event.result <- nil
 	case schedulerReport:
@@ -689,7 +693,7 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 	case schedulerPeerAbandon:
 		lane := lanes[event.laneID]
 		if lane != nil && lane.registration.Generation == event.generation && !lane.abandoning {
-			s.invalidateMeasurementDrain()
+			s.invalidateLaneState(lanes, preferred, lane, now)
 			lane.abandoning = true
 			if s.measurements != nil {
 				s.measurements.remove(lane.registration.LaneID, lane.registration.Generation)
@@ -717,6 +721,18 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 				LaneID: primary.registration.LaneID, Generation: primary.registration.Generation,
 			})
 		}
+	}
+}
+
+// invalidateLaneState revokes drain proof and releases a retiring primary.
+// Abandonment can precede removal by several scheduling decisions.
+func (s *Scheduler) invalidateLaneState(lanes map[protocol.LaneID]*scheduledLane, preferred *protocol.LaneID,
+	lane *scheduledLane, now time.Time) {
+	s.invalidateMeasurementDrain()
+	if *preferred == lane.registration.LaneID {
+		*preferred = 0
+		s.transportHoldUntil = time.Time{}
+		deferGroupProbes(lanes, lane.registration.PathGroupID, now.Add(transportProbeInterval))
 	}
 }
 
@@ -956,7 +972,8 @@ func (s *Scheduler) schedule(lanes map[protocol.LaneID]*scheduledLane, preferred
 	}
 	frameBytes := uint64(size)
 	control := item.Value.Kind.Control()
-	initialKeepalive := !control && preferred.IsZero() && len(item.Value.Payload) == wgpacket.TransportKeepaliveLength
+	keepalive := !control && len(item.Value.Payload) == wgpacket.TransportKeepaliveLength
+	initialKeepalive := keepalive && preferred.IsZero()
 	paused := s.measurementQuiet
 	var candidates laneCandidates
 	if control {
@@ -996,7 +1013,11 @@ func (s *Scheduler) schedule(lanes map[protocol.LaneID]*scheduledLane, preferred
 			continue
 		}
 		if !control && !initialKeepalive {
-			s.recordTransportAssignment(lanes, *preferred, lane, now)
+			// Empty WireGuard keepalives maintain the UDP mapping without restarting capacity discovery.
+			if !keepalive {
+				s.recordTransportDemand(frameBytes, now)
+			}
+			s.recordTransportPrimary(lanes, *preferred, lane, now)
 			*preferred = lane.registration.LaneID
 		}
 		scheduled = true
@@ -1014,11 +1035,15 @@ func selectTimelyTransportLane(lanes map[protocol.LaneID]*scheduledLane,
 	result := laneCandidates{}
 	var best scoredLane
 	for _, lane := range lanes {
-		if lane.degraded || lane.abandoning || !lane.canAcceptTransport(frameBytes) {
+		if lane.degraded || lane.abandoning {
+			continue
+		}
+		queued, retained, ok := lane.transportBacklog(frameBytes)
+		if !ok {
 			continue
 		}
 		result.available = true
-		candidate := scoredLane{lane: lane, score: lane.score(frameBytes)}
+		candidate := scoredLane{lane: lane, score: lane.scoreBacklog(frameBytes, queued, retained)}
 		if candidate.score < maximumScore && scoredLaneBetter(candidate, best) {
 			best = candidate
 		}
@@ -1036,11 +1061,15 @@ func selectControlCandidates(lanes map[protocol.LaneID]*scheduledLane,
 	result := laneCandidates{}
 	var first, second scoredLane
 	for _, lane := range lanes {
-		if lane.degraded || lane.abandoning || !lane.canAccept(frameBytes) {
+		if lane.degraded || lane.abandoning {
+			continue
+		}
+		queued, retained, ok := lane.registration.Store.controlBacklog(frameBytes)
+		if !ok {
 			continue
 		}
 		result.available = true
-		candidate := scoredLane{lane: lane, score: lane.score(frameBytes)}
+		candidate := scoredLane{lane: lane, score: lane.scoreBacklog(frameBytes, queued, retained)}
 		if candidate.score >= maximumScore {
 			continue
 		}
@@ -1193,9 +1222,10 @@ func (l *scheduledLane) applyReport(report protocol.DeliveryReport, receiveMicro
 	}
 	store.writeBudget.Store(quantum)
 	l.feedbackDelayMicros = report.DelayMicros
-	store.setDeliveryWindowsLocked(l.deliveryWindowBytes(), l.probeWindowBytes(0), l.drainWindowBytes())
 	l.lastDataFrames = report.DataFrames
+	l.lastDataBytes = store.reportedBytes
 	l.lastPingID = report.PingID
+	store.setDeliveryWindowsLocked(l.deliveryWindowBytes(), l.probeWindowBytes(0), l.drainWindowBytes())
 	l.lastProgressAt = receiveTime
 	l.degraded = false
 	return true, nil
@@ -1354,7 +1384,7 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 		// A queue behind stalled padding can move without abandoning the generation.
 		lane.degraded = !assessment.committedPacket || assessment.atRisk || alternative
 		if proven {
-			s.invalidateMeasurementDrain()
+			s.invalidateLaneState(lanes, preferred, lane, now)
 			if s.measurements != nil {
 				s.measurements.remove(lane.registration.LaneID, lane.registration.Generation)
 			}
@@ -1382,7 +1412,7 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 				continue
 			}
 			if *preferred == lane.registration.LaneID {
-				s.recordTransportAssignment(lanes, *preferred, candidate.lane, now)
+				s.recordTransportPrimary(lanes, *preferred, candidate.lane, now)
 				*preferred = candidate.lane.registration.LaneID
 			}
 			break

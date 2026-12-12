@@ -20,17 +20,14 @@ func TestSchedulerRunUsefulIngressBeforePadding(t *testing.T) {
 			fixture := newIngressProbeFixture(t)
 			fixture.register(t, 1, packetqueue.Limits{Packets: 128, Bytes: 256 * 1024})
 			fixture.register(t, 2, packetqueue.Limits{Packets: 128, Bytes: 256 * 1024})
-			synctest.Wait()
-			if data := takeOneTransmission(t, fixture.stores[0]); data.PacketID != 0 {
-				t.Fatal("initial primary discovery did not supply padding")
-			}
+			startup := fixture.takeStartupProbes(t)
 			deadline := time.Now().Add(5 * time.Second)
 			burst := make([]packetqueue.Item[Packet], 8)
 			for index := range burst {
 				burst[index] = ingressProbeItem(wgpacket.TransportData, 1452, deadline)
 			}
 			// The callback supplies the whole burst while Run owns the report event.
-			// The real first report then measures the primary and frees its initial padding.
+			// Completing the startup window frees the initial padding and opens measured credit.
 			fixture.beforeReport <- func() error {
 				written, err := fixture.ingress.PushBatch(burst)
 				if err == nil && written != len(burst) {
@@ -39,7 +36,7 @@ func TestSchedulerRunUsefulIngressBeforePadding(t *testing.T) {
 				return err
 			}
 			time.Sleep(10 * time.Millisecond)
-			fixture.report(t, 1)
+			fixture.report(t, startup)
 			synctest.Wait()
 			for index := range burst {
 				data := takeOneTransmission(t, fixture.stores[0])
@@ -93,12 +90,9 @@ func TestSchedulerRunUsefulIngressBeforePadding(t *testing.T) {
 			fixture := newIngressProbeFixture(t)
 			fixture.register(t, 1, packetqueue.Limits{Packets: 128, Bytes: 256 * 1024})
 			fixture.register(t, 2, packetqueue.Limits{Packets: 128, Bytes: 256 * 1024})
-			synctest.Wait()
-			if data := takeOneTransmission(t, fixture.stores[0]); data.PacketID != 0 {
-				t.Fatal("initial primary discovery did not supply padding")
-			}
+			startup := fixture.takeStartupProbes(t)
 			time.Sleep(10 * time.Millisecond)
-			fixture.report(t, 1)
+			fixture.report(t, startup)
 			synctest.Wait()
 			// Keep the discovered prefix until feedback. Constrain hard packet capacity to
 			// that retained prefix so the normal item becomes scheduler-pending.
@@ -125,7 +119,7 @@ func TestSchedulerRunUsefulIngressBeforePadding(t *testing.T) {
 				return fixture.ingress.Push(ingressProbeItem(wgpacket.HandshakeInitiation, 0, deadline))
 			}
 			time.Sleep(10 * time.Millisecond)
-			fixture.report(t, uint64(packets+1))
+			fixture.report(t, startup+uint64(packets))
 			synctest.Wait()
 			if data := takeOneTransmission(t, fixture.stores[0]); data.PacketID != 1 || wgpacket.Classify(data.Payload) != wgpacket.HandshakeInitiation {
 				t.Fatal("control did not preempt the held normal item")
@@ -170,6 +164,24 @@ func newIngressProbeFixture(t *testing.T) *ingressProbeFixture {
 		scheduler: scheduler, ingress: ingress, ctx: ctx,
 		beforeReport: make(chan func() error, 1), callbackErr: make(chan error, 1),
 	}
+}
+
+func (f *ingressProbeFixture) takeStartupProbes(t *testing.T) uint64 {
+	t.Helper()
+	synctest.Wait()
+	if data := takeOneTransmission(t, f.stores[0]); data.PacketID != 0 {
+		t.Fatal("initial primary discovery did not supply padding")
+	}
+	time.Sleep(10 * time.Millisecond)
+	f.report(t, 1)
+	synctest.Wait()
+	const frames = initialDeliveryWindow / protocol.ProbeFrameSize
+	for range frames - 1 {
+		if data := takeOneTransmission(t, f.stores[0]); data.PacketID != 0 {
+			t.Fatal("startup flight included useful traffic")
+		}
+	}
+	return frames
 }
 
 func (f *ingressProbeFixture) register(t *testing.T, id byte, limits packetqueue.Limits) {

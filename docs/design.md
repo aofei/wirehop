@@ -6,35 +6,30 @@ WireHop is a multipath relay that carries WireGuard UDP packets over TCP-based c
 useful goodput, reduce latency under load, and improve path resilience on networks where native UDP is blocked,
 unstable, or rate limited.
 
-WireHop combines WireGuard-aware packet handling with independently measured carrier lanes. The design targets:
+The client and server use independent carrier connections for measured path selection and recovery. The direct forwarder
+handles deployments where the target is already reachable over UDP. Both modes inspect public WireGuard headers and
+preserve complete datagrams unless the local endpoint translates the three-byte reserved field. The WireGuard peers
+retain responsibility for cryptography and peer authentication.
 
-- WebSocket or TLS TCP reachability when native UDP is unavailable or performs poorly
-- Concurrent lanes across different addresses, IP families, or carrier types
-- Independent connections to one carrier endpoint for measured selection and recovery
-- Continued forwarding and bounded recovery when one lane stalls or fails
+The [README](../README.md#basic-usage) covers setup. The sections below follow the packet path and its operating limits.
 
-For setup examples, see the [README](../README.md#basic-usage). This document covers the
-[session topology](#basic-architecture), [startup and recovery](#client-startup-and-availability-policy),
-[scheduling](#multipath-scheduling), [packet delivery](#packet-delivery-policy), [queueing](#queue-and-deadline-policy),
-[migration](#connection-abandonment-and-packet-migration), [UDP endpoints](#udp-endpoints-and-targets),
-[admission](#authentication-model), [data path](#data-path-io), [wire format](#frame-protocol),
-[design tradeoffs](#protocol-design-tradeoffs), [CLI](#cli-model),
-[resource limits](#default-resource-and-timing-limits), [diagnostics](#observability), and
-[deployment](#deployment-guidance).
+- Both modes share the [architecture](#basic-architecture), [packet classification](#wireguard-packet-awareness), and
+  [UDP endpoint and target rules](#udp-endpoints-and-targets)
+- Relay sessions add [lanes](#lane-model), [startup](#client-startup-and-availability-policy),
+  [session recovery](#session-lifecycle-and-recovery), [scheduling](#multipath-scheduling),
+  [packet delivery](#packet-delivery-policy), [queueing](#queue-and-deadline-policy), and
+  [migration](#connection-abandonment-and-packet-migration)
+- The [admission model](#authentication-model), [data path](#data-path-io), [wire format](#frame-protocol), and
+  [protocol tradeoffs](#protocol-design-tradeoffs) define how the two ends communicate
+- The [CLI](#cli-model), [resource limits](#default-resource-and-timing-limits), [diagnostics](#observability), and
+  [deployment guidance](#deployment-guidance) cover operation
 
-## Design boundary
+## Basic architecture
 
-WireHop remains transparent to WireGuard cryptography. It inspects the outer WireGuard packet type and public structural
-fields without decrypting or authenticating WireGuard cryptographic content. Complete datagrams are preserved unless the
-client or direct forwarder is configured to translate the public three-byte reserved field at its local UDP boundary.
+### Client and server
 
-WireHop is an application-layer packet relay rather than a WireGuard peer or VPN implementation. Each relay session
-carries WireGuard packets for exactly one remote WireGuard endpoint. The direct forwarding mode connects one local UDP
-listener to one logical target without creating a WireHop session.
-
-## Supported scope
-
-The CLI supports these carrier schemes:
+Each relay session binds one local UDP listener to one authorized logical WireGuard target through one or more
+full-duplex carrier lanes. The lanes can use different addresses, IP families, and carrier schemes.
 
 | Scheme | Role | Production use |
 | --- | --- | --- |
@@ -43,66 +38,250 @@ The CLI supports these carrier schemes:
 | `ws://` | Insecure WebSocket stream | No, local tests and trusted networks only |
 | `wss://` | WebSocket over TLS | Yes |
 
-UDP ingress accepts only WireGuard-looking datagrams at the client listener, server target endpoint, and forward
-listener. The message type is the first byte. The following three reserved bytes are opaque to classification. Datagrams
-that fail public WireGuard type and length classification are dropped before scheduling or direct forwarding. Each
-client session binds one local listener to one logical remote WireGuard endpoint through one or more carrier lanes.
-
-The `forward` command provides a separate direct UDP path for deployments that need WireGuard packet filtering, target
-resolution, or reserved field translation without a TCP-based carrier. It accepts the same WireGuard-looking datagrams
-as a client, connects one local listener to one logical target, and uses no WireHop framing, lane, session, or
-authentication state.
-
-## Basic architecture
-
-The end-to-end topology is:
-
 ```mermaid
 flowchart TB
-  subgraph Client["WireHop client"]
-    ClientUDP["Local UDP listener"]
-
-    subgraph ClientSession["One client session"]
-      Scheduler["Deadline-aware scheduler"]
-
-      subgraph PathGroupA["Path group A"]
-        LaneA1["Lane A1"]
-        LaneA2["Lane A2"]
-      end
-
-      subgraph PathGroupB["Path group B"]
-        LaneB1["Lane B1"]
-      end
-
-      Scheduler <--> LaneA1
-      Scheduler <--> LaneA2
-      Scheduler <--> LaneB1
-    end
-
-    ClientUDP <--> Scheduler
-  end
-
-  subgraph Server["WireHop server"]
-    CarrierListeners["Carrier listeners"]
-    ServerSession["Authenticated session state"]
-    TargetEndpoint["One authorized logical target endpoint"]
-    CarrierListeners <--> ServerSession
-    ServerSession <--> TargetEndpoint
-  end
-
-  LocalWG["Local WireGuard endpoint"] <--> ClientUDP
-  LaneA1 <--> CarrierListeners
+  LocalWG["Local WireGuard endpoint"] <--> ClientUDP["Client UDP listener"]
+  ClientUDP <--> ClientSession["Client session<br/>Scheduler and receiver"]
+  ClientSession <--> LaneA1["Path group A<br/>Lane A1"]
+  ClientSession <--> LaneA2["Path group A<br/>Lane A2"]
+  ClientSession <--> LaneB1["Path group B<br/>Lane B1"]
+  LaneA1 <--> CarrierListeners["Server carrier listeners"]
   LaneA2 <--> CarrierListeners
   LaneB1 <--> CarrierListeners
-  TargetEndpoint <--> TargetWG["DNS candidate addresses for one WireGuard peer"]
+  CarrierListeners <--> ServerSession["Server session<br/>Scheduler and receiver"]
+  ServerSession <--> TargetEndpoint["Authorized UDP target"]
+  TargetEndpoint <--> TargetWG["One WireGuard peer at one or more addresses"]
 ```
 
 The path groups and lanes are illustrative. Each lane-to-listener edge is an independent full-duplex carrier stream.
 Forward and reverse proxies may appear on that edge without changing the session topology.
 
-Direct forwarding uses the simpler topology `Local WireGuard <-> forward listener <-> target endpoint`. The target
-endpoint retains the DNS candidate and WireGuard index affinity behavior described below, but the two UDP directions
-otherwise forward synchronously without a queue or scheduler.
+### Direct UDP forwarding
+
+The `forward` command connects a local WireGuard UDP listener directly to one logical target. Each direction forwards
+synchronously. The forwarder shares the client's local packet filtering and reserved field translation and the server's
+target resolution and WireGuard index routing. It uses no carrier, session, WireHop admission, scheduler, or relay
+queue.
+
+## WireGuard packet awareness
+
+Every local and target UDP reader checks the one-byte message type and packet length before forwarding. A three-byte
+reserved field follows the type.
+
+| Type | Meaning | Length rule |
+| --- | --- | --- |
+| `1` | Handshake initiation | Exactly 148 bytes |
+| `2` | Handshake response | Exactly 92 bytes |
+| `3` | Cookie reply | Exactly 64 bytes |
+| `4` | Transport data | At least 32 bytes |
+
+Transport ciphertext is normally padded to a 16-byte boundary, but WireGuard caps that padding at the interface MTU. A
+full-MTU packet can therefore produce a transport datagram whose length is not a multiple of 16.
+
+Standard WireGuard sends a zero reserved field:
+
+```text
+01 00 00 00
+02 00 00 00
+03 00 00 00
+04 00 00 00
+```
+
+Classification uses only the first byte for the message type. The three reserved bytes may be nonzero and do not change
+packet lengths or public sender and receiver index offsets.
+
+The WireGuard endpoint performs MAC checks, decryption, replay protection, and peer selection. In relay sessions,
+classification also determines queue priority, duplication, packet lifetime, and scheduling.
+
+### Reserved field handling
+
+When `--reserved` is omitted, the data path treats the complete three-byte reserved field as opaque and preserves it in
+both directions. A local WireGuard implementation that already applies a nonzero reserved value must therefore leave
+`--reserved` unset. The server preserves the value without applying a translation policy.
+
+The client and direct forwarder optionally translate one fixed nonzero value at their local UDP boundary. The remote
+endpoint must apply the inverse translation outside standard WireGuard cryptographic processing. The value is configured
+as the canonical Base64 encoding of exactly three bytes and is not carried separately in the WireHop wire protocol.
+Translation follows these rules:
+
+- A locally produced packet has byte offsets 1 through 3 overwritten before scheduling or direct upstream delivery
+- A returning packet must carry the configured value or it is dropped as an invalid target datagram
+- A matching returning packet has byte offsets 1 through 3 cleared for synchronous local UDP delivery
+- The original returning payload is restored after the UDP write, preserving caller ownership
+
+The local endpoint wrapper translates in place. Read payloads are caller-owned and inbound UDP writes are serialized.
+Translation preserves datagram length, packet ID, deadline, and scheduling class. A nonzero reserved value prevents the
+Data encoder from omitting the standard four-byte transport prefix. The scheduler accounts for the actual encoded size
+after translation.
+
+The CLI reserves the all-zero value for disabled translation and rejects it as an explicit option. Local peers that need
+different fixed values require separate client sessions or direct forwarder processes.
+
+## UDP endpoints and targets
+
+### Target policy
+
+The server is not an open UDP relay. It requires an explicit target allowlist, and a client can create a session only
+for an allowed target.
+
+The `client --target`, `server --allow-target`, and `forward --target` options accept an IP literal or ASCII RFC 1123
+hostname with an explicit, nonzero UDP port. Hostnames are lowercased and a trailing DNS root label is removed. IP
+literals and decimal ports use their canonical text forms. IPv4-mapped IPv6 addresses, unspecified addresses, multicast
+addresses, the IPv4 limited broadcast address, IPv6 link-local addresses, and IPv6 zone identifiers are rejected.
+
+A hostname consisting only of decimal digits and dots is rejected because it is ambiguous with noncanonical IPv4
+notation. DNS lookups use the canonical hostname as an absolute name, so resolver search suffixes do not change the
+authorized identity.
+
+Authorization compares the complete canonical logical target, including its hostname and port, before any DNS lookup. It
+never authorizes a hostname by comparing one transient resolution result with an IP-literal allowlist entry. CNAMEs and
+returned addresses do not replace the authorized identity. Wildcards and service-name ports are not supported.
+
+Authorizing a DNS target delegates address selection to the server's configured name service. A direct forwarder instead
+delegates selection to its local name service without an allowlist. In either case, the operator must trust that
+hostname's DNS authority and every returned address. All records must represent the same logical WireGuard peer. They
+may reach one dual-stack server or multiple servers configured with the same WireGuard identity. This invariant is
+required because WireHop may send one handshake initiation to every current candidate and later move transport affinity
+between them.
+
+Example target allowlist entry:
+
+```text
+wg.example.com:51820
+```
+
+### Target resolution and socket model
+
+The server creates one target endpoint per session, while a direct forwarder creates one for its process lifetime. An
+IP-literal target produces one candidate without invoking the resolver. A DNS target uses the server's resolver during
+session creation or the forwarder's local resolver during startup. The result combines A and AAAA addresses, converts
+IPv4-mapped results to canonical IPv4, removes duplicates and disallowed addresses, and retains up to 16 candidates in
+resolver order. If the first 16 usable addresses belong to one family, the first usable address from the other family
+replaces the sixteenth entry when available.
+
+Target readiness requires at least one usable candidate and one usable UDP address family. A server reports a resolution
+or socket setup error as a retryable creation failure. A direct forwarder applies the startup policy below.
+
+The direct forwarder binds its local UDP listener before resolving the target. Initial lookup failures, including
+timeouts, missing records, and answers without usable addresses, retry until cancellation. Negative answers can change
+and are not permanent configuration errors. Retries use full-jitter exponential backoff with the limits in the timing
+table and honor system resolver caching. Invalid options and local bind failures are immediately fatal. If no required
+address family can open a target UDP socket, the forwarder terminates and releases the local port. A usable family
+permits forwarding even when another family cannot open its socket.
+
+While target preparation is pending, the forwarder drains and discards local packets instead of accumulating a startup
+queue. Once the target is prepared, it switches to direct bidirectional batch forwarding without readiness checks in the
+steady-state loop. Readiness requires both the local bind and target preparation. Cancellation interrupts an active
+lookup or backoff, closes the local socket, and waits for forwarding workers to exit.
+
+Each target endpoint owns at most one unconnected IPv4 UDP socket and one unconnected IPv6 UDP socket. Candidates in the
+same family share the endpoint's source socket and port. Replies are accepted only from the current DNS candidates, the
+current transport candidate, candidates retained by unexpired WireGuard index affinity, or recently replaced candidates
+completing an in-flight handshake. The recent-candidate grace is 15 seconds. Removed addresses are excluded from
+discovery fan-out, while a confirmed target still receives pinned rekeys. Multiple WireHop sessions and forwarder
+processes may use the same logical target without sharing target sockets or routing state.
+
+Before a route is confirmed, a successful refresh replaces a removed fallback address with the first candidate that has
+a usable socket. The removed address can still complete an in-flight handshake during the grace period.
+
+The standard resolver does not expose DNS TTL values. WireHop therefore refreshes a DNS target when a WireGuard
+handshake initiation or a concrete UDP network error arrives, with at most one lookup every five seconds and one lookup
+in flight per target endpoint. A lookup has a 30-second deadline. Successful resolution atomically replaces the
+handshake fan-out set. Failure retains the last successful set and established affinity, so a temporary resolver outage
+does not break an otherwise usable path.
+
+Target address changes remain internal to the target endpoint. They do not replace a WireHop session, reset packet IDs
+or deduplication state, reconnect carrier lanes, or restart a direct forwarder.
+
+Each successful DNS answer is authoritative for subsequent handshake fan-out. WireHop does not accumulate a union of
+rotating answers because doing so would retain addresses deliberately removed from DNS. Answer reordering or a changed
+subset does not move established transport traffic. Existing public-index affinity remains attached to its recorded
+source candidate. Routine rekeys first use the confirmed target, including when DNS has removed it. An unanswered
+handshake permits discovery from the latest answer on retry after five seconds. A direct forwarder uses one unconnected
+UDP socket per address family rather than one connection per candidate, so this selection does not incur an upstream
+connection teardown.
+
+### WireGuard candidate affinity
+
+WireHop uses only WireGuard's public routing fields. It does not authenticate or decrypt WireGuard messages. Target-side
+UDP handling preserves complete messages, including the reserved field. The endpoint keeps separate bounded maps for
+sender indexes learned from remote handshake initiations and handshake responses. Each entry expires after three
+minutes, matching WireGuard's maximum key lifetime, and each map retains at most 1024 entries. A full map evicts the
+route with the earliest expiry, using the original observation order to break ties.
+
+Routing follows these rules:
+
+- Initial local Handshake Initiations discover the current DNS candidates until the local WireGuard peer confirms one
+- Subsequent local Handshake Initiations use the confirmed candidate first, including during routine rekeying
+- An unanswered handshake allows fan-out to the latest DNS candidates on a retry after five seconds
+- A remote Handshake Initiation records its sender index and source candidate, but an unsolicited initiation from an
+  alternate candidate is ignored while the confirmed target has not entered handshake failover
+- A local Handshake Response uses its receiver index to return to the recorded initiator candidate
+- A local Cookie Reply uses its receiver index to return to either the recorded initiator or responder candidate
+- A remote Handshake Response records its sender index and source candidate, and every candidate response is forwarded
+  to the local WireGuard implementation
+- A local Transport Data packet uses its receiver index to select the candidate whose initiation or response established
+  that index
+- Transport Data with no retained index route uses the current candidate and is never fanned out
+
+The local WireGuard implementation emits Transport Data only after authenticating the corresponding handshake exchange.
+When the client or forward UDP listener is restricted to that implementation or another trusted boundary, its receiver
+index provides WireHop with an indirect selection signal grounded in WireGuard authentication without exposing any key
+material. Multiple candidates may answer one initiation, but the first candidate whose response the local peer accepts
+gains transport affinity. Each index route can confirm a selection only once. New routes share one observation sequence
+across both maps, so two messages in a UDP batch remain ordered even when they share a timestamp. Refreshing an existing
+route for the same index and candidate preserves its original position. An older route can still carry its own packets,
+but cannot replace a newer confirmed selection. Old-key transport, delayed duplicate responses, and cookies do not move
+the preferred target or cancel a pending handshake retry. An unanswered handshake can still select a reachable
+alternative after the retry interval, whether or not the previous target remains in DNS.
+
+Successful UDP writes do not prove target reachability. A silent failure can leave transport traffic on the previous
+candidate until the local WireGuard implementation initiates another handshake. Recovery therefore depends on WireGuard
+handshake timers and candidate reachability, not only on DNS refresh timing. Sharing a WireGuard identity across
+backends does not replicate their NAT or application connection state.
+
+```mermaid
+sequenceDiagram
+  participant L as Local WireGuard
+  participant W as WireHop target endpoint
+  participant C as Candidate endpoints
+
+  L->>W: Initiation (sender I)
+  W->>C: Initiation I to A
+  W->>C: Initiation I to B
+  C-->>W: Response from A
+  W-->>L: Response (sender A, receiver I)
+  C-->>W: Response from B
+  W-->>L: Response (sender B, receiver I)
+  Note over L: Accept response B
+  L->>W: Transport Data (receiver B)
+  W->>C: Transport Data only to B
+```
+
+### UDP endpoint behavior
+
+The client and direct forwarder track the local UDP source address that sent packets to their listener and write replies
+back to that address. An unchanged WireGuard peer endpoint normally uses a stable source address and port, but the
+process tolerates a source address change after a local WireGuard restart. Because the latest structurally valid local
+packet selects that return address, binding the listener to loopback or another trusted local network boundary is an
+operational security requirement. A target reply received before any valid local packet establishes this return address
+is dropped. Each local listener therefore serves one active WireGuard UDP source at a time. Concurrent WireGuard devices
+require separate client or forward instances and listen addresses. The shared WireHop server can still serve their
+independent sessions.
+
+UDP reads started with an already canceled or expired context leave pending datagrams untouched.
+
+The direct forwarder runs one synchronous forwarding worker in each UDP direction. Each target socket has a reader that
+hands off one batch at a time over an unbuffered channel. The forwarder has no intermediate packet queue and bounds each
+UDP write batch to one second. A per-datagram drop does not stop forwarding. Cancellation or a terminal endpoint read or
+write failure closes both endpoints, waits for both workers, and terminates the command.
+
+While a session is detached, the server continues draining its target sockets so their kernel receive buffers cannot
+grow without bound. It drops replies that cannot meet a packet deadline because no lane is available. On either UDP
+side, per-datagram ICMP refusal, reset, route rejection, network unavailability, message-size, buffer-pressure, and
+deadline errors drop the affected datagram without destroying the reusable endpoint. Linux `prohibit` and `blackhole`
+routes return `EACCES` and `EINVAL`, respectively, even when the socket remains usable. Windows Winsock and completion
+errors are normalized before applying this policy. A target-side network error also requests a rate-limited DNS refresh.
 
 ## Lane model
 
@@ -186,19 +365,21 @@ stateDiagram-v2
   state "abandoning" as Abandoning
 
   [*] --> Connecting
-  Connecting --> Active: generation admitted
-  Connecting --> Reconnecting: retryable setup failure
-  Reconnecting --> Active: generation admitted
-  Active --> Degraded: progress stall and deadline risk or useful alternative
-  Degraded --> Active: progress resumes or risk clears
+  Connecting --> Active: admitted
+  Connecting --> Reconnecting: setup failed
+  Reconnecting --> Active: admitted
+  Active --> Degraded: qualifying stall
+  Degraded --> Active: recovered
   Active --> Abandoning
   Degraded --> Abandoning
-  Active --> Reconnecting: retryable generation failure
-  Degraded --> Reconnecting: retryable generation failure
+  Active --> Reconnecting: carrier failed
+  Degraded --> Reconnecting: carrier failed
   Abandoning --> Reconnecting: retry allowed
 ```
 
-A lane enters `degraded` or `abandoning` according to the connection abandonment policy.
+A progress stall qualifies for degradation when only padding awaits a report, a packet is at risk of expiring, or a
+useful alternative exists. Progress or a change in these conditions can restore the lane. The
+[connection abandonment policy](#connection-abandonment-and-packet-migration) specifies when to close the carrier.
 
 A terminal security, policy, or protocol rejection moves a lane from `connecting`, `reconnecting`, `active`, or
 `degraded` to `rejected`. Closing the lane or its containing session moves any nonterminal state to `closed`. Both
@@ -314,26 +495,31 @@ sequenceDiagram
   participant N as Other lanes
   participant S as Server
 
-  C->>C: Validate, bind UDP, and start bounded ingress
+  C->>C: Validate, bind UDP, start ingress
 
-  par Attempt creator candidate
-    C->>A: Prepare carrier and authenticate
+  par Winning candidate
+    C->>A: Prepare carrier
     A->>S: Authenticated create
-    S->>S: Authorize and resolve target, then open UDP sockets
-    S-->>A: Session created with clock timestamps
-    A-->>C: Session identity, secret, and clock sample
-  and Attempt other candidates
-    C->>N: Prepare carriers and authenticate
+    S->>S: Authorize and prepare target
+    S-->>A: Session created with timestamps
+    A-->>C: Session and clock sample
+  and Other candidates
+    C->>N: Attempt creation independently
   end
 
-  Note over C,N: First successful admission wins without waiting for other candidates
-  C->>N: Cancel candidates and reconnect to join selected session
-  C->>C: Install the initial clock mapping
-  C->>A: Register active generation
-  A->>S: Clock sync before data
-  C->>A: Assign fresh queued data
-  A->>S: Data after clock sync
-  S->>S: Forward datagram to the target
+  C->>N: Cancel remaining creation attempts
+  C->>C: Install initial clock mapping
+  par Activate creator
+    C->>A: Register generation
+    A->>S: Clock sync
+    A->>S: Fresh data
+    S->>S: Forward datagram to target
+  and Join other lanes
+    N->>N: Finish prior attempt and reconnect
+    N->>S: Join selected session
+    S-->>N: Lane accepted
+    N->>S: Clock sync
+  end
 ```
 
 Other lanes join as they become ready and send a clock-sync frame first on each generation. Their preparation and
@@ -491,65 +677,6 @@ may evict the oldest detached session. Attached lanes and accepted join reservat
 bounded best-effort retention rather than a guaranteed reservation. A join checks its protocol-clock grace deadline even
 when a sleeping server's ordinary timer has not fired yet.
 
-## WireGuard packet awareness
-
-WireHop performs shallow WireGuard packet classification.
-
-WireGuard packets begin with a one-byte message type followed by a three-byte reserved field:
-
-| Type | Meaning | Length rule |
-| --- | --- | --- |
-| `1` | Handshake initiation | Exactly 148 bytes |
-| `2` | Handshake response | Exactly 92 bytes |
-| `3` | Cookie reply | Exactly 64 bytes |
-| `4` | Transport data | At least 32 bytes |
-
-Transport ciphertext is normally padded to a 16-byte boundary, but WireGuard caps that padding at the interface MTU. A
-full-MTU packet can therefore produce a transport datagram whose length is not a multiple of 16.
-
-Standard WireGuard sends a zero reserved field:
-
-```text
-01 00 00 00
-02 00 00 00
-03 00 00 00
-04 00 00 00
-```
-
-WireHop treats this as "WireGuard-looking" classification, not validation. It cannot prove that a packet is valid
-without WireGuard keys. Classification uses only the first byte for the message type. The three reserved bytes may be
-nonzero and do not change packet lengths or public sender and receiver index offsets.
-
-The real WireGuard endpoint remains responsible for authentication, MAC checks, decryption, replay protection, and peer
-selection.
-
-Classification drives datagram admission in every mode and drives control priority, duplication, packet lifetime, and
-control-versus-transport scheduling in relay sessions.
-
-### Reserved field handling
-
-When `--reserved` is omitted, the data path treats the complete three-byte reserved field as opaque and preserves it in
-both directions. A local WireGuard implementation that already applies a nonzero reserved value must therefore leave
-`--reserved` unset. The server preserves the value without applying a translation policy.
-
-The client and direct forwarder optionally translate one fixed nonzero value at their local UDP boundary. The remote
-endpoint must apply the inverse translation outside standard WireGuard cryptographic processing. The value is configured
-as the canonical Base64 encoding of exactly three bytes and is not carried separately in the WireHop wire protocol.
-Translation follows these rules:
-
-- A locally produced packet has byte offsets 1 through 3 overwritten before scheduling or direct upstream delivery
-- A returning packet must carry the configured value or it is dropped as an invalid target datagram
-- A matching returning packet has byte offsets 1 through 3 cleared for synchronous local UDP delivery
-- The original returning payload is restored after the UDP write, preserving caller ownership
-
-The local endpoint wrapper translates in place. Read payloads are caller-owned and inbound UDP writes are serialized.
-Translation preserves datagram length, packet ID, deadline, and scheduling class. A nonzero reserved value prevents the
-Data encoder from omitting the standard four-byte transport prefix. The scheduler accounts for the actual encoded size
-after translation.
-
-The CLI reserves the all-zero value for disabled translation and rejects it as an explicit option. Local peers that need
-different fixed values require separate client sessions or direct forwarder processes.
-
 ## Multipath scheduling
 
 The scheduler keeps one transport primary per session direction. It discovers capacity with bounded padding instead of
@@ -575,7 +702,7 @@ lane references, so each packet still observes current timing, rates, health, an
 invalidate membership and release retired references from both transport membership and control-order scratch storage.
 Scheduler shutdown clears both order buffers as well.
 
-For a frame of size `F`, the deadline prediction is:
+For a frame of size `F`, the scheduler predicts delivery from the bytes ahead of that frame in carrier order.
 
 ```text
 queued_time = (unsent_bytes + F) / delivery_rate
@@ -584,14 +711,19 @@ feedback_delay = report_delay + feedback_carrier_minimum_rtt / 2
 predicted_delay = max(smoothed_rtt / 2 + queued_time, max(0, retained_time - feedback_delay))
 ```
 
+For transport, `unsent_bytes` includes both queued priority classes and any queued padding. For a handshake or cookie,
+only earlier queued WireGuard controls precede the new frame. In both cases, `retained_bytes` adds all committed bytes
+awaiting feedback, including committed padding. The store checks admission and reads these counts under one lock. All
+queued and committed work still counts against hard packet and byte limits.
+
 At startup or after a primary fails, the scheduler selects the healthy lane with the lowest RTT and breaks ties by
 stable lane ID. Temporarily full lanes remain eligible for this choice. A measured alternative can replace a healthy
 primary when its delivery rate exceeds the primary estimate by more than 25 percent, its store admits ordinary
-transport, and it can meet the current packet deadline. If the gap since the previous successful useful assignment
-exceeds this frame's serialization time at the primary's estimated rate, promotion additionally requires strictly
-earlier predicted completion. The same applies before any useful assignment. Otherwise capacity promotion can proceed
-immediately, preserving bulk startup without waiting for a large incumbent queue. Each prediction uses that lane's
-actual backlog, without moving the old primary's retained work into the alternative's score.
+transport, and it can meet the current packet deadline. If the gap since the previous successful assignment of new
+nonempty transport data exceeds this frame's serialization time at the primary's estimated rate, promotion additionally
+requires strictly earlier predicted completion. The same applies before any useful assignment. Otherwise capacity
+promotion can proceed immediately, preserving bulk startup without waiting for a large incumbent queue. Each prediction
+uses that lane's actual backlog, without moving the old primary's retained work into the alternative's score.
 
 The assignment-gap signal is direction-local and can classify finite bursts and mixed packet sizes as continuous
 offering. A change from an existing primary holds that choice for at least two seconds and four estimated RTTs, capped
@@ -601,8 +733,10 @@ a live packet solely because its current delivery prediction exceeds the remaini
 missing, degraded, or abandoning primary can still use unmeasured lanes.
 
 A primary at its hard memory limit retains the pending ingress item until feedback, expiry, or a lifecycle transition
-permits another decision. WireGuard controls can still preempt that pending transport item. An initial empty 32-byte
-WireGuard keepalive uses predicted delivery without fixing the bulk-data primary or restarting idle capacity discovery.
+permits another decision. WireGuard controls can still preempt that pending transport item. An empty 32-byte WireGuard
+keepalive uses predicted delivery before a primary exists and leaves the first primary choice to nonempty data. Once a
+primary exists, keepalives follow ordinary transport selection. Neither a keepalive nor moving previously queued work to
+another lane refreshes the time of the last new transport payload.
 
 ### Delivery rate estimation
 
@@ -620,10 +754,14 @@ five accepted samples that are younger than the greater of one second or four mi
 fallback before a minimum exists. An accepted increase or decrease replaces the estimate directly without another
 smoothing stage.
 
-Application-limited provenance is recorded when a batch enters the carrier prefix. A batch is constrained when at least
-half the hard packet limit or current estimated byte window is occupied. Queued work alone does not establish pressure:
-a finite burst can span multiple writer batches while remaining far below the measured flight window. When neither
-occupancy threshold is reached, the cumulative sent-packet counter extends the application-limited flight marker.
+The writer records whether a batch is application-limited when it commits the batch to the carrier. It counts queued and
+committed but unreported work together. Retaining at least half the hard packet limit or half the current estimated byte
+window signals pressure. Committing padding under a smaller startup window also signals pressure, even if the writer
+takes the first probe before the scheduler queues the rest. This lets slower follow-up probes correct an optimistic
+first sample. Merely queuing a probe does not change the threshold for an ordinary batch. A nonempty queue below both
+thresholds can still be a finite burst that spans several writer batches. In the absence of pressure, the cumulative
+sent-packet counter extends the application-limited flight marker.
+
 Subsequent batches retain that marker until feedback has reported the entire limited flight. Every batch entry carries
 the same captured state, so partial reports and later queue arrivals cannot reclassify it. The estimated sampling window
 is published after rate, feedback delay, and timing updates. Lower or equal application-limited samples neither reduce
@@ -669,22 +807,45 @@ cannot give one lane the larger allowance every period.
 
 A lane with unknown capacity retains at most one unreported 4096-byte sample frame within the 16 KiB startup window. A
 measured path with less than half a probe frame per unloaded feedback cycle also keeps at most one unreported probe.
-With no useful packet pending, measured padding credit fits at least one complete encoded probe, subject to the hard
-byte limit. This prevents a small initial estimate from disabling further discovery. Other measured paths use eight
-feedback cycles plus one real-data sampling allowance while no real packet is pending.
 
-When a transport packet is waiting, each new probe must fit the lane's normal window while leaving one slot and room for
-the packet's maximum encoded size. Ingress already accounts for the packet and its payload in the shared retention
-budget. Probe admission leaves 19 bytes free in that budget for the largest possible framing overhead. Other sessions
-can use those bytes after the check. Already queued padding keeps its writer credit.
+The first sample can pass through a full token bucket much faster than the sustained rate of a shared link. Until the
+peer reports parsing 16 KiB of Data on this generation, a measured path eligible for multiple probes limits padding
+credit to the remaining bytes of that startup window, rounded up to at least one whole probe. For example, after the
+first 4096-byte probe, at most three more fit before feedback completes the window. Ordinary Data keeps its normal
+credit. Both useful Data and padding count toward the reported prefix.
 
-A round-robin lane cursor prevents one path from monopolizing discovery work. Another period is eligible 30 seconds
-after the preceding period ends, and only while real transport traffic has been scheduled within the last second. When
-all healthy lanes share a group, discovery sends no padding. Idle siblings can remain unmeasured until useful traffic or
-failover reaches them. Padding deadlines do not themselves justify generation abandonment. Padding bytes still count in
-the carrier prefix preceding any useful datagram. Stalled probe-only progress can temporarily degrade a lane so it
-cannot block initial traffic on a healthy alternative. It does not abandon the generation, and validated progress
-restores eligibility.
+After startup, measured paths eligible for multiple probes use eight feedback cycles plus one real-data sampling
+allowance while no real packet is pending. With no useful packet pending, measured padding credit fits at least one
+complete encoded probe, subject to the hard byte limit. This prevents a small estimate from disabling further discovery.
+
+When a packet is waiting, each new probe must fit the lane's normal window while leaving one slot and room for the
+packet's maximum encoded size. This reservation reduces normal credit before the separate startup padding cap applies.
+Ingress already accounts for the packet and its payload in the shared retention budget. Probe admission leaves 19 bytes
+free in that budget for the largest possible framing overhead. Other sessions can use those bytes after the check.
+Already queued padding keeps its writer credit.
+
+A round-robin lane cursor prevents one path from monopolizing discovery work. A path group can start another period 30
+seconds after its preceding period ends. A change of primary starts a 30-second cooldown on both the old and new primary
+groups without shortening an existing cooldown or interrupting an active period. Abandoning the primary immediately
+releases its preference and hold and starts the cooldown for its group, even if removal happens later. Direct removal or
+replacement of the primary has the same effect.
+
+All registered lanes in a group share the next eligible time. A late join inherits that time from a sibling, so a new
+RTT winner cannot restart discovery on an idle path. The cooldown ends with the last registered generation in the group.
+Measurements and active periods remain generation-local. When all healthy lanes share a group, discovery sends no
+padding. Idle siblings can remain unmeasured until useful traffic or failover reaches them.
+
+After cooldown, a new period requires a successful assignment of fresh nonempty transport data in that direction within
+the last second. To keep isolated packets from triggering large samples, the scheduler also checks the volume of such
+traffic. It counts encoded frame bytes in consecutive one-second samples. The first assignment after a sample expires
+starts the next sample. The latest sample must reach the primary's ordinary unsent budget of 50 milliseconds at its
+estimated rate, with a 16 KiB floor and a 2 MiB cap. Without a primary, the threshold is 16 KiB. A blocked ingress
+packet waives the volume threshold so a slow primary can still discover faster alternatives. The recent assignment
+requirement still applies.
+
+Padding deadlines do not themselves justify generation abandonment. Padding bytes still count in the carrier prefix
+preceding any useful datagram. Stalled probe-only progress can temporarily degrade a lane so it cannot block initial
+traffic on a healthy alternative. It does not abandon the generation, and validated progress restores eligibility.
 
 ### Return delay and RTT estimation
 
@@ -915,9 +1076,15 @@ Each queued priority deque and the sent-payload deque maintains a conservative e
 scans before any retained entry or payload can have expired. Partial dequeues may leave an earlier stale bound, which a
 due scan refreshes. Appending migrated work lowers the bound when its deadline precedes newer queued entries. A sent
 prefix with every payload released clears its bound on the due scan, and appending new sent payloads rearms it even
-while old descriptors remain. The ingress expiry timer derives its next wakeup from its queued bounds without another
-full queue traversal. Complete deadline-risk traversal is reserved for lanes whose outstanding carrier progress has
-exceeded the path-aware stall guard. Scheduler maintenance still reclaims overdue unsent work on progressing lanes.
+while old descriptors remain.
+
+The ingress expiry timer derives its next wakeup from the two priority bounds. Within each ingress or unsent lane queue,
+packets with a common lifetime normally expire in arrival order. Reclaiming the expired prefix then stops at the first
+live packet. An earlier deadline appended behind later work marks that deque for a full scan when due. The scan
+preserves FIFO order, releases every expired packet, and detects when the survivors are ordered again.
+
+Complete deadline-risk traversal is reserved for lanes whose outstanding carrier progress has exceeded the path-aware
+stall guard. Scheduler maintenance still reclaims overdue unsent work on progressing lanes.
 
 Before rejecting fresh ingress for local or shared retention pressure, the queue reclaims its expired entries. A fresh
 control packet may evict the oldest unassigned transport packet to obtain local or shared capacity, or preempt one
@@ -1009,173 +1176,6 @@ migration destination. They reclaim queued expiry before checking destination ca
 outstanding work. A removal processed before the next maintenance tick cannot spend a packet's single migration attempt
 on a generation already stalled beyond its progress guard.
 
-## UDP endpoints and targets
-
-### Target policy
-
-The server is not an open UDP relay. It requires an explicit target allowlist, and a client can create a session only
-for an allowed target.
-
-The `client --target`, `server --allow-target`, and `forward --target` options accept an IP literal or ASCII RFC 1123
-hostname with an explicit, nonzero UDP port. Hostnames are lowercased and a trailing DNS root label is removed. IP
-literals and decimal ports use their canonical text forms. IPv4-mapped IPv6 addresses, unspecified addresses, multicast
-addresses, the IPv4 limited broadcast address, IPv6 link-local addresses, and IPv6 zone identifiers are rejected.
-
-A hostname consisting only of decimal digits and dots is rejected because it is ambiguous with noncanonical IPv4
-notation. DNS lookups use the canonical hostname as an absolute name, so resolver search suffixes do not change the
-authorized identity.
-
-Authorization compares the complete canonical logical target, including its hostname and port, before any DNS lookup. It
-never authorizes a hostname by comparing one transient resolution result with an IP-literal allowlist entry. CNAMEs and
-returned addresses do not replace the authorized identity. Wildcards and service-name ports are not supported.
-
-Authorizing a DNS target delegates address selection to the server's configured name service. A direct forwarder instead
-delegates selection to its local name service without an allowlist. In either case, the operator must trust that
-hostname's DNS authority and every returned address. All records must represent the same logical WireGuard peer. They
-may reach one dual-stack server or multiple servers configured with the same WireGuard identity. This invariant is
-required because WireHop may send one handshake initiation to every current candidate and later move transport affinity
-between them.
-
-Example target allowlist entry:
-
-```text
-wg.example.com:51820
-```
-
-### Target resolution and socket model
-
-The server creates one target endpoint per session, while a direct forwarder creates one for its process lifetime. An
-IP-literal target produces one candidate without invoking the resolver. A DNS target uses the server's resolver during
-session creation or the forwarder's local resolver during startup. The result combines A and AAAA addresses, converts
-IPv4-mapped results to canonical IPv4, removes duplicates and disallowed addresses, and retains up to 16 candidates in
-resolver order. If the first 16 usable addresses belong to one family, the first usable address from the other family
-replaces the sixteenth entry when available.
-
-Target readiness requires at least one usable candidate and one usable UDP address family. A server reports a resolution
-or socket setup error as a retryable creation failure. A direct forwarder applies the startup policy below.
-
-The direct forwarder binds its local UDP listener before resolving the target. Initial lookup failures, including
-timeouts, missing records, and answers without usable addresses, retry until cancellation. Negative answers can change
-and are not permanent configuration errors. Retries use full-jitter exponential backoff with the limits in the timing
-table and honor system resolver caching. Invalid options and local bind failures are immediately fatal. If no required
-address family can open a target UDP socket, the forwarder terminates and releases the local port. A usable family
-permits forwarding even when another family cannot open its socket.
-
-While target preparation is pending, the forwarder drains and discards local packets instead of accumulating a startup
-queue. Once the target is prepared, it switches to direct bidirectional batch forwarding without readiness checks in the
-steady-state loop. Readiness requires both the local bind and target preparation. Cancellation interrupts an active
-lookup or backoff, closes the local socket, and waits for forwarding workers to exit.
-
-Each target endpoint owns at most one unconnected IPv4 UDP socket and one unconnected IPv6 UDP socket. Candidates in the
-same family share the endpoint's source socket and port. Replies are accepted only from the current DNS candidates, the
-current transport candidate, candidates retained by unexpired WireGuard index affinity, or recently replaced candidates
-completing an in-flight handshake. The recent-candidate grace is 15 seconds. Removed addresses are excluded from
-discovery fan-out, while a confirmed target still receives pinned rekeys. Multiple WireHop sessions and forwarder
-processes may use the same logical target without sharing target sockets or routing state.
-
-Before a route is confirmed, a successful refresh replaces a removed fallback address with the first candidate that has
-a usable socket. The removed address can still complete an in-flight handshake during the grace period.
-
-The standard resolver does not expose DNS TTL values. WireHop therefore refreshes a DNS target when a WireGuard
-handshake initiation or a concrete UDP network error arrives, with at most one lookup every five seconds and one lookup
-in flight per target endpoint. A lookup has a 30-second deadline. Successful resolution atomically replaces the
-handshake fan-out set. Failure retains the last successful set and established affinity, so a temporary resolver outage
-does not break an otherwise usable path.
-
-Target address changes remain internal to the target endpoint. They do not replace a WireHop session, reset packet IDs
-or deduplication state, reconnect carrier lanes, or restart a direct forwarder.
-
-Each successful DNS answer is authoritative for subsequent handshake fan-out. WireHop does not accumulate a union of
-rotating answers because doing so would retain addresses deliberately removed from DNS. Answer reordering or a changed
-subset does not move established transport traffic. Existing public-index affinity remains attached to its recorded
-source candidate. Routine rekeys first use the confirmed target, including when DNS has removed it. An unanswered
-handshake permits discovery from the latest answer on retry after five seconds. A direct forwarder uses one unconnected
-UDP socket per address family rather than one connection per candidate, so this selection does not incur an upstream
-connection teardown.
-
-### WireGuard candidate affinity
-
-WireHop uses only WireGuard's public routing fields. It does not authenticate or decrypt WireGuard messages. Target-side
-UDP handling preserves complete messages, including the reserved field. The endpoint keeps separate bounded maps for
-sender indexes learned from remote handshake initiations and handshake responses. Each entry expires after three
-minutes, matching WireGuard's maximum key lifetime, and each map retains at most 1024 entries.
-
-Routing follows these rules:
-
-- Initial local Handshake Initiations discover the current DNS candidates until the local WireGuard peer confirms one
-- Subsequent local Handshake Initiations use the confirmed candidate first, including during routine rekeying
-- An unanswered handshake allows fan-out to the latest DNS candidates on a retry after five seconds
-- A remote Handshake Initiation records its sender index and source candidate, but an unsolicited initiation from an
-  alternate candidate is ignored while the confirmed target has not entered handshake failover
-- A local Handshake Response uses its receiver index to return to the recorded initiator candidate
-- A local Cookie Reply uses its receiver index to return to either the recorded initiator or responder candidate
-- A remote Handshake Response records its sender index and source candidate, and every candidate response is forwarded
-  to the local WireGuard implementation
-- A local Transport Data packet uses its receiver index to select the candidate whose initiation or response established
-  that index
-- Transport Data with no retained index route uses the current candidate and is never fanned out
-
-The local WireGuard implementation emits Transport Data only after authenticating the corresponding handshake exchange.
-When the client or forward UDP listener is restricted to that implementation or another trusted boundary, its receiver
-index provides WireHop with an indirect selection signal grounded in WireGuard authentication without exposing any key
-material. Multiple candidates may answer one initiation, but the first candidate whose response the local peer accepts
-gains transport affinity. Each index route can confirm a selection only once. New routes share one observation sequence
-across both maps, so two messages in a UDP batch remain ordered even when they share a timestamp. Refreshing an existing
-route for the same index and candidate preserves its original position. An older route can still carry its own packets,
-but cannot replace a newer confirmed selection. Old-key transport, delayed duplicate responses, and cookies do not move
-the preferred target or cancel a pending handshake retry. An unanswered handshake can still select a reachable
-alternative after the retry interval, whether or not the previous target remains in DNS.
-
-Successful UDP writes do not prove target reachability. A silent failure can leave transport traffic on the previous
-candidate until the local WireGuard implementation initiates another handshake. Recovery therefore depends on WireGuard
-handshake timers and candidate reachability, not only on DNS refresh timing. Sharing a WireGuard identity across
-backends does not replicate their NAT or application connection state.
-
-```mermaid
-sequenceDiagram
-  participant L as Local WireGuard
-  participant W as WireHop target endpoint
-  participant A as Candidate A
-  participant B as Candidate B
-
-  L->>W: Handshake Initiation with sender index I
-  par Fan out current candidates
-    W->>A: Initiation I
-  and
-    W->>B: Initiation I
-  end
-  A-->>W: Handshake Response with sender index A
-  B-->>W: Handshake Response with sender index B
-  W-->>L: Forward both responses
-  L->>W: Transport Data with receiver index B
-  W->>B: Route transport to selected candidate
-```
-
-### UDP endpoint behavior
-
-The client and direct forwarder track the local UDP source address that sent packets to their listener and write replies
-back to that address. An unchanged WireGuard peer endpoint normally uses a stable source address and port, but the
-process tolerates a source address change after a local WireGuard restart. Because the latest structurally valid local
-packet selects that return address, binding the listener to loopback or another trusted local network boundary is an
-operational security requirement. A target reply received before any valid local packet establishes this return address
-is dropped. Each local listener therefore serves one active WireGuard UDP source at a time. Concurrent WireGuard devices
-require separate client or forward instances and listen addresses. The shared WireHop server can still serve their
-independent sessions.
-
-UDP reads started with an already canceled or expired context leave pending datagrams untouched.
-
-The direct forwarder runs one synchronous forwarding worker in each UDP direction. Each target socket has a reader that
-hands off one batch at a time over an unbuffered channel. The forwarder has no intermediate packet queue and bounds each
-UDP write batch to one second. A per-datagram drop does not stop forwarding. Cancellation or a terminal endpoint read or
-write failure closes both endpoints, waits for both workers, and terminates the command.
-
-While a session is detached, the server continues draining its target sockets so their kernel receive buffers cannot
-grow without bound. It drops replies that cannot meet a packet deadline because no lane is available. On either UDP
-side, per-datagram ICMP refusal, reset, route rejection, network unavailability, message-size, buffer-pressure, and
-deadline errors drop the affected datagram without destroying the reusable endpoint. Linux `prohibit` and `blackhole`
-routes return `EACCES` and `EINVAL`, respectively, even when the socket remains usable. Windows Winsock and completion
-errors are normalized before applying this policy. A target-side network error also requests a rate-limited DNS refresh.
-
 ## Authentication model
 
 WireHop authenticates every lane with HMAC-SHA256, regardless of carrier. A long-term token signs session creation. The
@@ -1232,7 +1232,8 @@ existing session, its acceptance or rejection uses that session's secret. An unk
 uses the long-term token because the server has no retained session secret. The client accepts that fallback only for a
 `session_not_found` code with session-gone class and session scope. The response authenticates the server Unix time and
 echoed request nonce under the same HMAC. An unsupported-version rejection can use a zero nonce because the request
-layout is unknown.
+layout is unknown. Such a response cannot match a pending attempt. The client rejects the lane without updating its
+authentication clock.
 
 The long-term token is never sent directly. The returned session secret and all later control frames remain visible and
 modifiable on `tcp://`, so HMAC admission does not turn the carrier into a secure channel.
@@ -1452,6 +1453,10 @@ additional already-ready datagrams. Writers submit ready datagrams with `sendmms
 same-destination runs with `UDP_SEGMENT` when supported. Other platforms and sockets without batch access use scalar UDP
 I/O. Neither path waits for a batch to fill.
 
+The kernel reads the `UDP_SEGMENT` size as a native-endian 16-bit value. A user-mode emulator that copies this control
+value unchanged between architectures with different byte orders can report success while delivering the wrong datagram
+boundaries. Run the matching Linux binary on each host.
+
 A GSO size rejection retries only the unsent datagrams without segmentation, preserving ordinary UDP fragmentation
 behavior. It does not disable GSO for later batches. An offload capability failure disables GSO on that socket and
 retries its unsent datagrams with `sendmmsg`. Per-datagram failures after fallback follow the normal UDP error policy.
@@ -1464,12 +1469,16 @@ smaller than eight datagrams use `sendmmsg` without GSO. Larger batches append a
 an otherwise equal-sized GSO run, avoiding the kernel's final-segment length defect. This extra datagram is not relay
 data and does not enter WireHop packet or delivery counters.
 
-The target socket reader checks sources and records WireGuard index routes in receive order. All datagrams in a batch
-share one observation timestamp. The reader releases the routing lock before copying each accepted payload.
+The target socket reader uses one timestamp and acquires the routing lock once per batch. It prunes expired routes,
+checks each source, and records WireGuard index routes in receive order. The reader releases the lock before acquiring
+packet buffers and copying accepted payloads. Linux readers preserve an IPv6 scope ID as a numeric zone so a reply can
+reuse the interface index without enumerating local interfaces.
 
 Accepted UDP payloads are copied into reference-counted buffers. Queue admission, control duplication, carrier writes,
 and migration transfer or retain explicit ownership. A buffer returns to its pool only after the final owner releases
-it. Size classes retain buffers up to 32 KiB, and larger payload allocations are not pooled.
+it. Ordinary size classes cover payloads up to 32 KiB. For larger datagrams, a separate process-wide cache retains up to
+16 idle buffers, or at most 1 MiB of payload storage. Acquisition and release never wait for cache space. A larger
+allocation can serve a shorter datagram, but only the received bytes enter the packet.
 
 Linux receive staging uses a process-wide pool of up to 16 reusable 16-datagram vectors. The slot limit is independent
 of `GOMAXPROCS`, allowing multiple readers to retain staging while copying accepted packets or completing a syscall.
@@ -1526,8 +1535,10 @@ Raw `tcp://` and `tls://` lanes dial their declared or fixed-resolution destinat
 proxy variables.
 
 A fixed-resolution WebSocket lane requires direct access because a forward proxy could resolve the logical hostname
-independently. If proxy selection returns an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy for such a lane, client validation
-fails before binding the local UDP socket. Operators use `NO_PROXY` to select direct access.
+independently. A lane URL with an IPv6 zone also requires direct access because the zone identifies an interface on the
+client. Client validation rejects any forward proxy selected for either kind of lane before binding the local UDP
+socket. Operators can select direct access with [`NO_PROXY`](../README.md#websocket-proxies). A proxy's own IPv6 address
+may include a zone because the client opens that first-hop socket locally.
 
 ### Carrier teardown
 
@@ -1912,8 +1923,8 @@ It includes report timer and control queue delay, but excludes the following car
 
 A consecutive received Data batch, including any capacity probes, is fully validated before its packet and encoded-byte
 totals enter the progress accumulator under one lock. Feedback can observe the previous prefix or the complete validated
-batch. Counter overflow rejects the complete batch without changing progress or submitting packets to UDP. This adds no
-batch collection wait.
+batch. Invalid Data or counter overflow rejects the complete batch without changing progress or submitting packets to
+UDP. This adds no batch collection wait.
 
 A report may travel over any connected, non-abandoning lane in the session, including a degraded lane. Outbound deadline
 risk must not suppress reverse-direction parsing feedback or prevent two degraded peers from recovering. Reports
@@ -2093,7 +2104,7 @@ sequenceDiagram
         S->>S: Await every target Begin and parsed prefixes
         S->>C: Ready(id) on each enrolled carrier
     end
-    Note over C,S: Require local proof and every target Ready before any Probe
+    Note over C,S: Require local proof and all Ready frames
     C->>C: Seal the prepared cohort
     Note over C,S: Continue independently on each actual carrier
     C->>S: Probe(id, t1, remaining hold)
@@ -2418,6 +2429,7 @@ WireHop uses built-in defaults for resource limits and timing policies. The CLI 
 | Retained plus in-progress server sessions | 1024 |
 | Pending unauthenticated admissions across all listeners | 512 |
 | Creation replay nonces | 65,536 |
+| Requested receive buffer per local or target UDP socket | 4 MiB, subject to operating system limits |
 | Session ingress queue per direction | 4096 packets and 4 MiB |
 | Combined transmission store per lane direction | 65,536 packets and 32 MiB |
 | Ordinary unsent admission per lane direction | 50 ms of estimated parsing-delivery rate, with a 16 KiB floor and one empty-queue large-frame allowance |
@@ -2539,9 +2551,9 @@ recovered HTTP server failures. Authentication failures, malformed unauthenticat
 routine TLS scans, connection loss, ping timeout, retryable lane failure, peer shutdown, and process cancellation are
 silent. Successful clock-skew correction and session replacement without prolonged preparation are also silent. Terminal
 listener or process failures are returned to the command layer and printed once instead of also being logged as
-warnings. Peer error frames received after admission are logged by stable code, class, and scope without their
-peer-controlled diagnostic text. Client and server logs never include peer-controlled diagnostics, tokens, session
-secrets, or packet payloads.
+warnings. For an admitted lane, the server logs a peer-reported protocol violation by stable code, class, and scope.
+Other peer error frames remain silent on the server. Client and server logs never include peer-controlled diagnostics,
+tokens, session secrets, or packet payloads.
 
 Temporary listener failures caused by resource pressure or an incoming connection's network error do not stop the
 server. Raw stream listeners retry with a delay starting at five milliseconds and capped at one second. Cancellation

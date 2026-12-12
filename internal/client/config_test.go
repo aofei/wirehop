@@ -399,37 +399,42 @@ func TestDialWebSocketRejectsMissingSubprotocolPromptly(t *testing.T) {
 	}
 }
 
-func TestResolvedWebSocketRejectsForwardProxy(t *testing.T) {
-	spec := testLaneSpec(t, "url=wss://relay.example/_wirehop,resolve=192.0.2.1")
+func TestWebSocketRouteRequiresDirectConnection(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		scheme string
+		name    string
+		lane    string
+		address string
 	}{
-		{name: "HTTPProxy", scheme: "http"},
-		{name: "HTTPSProxy", scheme: "https"},
-		{name: "SOCKS5Proxy", scheme: "socks5"},
-		{name: "SOCKS5HProxy", scheme: "socks5h"},
+		{name: "FixedResolution", lane: "url=wss://relay.example/_wirehop,resolve=192.0.2.1", address: "192.0.2.1:443"},
+		{name: "ScopedIPv6", lane: "ws://[fe80::1%25en0]/", address: "[fe80::1%en0]:80"},
+		{name: "SecureScopedIPv6", lane: "wss://[fe80::1%252]:8443/", address: "[fe80::1%2]:8443"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			spec := testLaneSpec(t, test.lane)
 			config := Config{
-				Lanes:    []lanespec.Spec{spec},
-				Listen:   netip.MustParseAddrPort("127.0.0.1:0"),
-				Target:   target.MustParse("127.0.0.1:51820"),
-				Token:    []byte("test-token"),
-				Dialer:   &net.Dialer{},
-				MaxLanes: 1,
-				Proxy: func(*http.Request) (*neturl.URL, error) {
-					return &neturl.URL{Scheme: test.scheme, Host: "proxy.example:8080"}, nil
-				},
+				Lanes:               []lanespec.Spec{spec},
+				Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+				Target:              target.MustParse("127.0.0.1:51820"),
+				Token:               []byte("test-token"),
+				Dialer:              &net.Dialer{},
+				MaxLanes:            1,
+				Proxy:               http.ProxyURL(nil),
 				HandshakeTimeout:    time.Second,
 				IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 				LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
 				Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
 				DeduplicationWindow: 1,
 			}
-			_, err := validateConfig(config)
-			if !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "NO_PROXY") {
-				t.Fatalf("validateConfig() error = %v, want direct-connection policy error", err)
+			client := &Client{config: config}
+			if address, err := client.webSocketFirstHop(spec); err != nil || address != test.address {
+				t.Fatalf("direct first hop = %q, %v, want %q", address, err, test.address)
+			}
+			for _, scheme := range []string{"http", "https", "socks5", "socks5h"} {
+				config.Proxy = http.ProxyURL(&neturl.URL{Scheme: scheme, Host: "proxy.example:8080"})
+				_, err := validateConfig(config)
+				if !errors.Is(err, ErrInvalidConfig) || !strings.Contains(err.Error(), "NO_PROXY") {
+					t.Errorf("validateConfig() with %s proxy = %v, want direct-connection policy error", scheme, err)
+				}
 			}
 		})
 	}

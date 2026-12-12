@@ -210,6 +210,7 @@ func TestLinuxRawSockaddrRoundTrip(t *testing.T) {
 	}{
 		{name: "IPv4", address: netip.MustParseAddrPort("192.0.2.1:51820")},
 		{name: "IPv6", address: netip.MustParseAddrPort("[2001:db8::1]:51820")},
+		{name: "ScopedIPv6", address: netip.MustParseAddrPort("[fe80::1%1]:51820")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var storage unix.RawSockaddrAny
