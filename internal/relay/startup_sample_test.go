@@ -70,7 +70,6 @@ func TestScheduledLaneIsolatedReverseFramesDoNotRequestTiming(t *testing.T) {
 	lane := &scheduledLane{registration: schedulerRegistration(1, 1, store), deliveryRate: defaultInitialRateBytesPerSecond}
 	lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 100_000}, false)
 	requests := 0
-	lane.registration.RequestMeasurement = func() { requests++ }
 	for id := uint64(1); id <= 64; id++ {
 		// A 96-byte TransportData payload stands in for an encrypted TCP ACK. No payload content is parsed here.
 		transmission := schedulerTransmission(id, wgpacket.TransportData, now.Add(5*time.Second))
@@ -89,7 +88,9 @@ func TestScheduledLaneIsolatedReverseFramesDoNotRequestTiming(t *testing.T) {
 		}
 		// Opposite-direction loading may inflate ordinary RTT without supplying a larger sample in this direction.
 		roundTrip := lane.applyTiming(clockmap.Sample{LocalSendMicros: uint64(now.Add(-800 * time.Millisecond).UnixMicro()), LocalReceiveMicros: uint64(now.UnixMicro())}, false)
-		lane.maybeRefreshTiming(now, roundTrip)
+		if lane.shouldRefreshTiming(now, roundTrip) {
+			requests++
+		}
 		assertTransmissionStoreInvariants(t, store)
 	}
 	if lane.deliveryFeedbackCycleMicros(lane.rttMicros) <= lane.deliveryWindowHorizonMicros() {

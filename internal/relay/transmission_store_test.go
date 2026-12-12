@@ -21,6 +21,15 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
+func newTestStore(t testing.TB, limits packetqueue.Limits, now func() time.Time) *TransmissionStore {
+	t.Helper()
+	store, err := newTransmissionStore(limits, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 func (s *TransmissionStore) acknowledge(packets, receiveMicros uint64) (deliverySample, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -33,22 +42,22 @@ func (s *TransmissionStore) acknowledge(packets, receiveMicros uint64) (delivery
 }
 
 func TestTransmissionStoreValidation(t *testing.T) {
+	if _, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 1, Bytes: 1024}, nil, time.Now); !errors.Is(err, ErrInvalidTransmissionStore) {
+		t.Fatalf("NewTransmissionStoreWithBudget() with no budget returned %v", err)
+	}
 	for _, limits := range []packetqueue.Limits{
 		{},
 		{Packets: 1, Bytes: 1024, ControlPreemption: true},
 	} {
-		if _, err := NewTransmissionStore(limits); !errors.Is(err, ErrInvalidTransmissionStore) {
-			t.Fatalf("NewTransmissionStore(%+v) error = %v", limits, err)
+		if _, err := newTransmissionStore(limits, nil, time.Now); !errors.Is(err, ErrInvalidTransmissionStore) {
+			t.Fatalf("newTransmissionStore(%+v) error = %v", limits, err)
 		}
 	}
 
 	now := time.Now()
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 2, Bytes: 4096}, func() time.Time {
+	store := newTestStore(t, packetqueue.Limits{Packets: 2, Bytes: 4096}, func() time.Time {
 		return now
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	valid := schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Second))
 	migratedControl := schedulerTransmission(2, wgpacket.HandshakeInitiation, now.Add(time.Second))
 	migratedControl.migrated = true
@@ -108,8 +117,7 @@ func TestTransmissionStoreTakeBatchRecordPacking(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			current := now
-			store := schedulerStore(t, packetqueue.Limits{Packets: 32, Bytes: 256 * 1024})
-			store.now = func() time.Time { return current }
+			store := newTestStore(t, packetqueue.Limits{Packets: 32, Bytes: 256 * 1024}, func() time.Time { return current })
 			store.setDeliveryWindows(256*1024, 256*1024, 0)
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			for index, size := range tt.sizes {
@@ -138,7 +146,7 @@ func TestTransmissionStoreTakeBatchRecordPacking(t *testing.T) {
 					t.Fatal("queued suffix was not notified")
 				}
 				count, err := store.takeBatch(data[:], ownership[:], tt.target, tt.record)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count != want {
 					t.Fatalf("takeBatch() = %d, %v, want %d frames", count, err, want)
 				}
@@ -215,7 +223,7 @@ func TestTransmissionStoreTakeBatchDequeChanges(t *testing.T) {
 			for consumed := 0; consumed < tt.prefix; {
 				want := min(len(frames), tt.prefix-consumed)
 				count, err := store.takeBatch(frames[:want], ownership[:want], targetDataBatchBytes, 0)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count != want {
 					t.Fatalf("prefix batch = %d, %v, want %d", count, err, want)
 				}
@@ -231,7 +239,7 @@ func TestTransmissionStoreTakeBatchDequeChanges(t *testing.T) {
 			previousHead, previousCapacity := queue.head, cap(queue.items)
 			previousUsage := budget.Usage()
 			count, err := store.takeBatch(frames[:], ownership[:], targetDataBatchBytes, tt.recordBytes)
-			defer releaseBatchOwnership(ownership[:count])
+			defer releaseDatagrams(ownership[:count])
 			if err != nil || count != tt.wantCount {
 				t.Fatalf("batch across deque change = %d, %v, want %d", count, err, tt.wantCount)
 			}
@@ -282,7 +290,7 @@ func TestTransmissionStoreTimingResumeAtCounterLimit(t *testing.T) {
 	var data [1]protocol.Data
 	var ownership [1]datagram.Packet
 	count, err := store.takeBatch(data[:], ownership[:], math.MaxInt, 0)
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	if count != 0 || !errors.Is(err, ErrCounterExhausted) {
 		t.Fatalf("takeBatch() after counter exhaustion = %d, %v", count, err)
 	}
@@ -302,10 +310,7 @@ func TestTransmissionStorePreservesWriteView(t *testing.T) {
 func testTransmissionStorePreservesWriteView(t *testing.T, action string) {
 	t.Helper()
 	now := time.Unix(100, 0)
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 1, Bytes: 4096}, func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, func() time.Time { return now })
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
 	transmission := schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Second))
 	local, err := datagram.ListenLocal(netip.MustParseAddrPort("127.0.0.1:0"), nil)
@@ -424,8 +429,8 @@ func testTransmissionStoreSentPayloadExpiryAfterCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newTransmissionStoreWithBudget(packetqueue.Limits{Packets: total, Bytes: 1024 * 1024},
-		func() time.Time { return now }, budget)
+	store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: total, Bytes: 1024 * 1024}, budget,
+		func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,8 +509,8 @@ func TestTransmissionStoreSentPayloadExpiry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store, err := newTransmissionStoreWithBudget(packetqueue.Limits{Packets: 4, Bytes: 32 * 1024},
-				func() time.Time { return now }, budget)
+			store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 4, Bytes: 32 * 1024}, budget,
+				func() time.Time { return now })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -575,7 +580,7 @@ func testTransmissionStoreSentPayloadExpiryLateFeedbackAtCounterLimits(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newTransmissionStoreWithBudget(limits, func() time.Time { return now }, budget)
+	store, err := NewTransmissionStoreWithBudget(limits, budget, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +606,7 @@ func testTransmissionStoreSentPayloadExpiryLateFeedbackAtCounterLimits(t *testin
 	var batch [3]protocol.Data
 	var ownership [3]datagram.Packet
 	count, err := store.takeBatch(batch[:], ownership[:], limits.Bytes, 0)
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	if err != nil || count != len(batch) || store.sentPackets != math.MaxUint64 || store.sentBytes != math.MaxUint64 {
 		t.Fatalf("takeBatch() = %d, %v, want complete prefix at both cumulative limits", count, err)
 	}
@@ -672,7 +677,7 @@ func TestTransmissionStoreAggregateBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	if _, _, err := first.acknowledge(1, uint64(first.now().UnixMicro())); err != nil {
 		t.Fatal(err)
 	}
@@ -693,9 +698,9 @@ func TestTransmissionStoreReclaimsExpiredAggregateCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newTransmissionStoreWithBudget(packetqueue.Limits{
+	store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{
 		Packets: 4, Bytes: int(4 * expired.size),
-	}, func() time.Time { return now }, budget)
+	}, budget, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,7 +728,7 @@ func TestTransmissionStoreReclaimsExpiredAggregateCapacity(t *testing.T) {
 }
 
 func TestTransmissionStoreCarrierOrderAndAcknowledgement(t *testing.T) {
-	store := schedulerStore(t, packetqueue.Limits{Packets: 4, Bytes: 4096})
+	store := newTestStore(t, packetqueue.Limits{Packets: 4, Bytes: 4096}, time.Now)
 	deadline := time.Now().Add(time.Second)
 	normalFirst := schedulerTransmission(1, wgpacket.TransportData, deadline)
 	control := schedulerTransmission(2, wgpacket.HandshakeInitiation, deadline)
@@ -740,7 +745,7 @@ func TestTransmissionStoreCarrierOrderAndAcknowledgement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	if count != 3 || batch[0].PacketID != 2 || batch[1].PacketID != 1 || batch[2].PacketID != 3 {
 		t.Fatalf("carrier PacketIDs = %d, %d, %d", batch[0].PacketID, batch[1].PacketID, batch[2].PacketID)
 	}
@@ -771,7 +776,7 @@ func TestTransmissionStoreCarrierOrderAndAcknowledgement(t *testing.T) {
 }
 
 func TestTransmissionStoreCapacityIncludesSentPrefix(t *testing.T) {
-	store := schedulerStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096})
+	store := newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now)
 	transmission := schedulerTransmission(1, wgpacket.TransportData, time.Now().Add(time.Second))
 	if err := store.push(transmission); err != nil {
 		t.Fatal(err)
@@ -795,12 +800,9 @@ func TestTransmissionStoreCapacityIncludesSentPrefix(t *testing.T) {
 
 func TestTransmissionStoreExpiryDistinguishesQueuedAndSent(t *testing.T) {
 	now := time.Now()
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
+	store := newTestStore(t, packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
 		return now
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	sent := schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Second))
 	queued := schedulerTransmission(2, wgpacket.TransportData, now.Add(time.Second))
 	if err := store.push(sent); err != nil {
@@ -833,10 +835,7 @@ func TestTransmissionStoreAssessDeadlinesAfterSentExpiry(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			now := time.Unix(100, 0)
-			store, err := newTransmissionStore(packetqueue.Limits{Packets: 4, Bytes: 16384}, func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
-			}
+			store := newTestStore(t, packetqueue.Limits{Packets: 4, Bytes: 16384}, func() time.Time { return now })
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			padding := retainedTransmission{
 				deadlineMicros: uint64(now.Add(time.Second).UnixMicro()),
@@ -882,12 +881,9 @@ func TestTransmissionStoreAssessDeadlinesAfterSentExpiry(t *testing.T) {
 
 func TestTransmissionStoreReclaimsUnorderedDeadlines(t *testing.T) {
 	now := time.Unix(100, 0)
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
+	store := newTestStore(t, packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
 		return now
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
 	start := now
 	for _, transmission := range []retainedTransmission{
@@ -933,8 +929,8 @@ func TestTransmissionStoreTakeBatchSkipsExpiredWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newTransmissionStoreWithBudget(
-		packetqueue.Limits{Packets: 4, Bytes: 4096}, func() time.Time { return now }, budget,
+	store, err := NewTransmissionStoreWithBudget(
+		packetqueue.Limits{Packets: 4, Bytes: 4096}, budget, func() time.Time { return now },
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -956,7 +952,7 @@ func TestTransmissionStoreTakeBatchSkipsExpiredWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	if count != 2 || batch[0].PacketID != 2 || batch[1].PacketID != 4 {
 		t.Fatalf("takeBatch() returned %d packets with IDs %d and %d", count, batch[0].PacketID, batch[1].PacketID)
 	}
@@ -976,12 +972,9 @@ func TestTransmissionStoreReclaimsExpiredLocalCapacity(t *testing.T) {
 	now := time.Unix(100, 0)
 	expired := schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Millisecond))
 	live := schedulerTransmission(2, wgpacket.TransportData, now.Add(time.Second))
-	store, err := newTransmissionStore(packetqueue.Limits{
+	store := newTestStore(t, packetqueue.Limits{
 		Packets: 2, Bytes: int(expired.size + live.size),
 	}, func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := store.push(expired); err != nil {
 		t.Fatal(err)
 	}
@@ -998,14 +991,11 @@ func TestTransmissionStoreReclaimsExpiredLocalCapacity(t *testing.T) {
 	}
 }
 
-func TestTransmissionStoreAtRiskUsesCarrierPrefix(t *testing.T) {
+func TestTransmissionStoreAssessDeadlinesUsesCarrierPrefix(t *testing.T) {
 	now := time.Now()
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
+	store := newTestStore(t, packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
 		return now
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	first := schedulerTransmission(1, wgpacket.TransportData, now.Add(100*time.Millisecond))
 	second := schedulerTransmission(2, wgpacket.TransportData, now.Add(50*time.Millisecond))
 	if err := store.push(first); err != nil {
@@ -1015,15 +1005,15 @@ func TestTransmissionStoreAtRiskUsesCarrierPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	takeOneTransmission(t, store)
-	if store.atRisk(now, func(uint64) uint64 { return 40_000 }) {
+	if store.assessDeadlines(now, func(uint64) uint64 { return 40_000 }).atRisk {
 		t.Fatal("40ms prefix delay incorrectly missed either deadline")
 	}
-	if !store.atRisk(now, func(bytes uint64) uint64 {
+	if !store.assessDeadlines(now, func(bytes uint64) uint64 {
 		if bytes > uint64(first.size) {
 			return 60_000
 		}
 		return 40_000
-	}) {
+	}).atRisk {
 		t.Fatal("60ms second-prefix delay did not detect the 50ms deadline")
 	}
 }
@@ -1092,7 +1082,7 @@ func TestTransmissionStoreTakeBatchCounterBoundaries(t *testing.T) {
 			var batch [3]protocol.Data
 			var ownership [3]datagram.Packet
 			count, err := store.takeBatch(batch[:], ownership[:], 32*1024, test.recordBytes)
-			defer releaseBatchOwnership(ownership[:count])
+			defer releaseDatagrams(ownership[:count])
 			if count != test.wantCount || count == 0 && !errors.Is(err, ErrCounterExhausted) || count > 0 && err != nil {
 				t.Fatalf("takeBatch() = %d, %v, want %d packets within cumulative counter limits", count, err, test.wantCount)
 			}
@@ -1335,7 +1325,7 @@ func TestTransmissionStoreStateMachine(t *testing.T) {
 func testTransmissionStoreStateMachine(t *testing.T, limits packetqueue.Limits, budget *retention.Budget, probes, recordBatching bool, seed uint64) {
 	t.Helper()
 	now := time.Unix(0, 0)
-	store, err := newTransmissionStoreWithBudget(limits, func() time.Time { return now }, budget)
+	store, err := newTransmissionStore(limits, budget, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1396,7 +1386,7 @@ func testTransmissionStoreStateMachine(t *testing.T, limits packetqueue.Limits, 
 				}
 				unreported = append(unreported, written)
 			}
-			releaseBatchOwnership(ownership[:count])
+			releaseDatagrams(ownership[:count])
 		case 3:
 			count := int(next() % uint64(len(unreported)+1))
 			if _, stale, err := store.acknowledge(
@@ -1562,11 +1552,5 @@ func assertTransmissionStoreInvariants(t *testing.T, store *TransmissionStore) {
 	if store.sentBytes < store.reportedBytes || store.sentBytes-store.reportedBytes != sentBytes {
 		t.Fatalf("sent byte counters = %d sent and %d reported for %d retained",
 			store.sentBytes, store.reportedBytes, sentBytes)
-	}
-}
-
-func releaseBatchOwnership(packets []datagram.Packet) {
-	for index := range packets {
-		packets[index].Release()
 	}
 }

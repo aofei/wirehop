@@ -161,8 +161,8 @@ func (s *serverSession) reserveLaneLocked(laneID protocol.LaneID, generation uin
 	return nil
 }
 
-// rejectReservedLane releases one accepted reservation and restarts detached expiry when needed.
-func (s *serverSession) rejectReservedLane() {
+// releaseLaneReservation releases one accepted reservation and restarts detached expiry when needed.
+func (s *serverSession) releaseLaneReservation() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reservations--
@@ -192,7 +192,7 @@ func (s *serverSession) creationCredentials() (protocol.SessionID, protocol.Sess
 // runLane registers and serves one reserved lane generation.
 func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID, generation uint64,
 	pathGroupID protocol.PathGroupID, timing relay.AdmissionTiming) error {
-	defer s.rejectReservedLane()
+	defer s.releaseLaneReservation()
 	store, err := relay.NewTransmissionStoreWithBudget(s.owner.config.LaneLimits, s.owner.retention, s.ingressQueue.Now)
 	if err != nil {
 		return reportLaneError(err)
@@ -214,7 +214,7 @@ func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID,
 		LaneID: laneID, Generation: generation, PathGroupID: pathGroupID, Store: store,
 		Abandon: abandon, SendControl: lane.SendControl,
 		ValidatePingProgress: lane.ValidatePingProgress, SendDeliveryReport: lane.SendDeliveryReport,
-		RequestMeasurement: lane.RequestMeasurement, SendMeasurement: lane.SendMeasurement,
+		SendMeasurement: lane.SendMeasurement,
 	}); err != nil {
 		cancelLane(context.Canceled)
 		return err

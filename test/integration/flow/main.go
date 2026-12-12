@@ -55,7 +55,8 @@ func main() {
 	case len(os.Args) >= 5 && os.Args[1] == "run":
 		err = runFlow(ctx, os.Args[2], os.Args[3], os.Args[4:])
 	default:
-		err = errors.New("usage: wirehop-test-flow now | wait START_FILE SECONDS | run RESULTS_DIRECTORY ROLE IPERF_ARGUMENT...")
+		fmt.Fprintln(os.Stderr, "usage: wirehop-test-flow now | wait START_FILE SECONDS | run RESULTS_DIRECTORY ROLE IPERF_ARGUMENT...")
+		os.Exit(1)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

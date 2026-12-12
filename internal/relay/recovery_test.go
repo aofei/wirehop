@@ -146,8 +146,7 @@ func TestSchedulerProbeCapacityDivertsBeforeProvenRecovery(t *testing.T) {
 
 func TestTransmissionStoreRecoveryProofExcludesPaddingAndControls(t *testing.T) {
 	now := time.Unix(100, 0)
-	store := schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 64 * 1024})
-	store.now = func() time.Time { return now }
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 64 * 1024}, func() time.Time { return now })
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
 	for index, tt := range []struct {
 		kind wgpacket.Kind
@@ -384,7 +383,7 @@ func TestSchedulerRecoversThroughHealthyLastLaneInGroup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer releaseBatchOwnership(ownership[:count])
+			defer releaseDatagrams(ownership[:count])
 			if count != len(want) {
 				t.Fatalf("healthy lane received %d packets, want %d", count, len(want))
 			}

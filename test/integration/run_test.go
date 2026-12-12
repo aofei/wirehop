@@ -27,6 +27,10 @@ func TestIntegrationRunner(t *testing.T) {
 	}
 	for _, tt := range []struct{ name, repetition, scenario string }{
 		{name: "UnknownCase", scenario: "unknown"},
+		{name: "EmptyCase", scenario: ""},
+		{name: "PartialCase", scenario: "tcp-multipath-slow"},
+		{name: "WildcardCase", scenario: "tcp-*"},
+		{name: "JoinedCases", scenario: "native forward"},
 		{name: "DuplicateCases", scenario: "native"},
 		{name: "InvalidRepetitions", repetition: "0", scenario: "native"},
 		{name: "OverflowRepetitions", repetition: "9999999999999999999999999", scenario: "native"},
@@ -90,6 +94,9 @@ exit 0
 			}
 			data, readError := os.ReadFile(transcript)
 			if !strings.HasPrefix(tt.name, "Startup") {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+					t.Fatalf("runner returned %v, want usage error: %s", err, output)
+				}
 				if !os.IsNotExist(readError) {
 					t.Fatalf("contacted Docker before input validation: %q, %v", data, readError)
 				}
@@ -147,8 +154,9 @@ func TestIntegrationRunnerRetainsFailedRepetition(t *testing.T) {
 		"wirehop": "#!/bin/sh\nexit 0\n",
 		"go": `#!/bin/sh
 if [ "$1" = run ]; then
-  printf '%s\n' "$3" >> "$WIREHOP_MOCK_VERIFICATIONS"
-  case "$3" in */repetition-1) exit 1 ;; esac
+  shift 2
+  printf '%s\n' "$@" >> "$WIREHOP_MOCK_VERIFICATIONS"
+  case "$1" in */repetition-1) exit 1 ;; esac
 fi
 exit 0
 `,
@@ -175,12 +183,13 @@ exit 0
 			t.Fatal(err)
 		}
 	}
-	output, err := exec.Command(sh, script, filepath.Join(directory, "wirehop"), results, "native").CombinedOutput()
+	output, err := exec.Command(sh, script, filepath.Join(directory, "wirehop"), results, "wss", "native").CombinedOutput()
 	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("runner lost a failed repetition: %v, %s", err, output)
 	}
 	data, err := os.ReadFile(transcript)
-	want := filepath.Join(results, "repetition-1") + "\n" + filepath.Join(results, "repetition-2") + "\n"
+	want := filepath.Join(results, "repetition-1") + "\nwss\nnative\n" +
+		filepath.Join(results, "repetition-2") + "\nwss\nnative\n"
 	if err != nil || string(data) != want {
 		t.Fatalf("runner did not verify both repetitions: %q, %v", data, err)
 	}

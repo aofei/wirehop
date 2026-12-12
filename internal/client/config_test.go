@@ -562,7 +562,7 @@ func TestPreparedWebSocketClosesOnAdmissionFailure(t *testing.T) {
 func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, failure string) {
 	t.Helper()
 	url := testLaneSpec(t, strings.ToLower(scheme)+"://relay.example/_wirehop").URL()
-	attempt := creationAttempt{
+	attempt := admissionAttempt{
 		laneID: protocol.LaneID(1), pathGroupID: protocol.PathGroupID(1), generation: 1,
 		nonce: protocol.Nonce{1}, unixSeconds: time.Now().Unix(),
 	}

@@ -103,7 +103,7 @@ func TestSchedulerHighBDPTransportProbe(t *testing.T) {
 						}
 						flightBytes += uint64(dataFrameSize(frame))
 					}
-					releaseBatchOwnership(ownership[:count])
+					releaseDatagrams(ownership[:count])
 					sentPackets += uint64(count)
 				}
 				if flightBytes == 0 {
@@ -175,7 +175,7 @@ func TestSchedulerHighBDPMultiLaneProbe(t *testing.T) {
 						for _, frame := range data[:count] {
 							flights[index] += uint64(dataFrameSize(frame))
 						}
-						releaseBatchOwnership(ownership[:count])
+						releaseDatagrams(ownership[:count])
 					}
 					longestFlight = max(longestFlight, flights[index])
 				}

@@ -262,7 +262,7 @@ func TestReceiverWriteBatchOperationDeadline(t *testing.T) {
 				} else if tt.parent {
 					nextDeadline = expectedDeadline
 				}
-				if err := receiver.Deliver(ctx, protocol.Data{
+				if err := receiver.deliverOne(ctx, protocol.Data{
 					PacketID: tt.nextID, DeadlineMicros: 1_000_000, Payload: relayWireGuardPacket(wgpacket.TransportData),
 				}); err != nil {
 					t.Fatal(err)
@@ -305,7 +305,7 @@ func TestReceiverDeliverAfterDeadlinePreparation(t *testing.T) {
 			data := protocol.Data{
 				PacketID: 1, DeadlineMicros: tt.deadline, Payload: relayWireGuardPacket(wgpacket.TransportData),
 			}
-			if err := receiver.Deliver(ctx, data); err != nil {
+			if err := receiver.deliverOne(ctx, data); err != nil {
 				t.Fatal(err)
 			}
 			if len(endpoint.writes) != tt.writes || receiver.deduplication.Highest() != uint64(tt.writes) ||
@@ -314,7 +314,7 @@ func TestReceiverDeliverAfterDeadlinePreparation(t *testing.T) {
 					len(endpoint.writes), receiver.deduplication.Highest(), len(receiver.writeSlot), tt.writes, tt.writes)
 			}
 			data.DeadlineMicros = 3_000_000
-			if err := receiver.Deliver(t.Context(), data); err != nil {
+			if err := receiver.deliverOne(t.Context(), data); err != nil {
 				t.Fatal(err)
 			}
 			if len(endpoint.writes) != 1 || receiver.deduplication.Highest() != 1 || len(receiver.writeSlot) != 0 {
@@ -816,7 +816,7 @@ func TestNewLaneInitialTiming(t *testing.T) {
 			lane, err := NewLane(LaneConfig{
 				Carrier:       newTestCarrier(),
 				Receiver:      receiver,
-				Store:         schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}),
+				Store:         newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now),
 				Clock:         clock,
 				Observer:      observer,
 				LaneID:        1,
@@ -925,7 +925,7 @@ func TestLaneReadClockSync(t *testing.T) {
 			lanes[index], err = newObservedLane(LaneConfig{
 				Carrier:          newTestCarrier(),
 				Receiver:         receiver,
-				Store:            schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}),
+				Store:            newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now),
 				Clock:            clock,
 				LaneID:           1,
 				Generation:       uint64(index + 1),

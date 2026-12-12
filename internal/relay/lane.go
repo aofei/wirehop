@@ -1094,11 +1094,6 @@ func (l *Lane) SendDeliveryReport(report protocol.DeliveryReport, parsedAt time.
 	}
 }
 
-// RequestMeasurement asks the session coordinator to consider a bounded measurement of this carrier.
-func (l *Lane) RequestMeasurement() {
-	l.observer.RequestMeasurement(protocol.LaneGeneration{LaneID: l.laneID, Generation: l.generation})
-}
-
 // SendMeasurement queues a transaction phase without blocking the carrier writer during drain preparation.
 func (l *Lane) SendMeasurement(request MeasurementWrite) bool {
 	select {

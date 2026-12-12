@@ -59,7 +59,7 @@ func TestScheduledLaneDeliveryRateRecoversSmallFlights(t *testing.T) {
 					var data [16]protocol.Data
 					var ownership [16]datagram.Packet
 					count, err := store.takeBatch(data[:], ownership[:], targetDataBatchBytes, 0)
-					releaseBatchOwnership(ownership[:count])
+					releaseDatagrams(ownership[:count])
 					if errors.Is(err, packetqueue.ErrEmpty) {
 						break
 					}
@@ -154,7 +154,7 @@ func newRateRecoveryStore(t *testing.T, now *time.Time, packets, bytes int) *Tra
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newTransmissionStoreWithBudget(packetqueue.Limits{Packets: packets, Bytes: bytes}, func() time.Time { return *now }, budget)
+	store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: packets, Bytes: bytes}, budget, func() time.Time { return *now })
 	if err != nil {
 		t.Fatal(err)
 	}

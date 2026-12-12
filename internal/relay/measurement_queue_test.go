@@ -26,7 +26,7 @@ func TestMeasurementCoordinatorReplyQueueFull(t *testing.T) {
 				client := newMeasurementFixture(t, true, tt.targets)
 				server := newMeasurementFixture(t, false, tt.targets)
 				for index := range tt.targets {
-					client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
+					client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
 				}
 				client.apply(t)
 				for range tt.targets {
@@ -176,7 +176,7 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				}
 				rejecting.scheduler.measurements.register(peer)
 				for index := range tt.targets {
-					client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
+					client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
 				}
 				client.apply(t)
 				clientDeadline := client.scheduler.measurementDeadline
@@ -277,7 +277,7 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				if !time.Now().Before(client.scheduler.measurements.nextAt) {
 					t.Fatal("the fixture did not check the client's active cooldown")
 				}
-				client.scheduler.RequestMeasurement(client.target)
+				client.scheduler.measurements.request(client.target)
 				client.apply(t)
 				if client.scheduler.measurements.active != nil || len(client.writes) != 0 {
 					t.Fatal("queue refusal bypassed the remaining cost governor")
@@ -286,7 +286,7 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 					pending := server.scheduler.measurements.active
 					t.Cleanup(pending.cancel)
 					time.Sleep(time.Until(client.scheduler.measurements.nextAt))
-					client.scheduler.RequestMeasurement(client.target)
+					client.scheduler.measurements.request(client.target)
 					client.apply(t)
 					begin := client.write(t, 1000)
 					if begin.value.Kind != protocol.MeasurementBegin || begin.value.ID != 2 {

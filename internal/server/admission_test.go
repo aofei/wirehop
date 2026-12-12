@@ -126,7 +126,7 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 						if err := retained.reserveJoinLane(hello); err != nil {
 							t.Fatalf("failed authentication reserved lane: %v", err)
 						}
-						retained.rejectReservedLane()
+						retained.releaseLaneReservation()
 					}
 				})
 			}

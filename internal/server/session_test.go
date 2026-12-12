@@ -304,7 +304,7 @@ func TestLaneReservationDefersDetachedExpiry(t *testing.T) {
 	if session.ctx.Err() != nil {
 		t.Fatal("pending lane reservation expired the session")
 	}
-	session.rejectReservedLane()
+	session.releaseLaneReservation()
 	waitSessionCondition(t, func() bool { return session.ctx.Err() != nil })
 }
 
@@ -330,7 +330,7 @@ func TestStaleDetachedExpiryCannotCloseReservedSession(t *testing.T) {
 	if session.ctx.Err() != nil {
 		t.Fatal("stale detached expiry closed a reserved session")
 	}
-	session.rejectReservedLane()
+	session.releaseLaneReservation()
 	session.mu.Lock()
 	current := session.detach
 	session.mu.Unlock()
@@ -1022,7 +1022,7 @@ func TestAdmissionReplayAfterClockRollback(t *testing.T) {
 				if err := session.reserveLane(1, 1, 1); err != nil {
 					t.Fatal(err)
 				}
-				defer session.rejectReservedLane()
+				defer session.releaseLaneReservation()
 				sessionID, secret = session.id, session.secret
 				key = secret[:]
 				admittedCode = protocol.ErrorStaleGeneration

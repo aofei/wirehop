@@ -2,7 +2,6 @@
 package packetqueue
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"time"
@@ -240,7 +239,6 @@ type Queue[T any] struct {
 	bytes   int
 	budget  *retention.Budget
 	notify  chan struct{}
-	done    chan struct{}
 	closed  bool
 }
 
@@ -277,7 +275,6 @@ func newQueue[T any](limits Limits, now func() time.Time, budget *retention.Budg
 		now:    now,
 		budget: budget,
 		notify: make(chan struct{}, 1),
-		done:   make(chan struct{}),
 	}, nil
 }
 
@@ -473,39 +470,6 @@ func (q *Queue[T]) evictNormalLocked() bool {
 	return ok
 }
 
-// Pop waits for and transfers ownership of the next unexpired item to the caller.
-func (q *Queue[T]) Pop(ctx context.Context) (Item[T], error) {
-	for {
-		q.mu.Lock()
-		if q.closed {
-			q.mu.Unlock()
-			return Item[T]{}, ErrClosed
-		}
-		now := q.now()
-		for {
-			var item Item[T]
-			ok := q.popLocked(&item)
-			if !ok {
-				break
-			}
-			if now.Before(item.Deadline) {
-				q.mu.Unlock()
-				return item, nil
-			}
-			item.Release()
-		}
-		q.mu.Unlock()
-
-		select {
-		case <-ctx.Done():
-			return Item[T]{}, ctx.Err()
-		case <-q.done:
-			return Item[T]{}, ErrClosed
-		case <-q.notify:
-		}
-	}
-}
-
 // TryPop uses a fresh reading of [Queue.Now] to transfer the next unexpired item without blocking.
 func (q *Queue[T]) TryPop(destination *Item[T], now time.Time) error {
 	*destination = Item[T]{}
@@ -573,7 +537,7 @@ func (q *Queue[T]) Bytes() int {
 	return q.bytes
 }
 
-// Close rejects future pushes and wakes blocked consumers.
+// Close releases queued items and rejects future pushes and pops.
 func (q *Queue[T]) Close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -582,7 +546,6 @@ func (q *Queue[T]) Close() {
 		q.releaseLocked(q.packets, q.bytes)
 		q.normal.clear()
 		q.control.clear()
-		close(q.done)
 	}
 }
 

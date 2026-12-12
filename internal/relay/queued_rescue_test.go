@@ -332,7 +332,7 @@ func TestTransmissionStoreTransferQueuedToConcurrentCommit(t *testing.T) {
 			var frames [1]protocol.Data
 			var ownership [1]datagram.Packet
 			count, err := source.takeBatch(frames[:], ownership[:], 4096, 0)
-			releaseBatchOwnership(ownership[:count])
+			releaseDatagrams(ownership[:count])
 			if errors.Is(err, packetqueue.ErrEmpty) {
 				written <- ids
 				return
@@ -377,7 +377,7 @@ func queuedRescueStores(t *testing.T, now *time.Time) (*TransmissionStore, *Tran
 	}
 	stores := [2]*TransmissionStore{}
 	for index := range stores {
-		store, err := newTransmissionStoreWithBudget(packetqueue.Limits{Packets: 128, Bytes: 1024 * 1024}, func() time.Time { return *now }, budget)
+		store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 128, Bytes: 1024 * 1024}, budget, func() time.Time { return *now })
 		if err != nil {
 			t.Fatal(err)
 		}

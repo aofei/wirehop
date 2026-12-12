@@ -175,8 +175,6 @@ func TestLaneReadDeliveryReports(t *testing.T) {
 
 func (*testLaneObserver) ObserveTiming(protocol.LaneID, uint64, clockmap.Sample) {}
 
-func (*testLaneObserver) RequestMeasurement(protocol.LaneGeneration) {}
-
 func (*testLaneObserver) ObserveMeasurement(protocol.LaneGeneration, protocol.Measurement, uint64) error {
 	return nil
 }
@@ -373,11 +371,6 @@ type testCarrier struct {
 	once         sync.Once
 }
 
-type blockingFrameCarrier struct {
-	*testCarrier
-	writeEntered chan struct{}
-}
-
 func newTestCarrier() *testCarrier {
 	return &testCarrier{
 		reads: make(chan protocol.Frame, 8), writes: make(chan []protocol.Frame, 8), aborts: make(chan struct{}, 1),
@@ -411,12 +404,6 @@ func (c *testCarrier) WriteFrames(ctx context.Context, frames []protocol.Frame) 
 	}
 }
 
-func (c *blockingFrameCarrier) WriteFrames(ctx context.Context, _ []protocol.Frame) error {
-	close(c.writeEntered)
-	<-ctx.Done()
-	return ctx.Err()
-}
-
 func (c *testCarrier) WriteDataBatch(ctx context.Context, data []protocol.Data) error {
 	if c.dataWriteErr != nil {
 		return c.dataWriteErr
@@ -430,14 +417,6 @@ func (c *testCarrier) WriteDataBatch(ctx context.Context, data []protocol.Data) 
 		frames = append(frames, frame)
 	}
 	return c.WriteFrames(ctx, frames)
-}
-
-func (c *testCarrier) LocalAddr() net.Addr {
-	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
-}
-
-func (c *testCarrier) RemoteAddr() net.Addr {
-	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2}
 }
 
 func (c *testCarrier) Close() error {
@@ -790,7 +769,7 @@ func TestLaneReadDataBatch(t *testing.T) {
 					if _, next := lane.progress.claim(lane.laneID, lane.generation, time.Now(), time.Second); !next.IsZero() {
 						t.Fatal("rejected batch made the completed prefix reportable again")
 					}
-					if err := lane.receiver.Deliver(t.Context(), firstPacket); err != nil {
+					if err := lane.receiver.deliverOne(t.Context(), firstPacket); err != nil {
 						t.Fatal(err)
 					}
 					if len(endpoint.writes) != 1 {
@@ -1087,7 +1066,7 @@ func TestLaneReadDataBatchDelivery(t *testing.T) {
 					DeadlineMicros: 1_000_000,
 					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				}
-				if err := lane.receiver.Deliver(t.Context(), packet); err != nil {
+				if err := lane.receiver.deliverOne(t.Context(), packet); err != nil {
 					t.Fatal(err)
 				}
 				if len(endpoint.writes) != test.wantWrites+1 {
@@ -1365,10 +1344,16 @@ func TestIngress(t *testing.T) {
 	payload := relayWireGuardPacket(wgpacket.HandshakeInitiation)
 	endpoint.reads <- datagram.Packet{Kind: wgpacket.HandshakeInitiation, Payload: payload}
 
-	item, err := queue.Pop(context.Background())
-	if err != nil {
+	select {
+	case <-queue.Ready():
+	case <-time.After(time.Second):
+		t.Fatal("ingress did not enqueue the packet")
+	}
+	var item packetqueue.Item[Packet]
+	if err := queue.TryPop(&item, queue.Now()); err != nil {
 		t.Fatal(err)
 	}
+	defer item.Release()
 	if item.Value.Kind != wgpacket.HandshakeInitiation || uint64(item.Deadline.UnixMicro()) != 2734 ||
 		item.Priority != packetqueue.PriorityControl {
 		t.Fatalf("ingress item = %+v", item)
@@ -1458,7 +1443,7 @@ func TestReceiverRetriesDuplicateAfterWriteFailure(t *testing.T) {
 	}
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- receiver.Deliver(context.Background(), data) }()
+		go func() { results <- receiver.deliverOne(context.Background(), data) }()
 	}
 	failures := 0
 	for range 2 {
@@ -1484,11 +1469,11 @@ func TestReceiverRetriesDuplicateAfterDatagramDrop(t *testing.T) {
 	}
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- receiver.Deliver(context.Background(), data) }()
+		go func() { results <- receiver.deliverOne(context.Background(), data) }()
 	}
 	for range 2 {
 		if err := <-results; err != nil {
-			t.Fatalf("Deliver() error = %v", err)
+			t.Fatalf("deliverOne() error = %v", err)
 		}
 	}
 	if len(endpoint.writes) != 1 {
@@ -1507,12 +1492,12 @@ func TestReceiverFailedHighPacketIDDoesNotAdvanceWindow(t *testing.T) {
 	data := protocol.Data{
 		PacketID: 100, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
 	}
-	if err := receiver.Deliver(context.Background(), data); !errors.Is(err, ErrEndpointFailure) {
-		t.Fatalf("Deliver() error = %v, want %v", err, ErrEndpointFailure)
+	if err := receiver.deliverOne(context.Background(), data); !errors.Is(err, ErrEndpointFailure) {
+		t.Fatalf("deliverOne() error = %v, want %v", err, ErrEndpointFailure)
 	}
 	data.PacketID = 1
 	data.Payload[4] = 1
-	if err := receiver.Deliver(context.Background(), data); err != nil {
+	if err := receiver.deliverOne(context.Background(), data); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -1563,7 +1548,7 @@ func TestReceiverDeliverBatch(t *testing.T) {
 			<-start
 			for index := range lanes * repetitions {
 				receiver.UpdateClock(clockmap.Mapping{OffsetMicros: int64(index % 3), UncertaintyMicros: uint64(index % 3)})
-				if err := receiver.ValidateDeadline(100_900); err != nil {
+				if err := receiver.ValidateDeadlines([]protocol.Data{{DeadlineMicros: 100_900}}); err != nil {
 					results <- err
 					return
 				}
@@ -1670,13 +1655,13 @@ func TestReceiverSerializesUDPWrites(t *testing.T) {
 	second.Payload = append([]byte(nil), first.Payload...)
 	second.Payload[4] = 2
 	firstResult := make(chan error, 1)
-	go func() { firstResult <- receiver.Deliver(context.Background(), first) }()
+	go func() { firstResult <- receiver.deliverOne(context.Background(), first) }()
 	if marker := <-endpoint.entered; marker != 1 {
 		t.Fatalf("first UDP write marker = %d, want 1", marker)
 	}
 	secondContext, cancelSecond := context.WithCancel(context.Background())
 	secondResult := make(chan error, 1)
-	go func() { secondResult <- receiver.Deliver(secondContext, second) }()
+	go func() { secondResult <- receiver.deliverOne(secondContext, second) }()
 	select {
 	case marker := <-endpoint.entered:
 		t.Fatalf("concurrent UDP write entered with marker %d", marker)
@@ -1684,14 +1669,14 @@ func TestReceiverSerializesUDPWrites(t *testing.T) {
 	}
 	cancelSecond()
 	if err := <-secondResult; !errors.Is(err, context.Canceled) {
-		t.Fatalf("waiting Deliver() error = %v, want %v", err, context.Canceled)
+		t.Fatalf("waiting deliverOne() error = %v, want %v", err, context.Canceled)
 	}
 	endpoint.release <- struct{}{}
 	if err := <-firstResult; err != nil {
 		t.Fatal(err)
 	}
 	retryResult := make(chan error, 1)
-	go func() { retryResult <- receiver.Deliver(context.Background(), second) }()
+	go func() { retryResult <- receiver.deliverOne(context.Background(), second) }()
 	if marker := <-endpoint.entered; marker != 2 {
 		t.Fatalf("retried UDP write marker = %d, want 2", marker)
 	}
@@ -1769,7 +1754,7 @@ func TestReceiverWriteDeadline(t *testing.T) {
 		PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
 	}
 	before := time.Now()
-	if err := receiver.Deliver(context.Background(), data); err != nil {
+	if err := receiver.deliverOne(context.Background(), data); err != nil {
 		t.Fatal(err)
 	}
 	deadline := <-endpoint.deadlines
@@ -1781,7 +1766,7 @@ func TestReceiverWriteDeadline(t *testing.T) {
 	parentDeadline := time.Now().Add(time.Minute)
 	ctx, cancel := context.WithDeadline(context.Background(), parentDeadline)
 	defer cancel()
-	if err := receiver.Deliver(ctx, data); err != nil {
+	if err := receiver.deliverOne(ctx, data); err != nil {
 		t.Fatal(err)
 	}
 	if deadline := <-endpoint.deadlines; !deadline.Equal(parentDeadline) {
@@ -1798,12 +1783,12 @@ func TestReceiverDeadlineValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := receiver.ValidateDeadline(clock.now + protocol.MaxPacketLifetimeMicros); err != nil {
+	batch := []protocol.Data{{DeadlineMicros: clock.now + protocol.MaxPacketLifetimeMicros}}
+	if err := receiver.ValidateDeadlines(batch); err != nil {
 		t.Fatalf("maximum deadline error = %v", err)
 	}
-	if err := receiver.ValidateDeadline(clock.now + protocol.MaxPacketLifetimeMicros + protocol.DeadlineResolutionMicros); !errors.Is(
-		err, ErrInvalidPacketDeadline,
-	) {
+	batch[0].DeadlineMicros += protocol.DeadlineResolutionMicros
+	if err := receiver.ValidateDeadlines(batch); !errors.Is(err, ErrInvalidPacketDeadline) {
 		t.Fatalf("future deadline error = %v, want %v", err, ErrInvalidPacketDeadline)
 	}
 
@@ -1812,7 +1797,7 @@ func TestReceiverDeadlineValidation(t *testing.T) {
 	data := protocol.Data{
 		PacketID: 1, DeadlineMicros: 1000, Payload: relayWireGuardPacket(wgpacket.TransportData),
 	}
-	if err := receiver.Deliver(context.Background(), data); err != nil {
+	if err := receiver.deliverOne(context.Background(), data); err != nil {
 		t.Fatal(err)
 	}
 	if len(endpoint.writes) != 0 {
@@ -1820,7 +1805,8 @@ func TestReceiverDeadlineValidation(t *testing.T) {
 	}
 
 	receiver.UpdateClock(clockmap.Mapping{OffsetMicros: -10})
-	if err := receiver.ValidateDeadline(9); !errors.Is(err, ErrInvalidPacketDeadline) ||
+	batch[0].DeadlineMicros = 9
+	if err := receiver.ValidateDeadlines(batch); !errors.Is(err, ErrInvalidPacketDeadline) ||
 		!errors.Is(err, clockmap.ErrTimestampOverflow) {
 		t.Fatalf("overflowing deadline error = %v", err)
 	}
@@ -1829,10 +1815,7 @@ func TestReceiverDeadlineValidation(t *testing.T) {
 func TestNewLaneRequiresObserver(t *testing.T) {
 	carrier := newTestCarrier()
 	endpoint := newTestEndpoint()
-	store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
 	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 	if err != nil {
@@ -1993,10 +1976,7 @@ func TestLaneRequiresInitialClockSync(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			carrier := newTestCarrier()
 			endpoint := newTestEndpoint()
-			store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-			if err != nil {
-				t.Fatal(err)
-			}
+			store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 			clock := &testClock{now: 1000}
 			receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 			if err != nil {
@@ -2165,10 +2145,7 @@ func TestLaneAppliesRemoteErrorScope(t *testing.T) {
 func TestLanePingTimeout(t *testing.T) {
 	carrier := newTestCarrier()
 	endpoint := newTestEndpoint()
-	store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
 	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 	if err != nil {
@@ -2201,10 +2178,7 @@ func TestLanePingTimeoutPreemptsIdleBackoff(t *testing.T) {
 		)
 		carrier := newTestCarrier()
 		endpoint := newTestEndpoint()
-		store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 		clock := &testClock{now: 1000}
 		receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 		if err != nil {
@@ -2259,10 +2233,7 @@ func TestLanePingTimeoutStartsAfterCarrierWrite(t *testing.T) {
 	carrier := newTestCarrier()
 	carrier.writes = make(chan []protocol.Frame)
 	endpoint := newTestEndpoint()
-	store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
 	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 	if err != nil {
@@ -2365,10 +2336,7 @@ func TestLaneWriteTimeout(t *testing.T) {
 	carrier := newTestCarrier()
 	carrier.writes = make(chan []protocol.Frame)
 	endpoint := newTestEndpoint()
-	store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
 	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 	if err != nil {
@@ -2501,10 +2469,7 @@ func TestLaneDefaultWriteTimeout(t *testing.T) {
 func TestLaneRejectsMismatchedPong(t *testing.T) {
 	carrier := newTestCarrier()
 	endpoint := newTestEndpoint()
-	store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
 	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
 	if err != nil {
@@ -2581,10 +2546,7 @@ func awaitControlWrite(t *testing.T, control <-chan controlWrite) controlWrite {
 
 func newTestLane(t *testing.T, carrier *testCarrier, endpoint *testEndpoint) *Lane {
 	t.Helper()
-	store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 8192})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	laneID := protocol.LaneID(1)
 	clock := &testClock{now: 1000}
 	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})

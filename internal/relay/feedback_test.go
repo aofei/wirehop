@@ -180,14 +180,10 @@ func feedbackScheduler(t *testing.T) (*packetqueue.Queue[Packet], *Scheduler) {
 // feedbackStore returns one transmission store whose packet capacity matches the delivery-report threshold.
 func feedbackStore(t *testing.T) *TransmissionStore {
 	t.Helper()
-	store, err := newTransmissionStore(packetqueue.Limits{
+	return newTestStore(t, packetqueue.Limits{
 		Packets: reportFrameThreshold,
 		Bytes:   8 * 1024 * 1024,
 	}, func() time.Time { return time.UnixMicro(1000) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store
 }
 
 // feedbackLane returns one lane whose reports can be emitted only by a progress threshold during the test.
@@ -217,7 +213,7 @@ func registerFeedbackLane(t *testing.T, ctx context.Context, scheduler *Schedule
 	t.Helper()
 	err := scheduler.Register(ctx, LaneRegistration{
 		LaneID: protocol.LaneID(1), Generation: 1, PathGroupID: protocol.PathGroupID(1), Store: store,
-		Abandon: func() {}, SendControl: lane.SendControl, ValidatePingProgress: lane.ValidatePingProgress, RequestMeasurement: lane.RequestMeasurement, SendMeasurement: lane.SendMeasurement, SendDeliveryReport: lane.SendDeliveryReport,
+		Abandon: func() {}, SendControl: lane.SendControl, ValidatePingProgress: lane.ValidatePingProgress, SendMeasurement: lane.SendMeasurement, SendDeliveryReport: lane.SendDeliveryReport,
 	})
 	if err != nil {
 		t.Fatal(err)

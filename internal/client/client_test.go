@@ -797,7 +797,7 @@ func TestInitialSessionRecoversAcrossAttempts(t *testing.T) {
 	serverInstance := newServer(t, token, []netip.AddrPort{endpoint})
 	ctx, cancel := context.WithCancel(context.Background())
 	serverResult := make(chan error, 1)
-	go func() { serverResult <- serverInstance.Serve(ctx, listener) }()
+	go func() { serverResult <- serverInstance.Serve(ctx, carrier.NewTCPOptionsListener(listener)) }()
 	defer func() {
 		cancel()
 		listener.Close()
@@ -947,7 +947,7 @@ func TestRuntimeSessionReplacementOutlivesSessionAttemptTimeout(t *testing.T) {
 	address := firstListener.Addr().String()
 	firstContext, stopFirst := context.WithCancel(context.Background())
 	firstDone := make(chan error, 1)
-	go func() { firstDone <- firstServer.Serve(firstContext, firstListener) }()
+	go func() { firstDone <- firstServer.Serve(firstContext, carrier.NewTCPOptionsListener(firstListener)) }()
 
 	config := clientConfig(t, "tcp://"+address, target, token, nil)
 	config.SessionAttemptTimeout = 100 * time.Millisecond
@@ -1025,7 +1025,9 @@ func TestRuntimeSessionReplacementOutlivesSessionAttemptTimeout(t *testing.T) {
 	replacementServer := newServer(t, token, []netip.AddrPort{target})
 	replacementContext, stopReplacement := context.WithCancel(context.Background())
 	replacementDone := make(chan error, 1)
-	go func() { replacementDone <- replacementServer.Serve(replacementContext, replacementListener) }()
+	go func() {
+		replacementDone <- replacementServer.Serve(replacementContext, carrier.NewTCPOptionsListener(replacementListener))
+	}()
 	defer func() {
 		stopReplacement()
 		if err := <-replacementDone; err != nil {

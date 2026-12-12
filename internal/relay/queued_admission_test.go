@@ -170,7 +170,7 @@ func TestSchedulerRunRetriesAfterLocalCommit(t *testing.T) {
 		var data [datagram.MaximumBatchSize]protocol.Data
 		var ownership [datagram.MaximumBatchSize]datagram.Packet
 		count, err := store.takeBatch(data[:], ownership[:], 64*1024, 0)
-		releaseBatchOwnership(ownership[:count])
+		releaseDatagrams(ownership[:count])
 		if err != nil || count == 0 || count >= packets {
 			t.Fatalf("partially commit blocked queue: %d of %d, %v", count, packets, err)
 		}
@@ -183,13 +183,19 @@ func TestSchedulerRunRetriesAfterLocalCommit(t *testing.T) {
 	})
 }
 
-func TestSelectCandidatesQueuedEligibility(t *testing.T) {
-	for _, preferred := range []protocol.LaneID{0, 3} {
-		name := "NoPreferred"
-		if preferred != 0 {
-			name = "MissingPreferred"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestSchedulerSelectTransportCandidatesFallback(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		preferred  protocol.LaneID
+		degraded   bool
+		abandoning bool
+	}{
+		{name: "Startup"},
+		{name: "Missing", preferred: 3},
+		{name: "Degraded", preferred: 3, degraded: true},
+		{name: "Abandoning", preferred: 3, abandoning: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			busy := schedulerLane(t, 1, 1, 1000, 1000)
 			available := schedulerLane(t, 2, 2, 10_000, 1000)
@@ -199,9 +205,20 @@ func TestSelectCandidatesQueuedEligibility(t *testing.T) {
 			}
 			pushFlightCreditPacket(t, busy.registration.Store, 1, 32*1024, now.Add(time.Second))
 			lanes := map[protocol.LaneID]*scheduledLane{1: busy, 2: available}
-			selected := selectCandidates(lanes, preferred, 1200, math.MaxUint64)
+			if tt.degraded || tt.abandoning {
+				primary := schedulerLane(t, 3, 1, 500, 1000)
+				primary.degraded = tt.degraded
+				primary.abandoning = tt.abandoning
+				lanes[3] = primary
+			}
+			// The lowest-RTT replacement misses the cutoff and has exhausted its queued allowance.
+			var scheduler Scheduler
+			selected := scheduler.selectTransportCandidates(lanes, tt.preferred, 1200, busy.score(1200), now)
 			if selected.count != 1 || selected.lanes[0] != available {
 				t.Fatal("an inadmissible early candidate hid an available fallback lane")
+			}
+			if !busy.registration.Store.admissionBlocked {
+				t.Fatal("the blocked lane was not armed for a retry on writer progress")
 			}
 		})
 	}
@@ -217,7 +234,7 @@ func TestTransmissionStoreCanAcceptQueuedAfterDrain(t *testing.T) {
 	if err != nil || count != 1 {
 		t.Fatalf("commit prefix: %d, %v", count, err)
 	}
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	releaseTransmissions(store.drain())
 	if store.canAcceptQueued(1, 65536) {
 		t.Fatal("drained committed counters underflowed into an admissible queue")

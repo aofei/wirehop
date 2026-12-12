@@ -139,10 +139,7 @@ func TestTransmissionStoreDeliverySampleMigratedPacket(t *testing.T) {
 
 func newDeliverySampleStore(t *testing.T, now *time.Time) *TransmissionStore {
 	t.Helper()
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 64, Bytes: 64 * 4096}, func() time.Time { return *now })
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 64 * 4096}, func() time.Time { return *now })
 	store.setDeliveryWindows(uint64(store.limits.Bytes), uint64(store.limits.Bytes), 0)
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
 	return store

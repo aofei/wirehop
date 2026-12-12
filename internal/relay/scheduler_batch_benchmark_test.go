@@ -47,10 +47,7 @@ func BenchmarkSchedulerRun(b *testing.B) {
 			}()
 			var primary *TransmissionStore
 			for id := byte(1); id <= tt.lanes; id++ {
-				store, err := newTransmissionStore(packetqueue.Limits{Packets: 256, Bytes: 1024 * 1024}, now)
-				if err != nil {
-					b.Fatal(err)
-				}
+				store := newTestStore(b, packetqueue.Limits{Packets: 256, Bytes: 1024 * 1024}, now)
 				if id == 1 {
 					primary = store
 				}
@@ -69,7 +66,7 @@ func BenchmarkSchedulerRun(b *testing.B) {
 					count, err := primary.takeBatch(data[:], ownership[:], targetDataBatchBytes, 0)
 					if err == nil {
 						last := data[count-1].PacketID
-						releaseBatchOwnership(ownership[:count])
+						releaseDatagrams(ownership[:count])
 						if _, _, err := primary.acknowledge(last, uint64(now().UnixMicro())); err != nil {
 							written <- err
 							return

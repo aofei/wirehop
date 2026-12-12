@@ -121,7 +121,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 			var data [16]protocol.Data
 			var ownership [16]datagram.Packet
 			count, err := store.takeBatch(data[:], ownership[:], 64*1024, 16*1024)
-			defer releaseBatchOwnership(ownership[:count])
+			defer releaseDatagrams(ownership[:count])
 			if len(ids) == 0 {
 				if count != 0 || !errors.Is(err, packetqueue.ErrEmpty) {
 					t.Fatalf("blocked TLS batch = %d, %v", count, err)
@@ -248,9 +248,9 @@ func newFlightCreditStore(t *testing.T, now *time.Time, hardBytes int) *Transmis
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newTransmissionStoreWithBudget(packetqueue.Limits{Packets: 16, Bytes: hardBytes}, func() time.Time {
+	store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 16, Bytes: hardBytes}, budget, func() time.Time {
 		return *now
-	}, budget)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func assertFlightCreditTake(t *testing.T, store *TransmissionStore, ids ...uint6
 	var data [16]protocol.Data
 	var ownership [16]datagram.Packet
 	count, err := store.takeBatch(data[:], ownership[:], math.MaxInt, 0)
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	if len(ids) == 0 {
 		if count != 0 || !errors.Is(err, packetqueue.ErrEmpty) {
 			t.Fatalf("blocked takeBatch = %d, %v", count, err)

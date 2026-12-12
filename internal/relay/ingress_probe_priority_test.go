@@ -174,10 +174,7 @@ func newIngressProbeFixture(t *testing.T) *ingressProbeFixture {
 
 func (f *ingressProbeFixture) register(t *testing.T, id byte, limits packetqueue.Limits) {
 	t.Helper()
-	store, err := NewTransmissionStore(limits)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, limits, time.Now)
 	f.stores[id-1] = store
 	registration := schedulerRegistration(id, id, store)
 	registration.InitialTiming = &clockmap.Sample{

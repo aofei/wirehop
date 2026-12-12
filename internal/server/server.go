@@ -399,6 +399,7 @@ func (s *Server) Snapshot() Snapshot {
 }
 
 // Serve accepts binary stream carrier connections until context cancellation or listener failure.
+// Wrap the TCP listener with [carrier.NewTCPOptionsListener] before applying any TLS wrapper.
 func (s *Server) Serve(parent context.Context, listener net.Listener) error {
 	if listener == nil {
 		return ErrInvalidConfig
@@ -459,6 +460,7 @@ func (s *Server) Serve(parent context.Context, listener net.Listener) error {
 
 // temporaryAcceptError identifies resource pressure and failed incoming connections on a reusable TCP listener.
 func temporaryAcceptError(err error) bool {
+	//lint:ignore SA1019 Match net/http's accept retry policy, including connection resets classified by net.OpError.
 	if temporary, ok := errors.AsType[net.Error](err); ok && temporary.Temporary() {
 		return true
 	}
@@ -481,11 +483,6 @@ func (s *Server) serveConnection(ctx context.Context, connection net.Conn, relea
 	defer connection.Close()
 	stopClose := context.AfterFunc(ctx, func() { connection.Close() })
 	defer stopClose()
-	if tcp, ok := connection.(*net.TCPConn); ok {
-		if err := carrier.ConfigureTCP(tcp); err != nil {
-			return reportLaneError(fmt.Errorf("configure accepted TCP connection: %w", err))
-		}
-	}
 	if secure, ok := connection.(*tls.Conn); ok {
 		handshakeContext, cancel := context.WithTimeout(ctx, s.config.HandshakeTimeout)
 		err := secure.HandshakeContext(handshakeContext)
@@ -494,7 +491,7 @@ func (s *Server) serveConnection(ctx context.Context, connection net.Conn, relea
 			return fmt.Errorf("perform server TLS handshake: %w", err)
 		}
 	}
-	if err := connection.SetDeadline(operationDeadline(ctx, s.config.HandshakeTimeout)); err != nil {
+	if err := connection.SetDeadline(carrier.OperationDeadline(ctx, s.config.HandshakeTimeout)); err != nil {
 		return fmt.Errorf("set server handshake deadline: %w", err)
 	}
 	hello, err := protocol.ReadClientHello(connection)
@@ -543,7 +540,7 @@ func (s *Server) serveRawCreate(ctx context.Context, connection net.Conn, hello 
 			"target is not allowed")
 		return policy.ErrInvalidTarget
 	}
-	if err := connection.SetDeadline(operationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)); err != nil {
+	if err := connection.SetDeadline(carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)); err != nil {
 		return err
 	}
 	session, err := s.prepareRawSession(ctx, connection, hello.Target)
@@ -667,15 +664,15 @@ func (s *Server) serveRawJoin(connection net.Conn, hello protocol.ClientHello,
 		ReceiveMicros: receiveMicros, SendMicros: s.config.Clock.NowMicros(),
 	}
 	if err := protocol.SignServerHello(&response, secret[:]); err != nil {
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		return err
 	}
 	if err := protocol.WriteServerHello(connection, response); err != nil {
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		return err
 	}
 	if err := connection.SetDeadline(time.Time{}); err != nil {
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		return err
 	}
 	releaseAdmission()
@@ -830,7 +827,7 @@ func (s *Server) serveWebSocketCreate(ctx context.Context, writer http.ResponseW
 			protocol.ErrorSessionRejected, protocol.ErrorScopeSession, "target is not allowed", s.config.Token,
 			policy.ErrInvalidTarget)
 	}
-	deadline := operationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)
+	deadline := carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)
 	if err := http.NewResponseController(writer).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return err
 	}
@@ -917,7 +914,7 @@ func (s *Server) serveWebSocketJoin(ctx context.Context, writer http.ResponseWri
 	}
 	stream, err := acceptWebSocket(writer, request)
 	if err != nil {
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		return err
 	}
 	defer stream.Close()
@@ -929,13 +926,13 @@ func (s *Server) serveWebSocketJoin(ctx context.Context, writer http.ResponseWri
 	}
 	accepted, err := protocol.MarshalLaneAccepted(response)
 	if err != nil {
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		return reportLaneError(fmt.Errorf("marshal lane acceptance response: %w", err))
 	}
 	handshakeContext, cancel := context.WithTimeout(ctx, s.config.HandshakeTimeout)
 	defer cancel()
 	if err := stream.WriteFrames(handshakeContext, []protocol.Frame{accepted}); err != nil {
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		return err
 	}
 	releaseAdmission()
@@ -1033,13 +1030,4 @@ func acceptWebSocket(writer http.ResponseWriter, request *http.Request) (*carrie
 		return nil, wsheader.ErrInvalid
 	}
 	return connection, nil
-}
-
-// operationDeadline returns the earlier context or operation deadline.
-func operationDeadline(ctx context.Context, timeout time.Duration) time.Time {
-	deadline := time.Now().Add(timeout)
-	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-		return contextDeadline
-	}
-	return deadline
 }

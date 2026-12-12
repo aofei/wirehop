@@ -181,7 +181,7 @@ func TestMeasurementCoordinatorStalledStandbyPauseBound(t *testing.T) {
 		f := newMeasurementFixture(t, true, 2)
 		f.lanes[2].rttMicros = 12_000_000
 		f.commit(t, 2)
-		f.scheduler.RequestMeasurement(f.target)
+		f.scheduler.measurements.request(f.target)
 		f.apply(t)
 		attempt := f.scheduler.measurements.active
 		if attempt == nil || !f.paused() || measurementDrainValid(attempt.proof) {

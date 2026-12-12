@@ -16,6 +16,14 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
+func (r *Receiver) deliverOne(ctx context.Context, packet protocol.Data) error {
+	batch := []protocol.Data{packet}
+	if err := r.ValidateDeadlines(batch); err != nil {
+		return err
+	}
+	return r.deliverBatch(ctx, batch)
+}
+
 func TestReceiverDeliverBatchWhileWaiting(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -59,7 +67,7 @@ func TestReceiverDeliverBatchWhileWaiting(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				second := make(chan error, 1)
-				go func() { second <- receiver.Deliver(ctx, waiting[0]) }()
+				go func() { second <- receiver.deliverOne(ctx, waiting[0]) }()
 				synctest.Wait()
 				if tt.cancel {
 					cancel()
@@ -149,7 +157,7 @@ func TestReceiverDeliverBatchDeadlineBounds(t *testing.T) {
 				}
 			}
 			data[1].DeadlineMicros = liveDeadline
-			if err := receiver.Deliver(t.Context(), data[1]); err != nil {
+			if err := receiver.deliverOne(t.Context(), data[1]); err != nil {
 				t.Fatal(err)
 			}
 			if len(endpoint.writes) != 2-tt.writes || len(receiver.writeSlot) != 0 {
@@ -180,12 +188,12 @@ func TestReceiverDeliverDeadlineBeforeDeduplication(t *testing.T) {
 				t.Fatal(err)
 			}
 			data := protocol.Data{PacketID: 1, DeadlineMicros: 2000, Payload: relayWireGuardPacket(wgpacket.TransportData)}
-			if err := receiver.Deliver(t.Context(), data); err != nil {
+			if err := receiver.deliverOne(t.Context(), data); err != nil {
 				t.Fatal(err)
 			}
 			receiver.UpdateClock(tt.mapping)
 			data.DeadlineMicros = tt.deadline
-			if err := receiver.Deliver(t.Context(), data); !errors.Is(err, tt.err) {
+			if err := receiver.deliverOne(t.Context(), data); !errors.Is(err, tt.err) {
 				t.Fatalf("duplicate deadline %d: error = %v, want %v", tt.deadline, err, tt.err)
 			}
 			if len(endpoint.writes) != 1 || len(receiver.writeSlot) != 0 {
@@ -194,7 +202,7 @@ func TestReceiverDeliverDeadlineBeforeDeduplication(t *testing.T) {
 			receiver.UpdateClock(clockmap.Mapping{})
 			data.PacketID = 2
 			data.DeadlineMicros = 2000
-			if err := receiver.Deliver(t.Context(), data); err != nil {
+			if err := receiver.deliverOne(t.Context(), data); err != nil {
 				t.Fatal(err)
 			}
 			if len(endpoint.writes) != 2 || receiver.deduplication.Highest() != 2 {

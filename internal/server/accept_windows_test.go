@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"net"
 	"testing"
 
@@ -14,10 +13,6 @@ func TestWindowsAcceptRecovery(t *testing.T) {
 		if !temporaryAcceptError(err) {
 			t.Errorf("socket resource error %d stopped the listener", errno)
 		}
-		listener := (&Server{}).WebSocketListener(&failingAcceptListener{results: []error{err}})
-		_, acceptErr := listener.Accept()
-		if temporary, ok := errors.AsType[net.Error](acceptErr); !ok || !temporary.Temporary() {
-			t.Errorf("HTTP would not retry socket resource error %d", errno)
-		}
+		testWebSocketAcceptRecovery(t, errno)
 	}
 }

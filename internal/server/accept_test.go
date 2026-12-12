@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"net"
+	"net/http"
 	"sync"
 	"syscall"
 	"testing"
@@ -51,6 +54,7 @@ func TestServerServeAcceptRecovery(t *testing.T) {
 		{name: "SocketBufferPressure", err: syscall.ENOBUFS, retryable: true},
 		{name: "KernelMemoryPressure", err: syscall.ENOMEM, retryable: true},
 		{name: "IncomingConnectionNetworkFailure", err: syscall.ENETDOWN, retryable: true},
+		{name: "AcceptTimeout", err: context.DeadlineExceeded, retryable: true},
 		{name: "ClosedListener", err: net.ErrClosed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,17 +118,24 @@ func TestServerServeAcceptBackoff(t *testing.T) {
 	})
 }
 
-func TestWebSocketListenerAcceptTemporaryError(t *testing.T) {
-	instance := newSessionTestServer(t, []byte("test-token"), target.MustParse("127.0.0.1:51820"), time.Second)
+func TestWebSocketListenerAcceptRecovery(t *testing.T) {
+	testWebSocketAcceptRecovery(t, syscall.ENOBUFS)
+}
+
+func testWebSocketAcceptRecovery(t *testing.T, cause error) {
+	t.Helper()
+	failure := &net.OpError{Op: "accept", Net: "tcp", Err: cause}
 	listener := &failingAcceptListener{
-		results: []error{&net.OpError{Op: "accept", Net: "tcp", Err: syscall.ENOBUFS}},
+		results: []error{failure, failure, net.ErrClosed},
 		closed:  make(chan struct{}),
 	}
-	_, err := instance.WebSocketListener(listener).Accept()
-	if temporary, ok := errors.AsType[net.Error](err); !ok || !temporary.Temporary() {
-		t.Fatalf("HTTP would treat the recoverable accept error as terminal: %v", err)
+	wrapped := new(Server).WebSocketListener(listener)
+	if _, err := wrapped.Accept(); !errors.Is(err, cause) {
+		t.Fatalf("accept recovery hid %v: %v", cause, err)
 	}
-	if !errors.Is(err, syscall.ENOBUFS) {
-		t.Fatalf("accept recovery hid the socket error: %v", err)
+	// HTTP must retry the second failure and stop on the closed listener.
+	server := &http.Server{ErrorLog: log.New(io.Discard, "", 0)}
+	if err := server.Serve(wrapped); !errors.Is(err, net.ErrClosed) || listener.calls != 3 {
+		t.Fatalf("HTTP recovery after %v: Serve returned %v after %d accepts", cause, err, listener.calls)
 	}
 }

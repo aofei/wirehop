@@ -113,12 +113,9 @@ func BenchmarkSchedulerMaintenance(b *testing.B) {
 				}
 				b.Run(name, func(b *testing.B) {
 					now := time.Unix(100, 0)
-					store, err := newTransmissionStore(packetqueue.Limits{
+					store := newTestStore(b, packetqueue.Limits{
 						Packets: packets, Bytes: packets * 4096,
 					}, func() time.Time { return now })
-					if err != nil {
-						b.Fatal(err)
-					}
 					b.Cleanup(func() { releaseTransmissions(store.drain()) })
 					for index := range packets {
 						if err := store.push(schedulerTransmission(
@@ -130,7 +127,7 @@ func BenchmarkSchedulerMaintenance(b *testing.B) {
 					var data [1]protocol.Data
 					var ownership [1]datagram.Packet
 					count, err := store.takeBatch(data[:], ownership[:], 4096, 0)
-					releaseBatchOwnership(ownership[:count])
+					releaseDatagrams(ownership[:count])
 					if err != nil || count != 1 {
 						b.Fatalf("takeBatch() = %d, %v, want one sent packet", count, err)
 					}
@@ -159,10 +156,7 @@ func BenchmarkExpiredSentAssessment(b *testing.B) {
 		b.Run(strconv.Itoa(packets), func(b *testing.B) {
 			now := time.Unix(100, 0)
 			limits := packetqueue.Limits{Packets: packets + 1, Bytes: packets * 4096}
-			store, err := newTransmissionStore(limits, func() time.Time { return now })
-			if err != nil {
-				b.Fatal(err)
-			}
+			store := newTestStore(b, limits, func() time.Time { return now })
 			b.Cleanup(func() { releaseTransmissions(store.drain()) })
 			store.setDeliveryWindows(uint64(limits.Bytes), uint64(limits.Bytes), 0)
 			for index := range packets {
@@ -174,7 +168,7 @@ func BenchmarkExpiredSentAssessment(b *testing.B) {
 			var ownership [16]datagram.Packet
 			for sent := 0; sent < packets; {
 				count, err := store.takeBatch(data[:], ownership[:], limits.Bytes, 0)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count == 0 {
 					b.Fatalf("takeBatch() = %d, %v", count, err)
 				}

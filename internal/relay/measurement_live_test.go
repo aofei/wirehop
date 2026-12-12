@@ -90,10 +90,7 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 			}
 			initialTiming := clockmap.Sample{LocalReceiveMicros: 100_000}
 			for index, connection := range connections {
-				e.stores[index], err = newTransmissionStore(packetqueue.Limits{Packets: 64, Bytes: 2 << 20}, now)
-				if err != nil {
-					t.Fatal(err)
-				}
+				e.stores[index] = newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 2 << 20}, now)
 				e.carriers[index] = &measurementLiveCarrier{
 					Conn: carrier.NewStreamConn(measurementLiveConnection{Conn: connection}), stores: &e.stores,
 				}
@@ -112,7 +109,7 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 					LaneID: lane.laneID, Generation: 1, PathGroupID: 1, Store: lane.store,
 					InitialTiming: &initialTiming, Abandon: stopLane, SendControl: lane.SendControl,
 					ValidatePingProgress: lane.ValidatePingProgress, SendDeliveryReport: lane.SendDeliveryReport,
-					RequestMeasurement: lane.RequestMeasurement, SendMeasurement: lane.SendMeasurement,
+					SendMeasurement:      lane.SendMeasurement,
 					MeasurementInitiator: client,
 				}); err != nil {
 					stopLane()
@@ -150,7 +147,7 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 		}
 		started := time.Now()
 		for index := range targets {
-			client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
+			client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
 		}
 		time.Sleep(10 * time.Millisecond)
 		synctest.Wait()

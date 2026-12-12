@@ -308,7 +308,7 @@ func (c *WebSocketConn) WriteFrames(ctx context.Context, frames []protocol.Frame
 // writeFramesWithin writes one frame batch with a direct network deadline when the underlying connection is known.
 func (c *WebSocketConn) writeFramesWithin(ctx context.Context, frames []protocol.Frame, timeout time.Duration) error {
 	if c.networkConnection != nil {
-		return c.writeFrames(ctx, frames, boundedDeadline(ctx, timeout))
+		return c.writeFrames(ctx, frames, OperationDeadline(ctx, timeout))
 	}
 	writeContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -345,7 +345,7 @@ func (c *WebSocketConn) WriteDataBatch(ctx context.Context, data []protocol.Data
 // writeDataBatchWithin writes one data batch with a direct network deadline when the underlying connection is known.
 func (c *WebSocketConn) writeDataBatchWithin(ctx context.Context, data []protocol.Data, timeout time.Duration) error {
 	if c.networkConnection != nil {
-		return c.writeDataBatch(ctx, data, boundedDeadline(ctx, timeout))
+		return c.writeDataBatch(ctx, data, OperationDeadline(ctx, timeout))
 	}
 	writeContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -480,7 +480,7 @@ func (c *StreamConn) WriteFrames(ctx context.Context, frames []protocol.Frame) e
 
 // writeFramesWithin writes one frame batch with a direct stream deadline.
 func (c *StreamConn) writeFramesWithin(ctx context.Context, frames []protocol.Frame, timeout time.Duration) error {
-	return c.writeFrames(ctx, frames, boundedDeadline(ctx, timeout))
+	return c.writeFrames(ctx, frames, OperationDeadline(ctx, timeout))
 }
 
 // writeFrames encodes and writes one frame batch with deadline.
@@ -513,7 +513,7 @@ func (c *StreamConn) WriteDataBatch(ctx context.Context, data []protocol.Data) e
 
 // writeDataBatchWithin writes one data batch with a direct stream deadline.
 func (c *StreamConn) writeDataBatchWithin(ctx context.Context, data []protocol.Data, timeout time.Duration) error {
-	return c.writeDataBatch(ctx, data, boundedDeadline(ctx, timeout))
+	return c.writeDataBatch(ctx, data, OperationDeadline(ctx, timeout))
 }
 
 // writeDataBatch encodes and writes one data batch with deadline.
@@ -664,8 +664,8 @@ func contextDeadline(ctx context.Context) time.Time {
 	return deadline
 }
 
-// boundedDeadline returns the earlier context deadline or timeout boundary.
-func boundedDeadline(ctx context.Context, timeout time.Duration) time.Time {
+// OperationDeadline returns the earlier context deadline or timeout boundary.
+func OperationDeadline(ctx context.Context, timeout time.Duration) time.Time {
 	deadline := time.Now().Add(timeout)
 	if contextValue, ok := ctx.Deadline(); ok && contextValue.Before(deadline) {
 		return contextValue

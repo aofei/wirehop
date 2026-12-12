@@ -292,28 +292,18 @@ type TransmissionStore struct {
 	closed            bool
 }
 
-// NewTransmissionStore returns an empty bounded store using the process wall clock for deadline decisions.
-func NewTransmissionStore(limits packetqueue.Limits) (*TransmissionStore, error) {
-	return newTransmissionStoreWithBudget(limits, time.Now, nil)
-}
-
 // NewTransmissionStoreWithBudget returns an empty store sharing an aggregate retention budget and deadline clock.
 func NewTransmissionStoreWithBudget(limits packetqueue.Limits,
 	budget *retention.Budget, now func() time.Time) (*TransmissionStore, error) {
 	if budget == nil {
 		return nil, ErrInvalidTransmissionStore
 	}
-	return newTransmissionStoreWithBudget(limits, now, budget)
+	return newTransmissionStore(limits, budget, now)
 }
 
-// newTransmissionStore returns an empty bounded store with an injectable deadline clock.
-func newTransmissionStore(limits packetqueue.Limits, now func() time.Time) (*TransmissionStore, error) {
-	return newTransmissionStoreWithBudget(limits, now, nil)
-}
-
-// newTransmissionStoreWithBudget returns an empty store with optional aggregate retention accounting.
-func newTransmissionStoreWithBudget(limits packetqueue.Limits, now func() time.Time,
-	budget *retention.Budget) (*TransmissionStore, error) {
+// newTransmissionStore returns an empty bounded store with optional aggregate retention accounting.
+func newTransmissionStore(limits packetqueue.Limits,
+	budget *retention.Budget, now func() time.Time) (*TransmissionStore, error) {
 	if limits.Packets <= 0 || limits.Bytes <= 0 || limits.ControlPreemption || now == nil {
 		return nil, ErrInvalidTransmissionStore
 	}
@@ -654,11 +644,6 @@ func (s *TransmissionStore) canAcceptQueued(frameBytes, limit uint64) bool {
 	accepted := queued == 0 || queued <= limit && frameBytes <= limit-queued
 	s.admissionBlocked = !accepted
 	return accepted
-}
-
-// atRisk reports whether retained work is predicted to miss a deadline in carrier order.
-func (s *TransmissionStore) atRisk(now time.Time, delay func(uint64) uint64) bool {
-	return s.assessDeadlines(now, delay).atRisk
 }
 
 // expire releases overdue queued entries and sent payloads, and returns the start of outstanding carrier progress.

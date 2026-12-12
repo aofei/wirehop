@@ -442,8 +442,10 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 		t.Cleanup(func() { releaseTransmissions(lane.registration.Store.drain()) })
 	}
 	lanes := map[protocol.LaneID]*scheduledLane{1: first, 2: second}
-	if !scheduler.fillTransportProbe(lanes, 0, now, 0) || !scheduler.fillTransportProbe(lanes, 0, now, 0) {
-		t.Fatal("admitted paths were not both sampled before transport traffic")
+	for range lanes {
+		if !scheduler.fillTransportProbe(lanes, 0, now, 0) {
+			t.Fatal("admitted paths were not both sampled before transport traffic")
+		}
 	}
 	if scheduler.fillTransportProbe(lanes, 0, now, 0) {
 		t.Fatal("unknown capacity admitted a second unreported probe")
@@ -464,7 +466,7 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 				t.Fatal("probe consumed a real packet ID or deadline")
 			}
 		}
-		releaseBatchOwnership(ownership[:count])
+		releaseDatagrams(ownership[:count])
 		received := now.Add(300 * time.Millisecond)
 		report := protocol.DeliveryReport{DataFrames: uint64(count)}
 		if progressed, err := lane.applyReport(report, uint64(received.UnixMicro()), received); err != nil || !progressed {
@@ -609,8 +611,7 @@ func TestScheduledLanePingKeepsStartupWriteBudget(t *testing.T) {
 
 func TestTransmissionStoreProbeDeadlineAssessment(t *testing.T) {
 	now := time.Unix(100, 0)
-	store := schedulerStore(t, packetqueue.Limits{Packets: 4, Bytes: 32 * 1024})
-	store.now = func() time.Time { return now }
+	store := newTestStore(t, packetqueue.Limits{Packets: 4, Bytes: 32 * 1024}, func() time.Time { return now })
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
 	if err := store.push(retainedTransmission{deadlineMicros: uint64(now.Add(time.Second).UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]}}); err != nil {
 		t.Fatal(err)
@@ -672,7 +673,7 @@ func TestTransmissionStoreAcknowledgeMixedProbePrefix(t *testing.T) {
 	if err != nil || count != 5 {
 		t.Fatalf("mixed writer batch = %d, %v", count, err)
 	}
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	var sizes [5]int
 	for index, id := range []uint64{2, 1, 0, 3, 4} {
 		if data[index].PacketID != id {
@@ -917,7 +918,12 @@ func TestSchedulerInitialKeepaliveStartsDiscoveryWithoutPrimary(t *testing.T) {
 	if ok, err := scheduler.schedule(lanes, &preferred, &item, now); err != nil || !ok || preferred != 0 || scheduler.packetID != 1 {
 		t.Fatalf("initial keepalive = %t, %v, preferred %d, packet ID %d", ok, err, preferred, scheduler.packetID)
 	}
-	if !scheduler.fillTransportProbe(lanes, preferred, now, 0) || !scheduler.fillTransportProbe(lanes, preferred, now, 0) || first.probeUntil.IsZero() || second.probeUntil.IsZero() || !scheduler.lastTransportAt.IsZero() {
+	for range lanes {
+		if !scheduler.fillTransportProbe(lanes, preferred, now, 0) {
+			t.Fatal("initial keepalive did not admit a discovery probe on each path")
+		}
+	}
+	if first.probeUntil.IsZero() || second.probeUntil.IsZero() || !scheduler.lastTransportAt.IsZero() {
 		t.Fatal("initial keepalive did not start discovery on both paths")
 	}
 	if packets, _ := first.registration.Store.backlog(); packets != 2 {
@@ -1053,7 +1059,7 @@ func TestLaneWriteDataBatchBudget(t *testing.T) {
 			connection := newTestCarrier()
 			lane := newTestLane(t, connection, newTestEndpoint())
 			lane.dataRecordBytes = tt.limit
-			lane.store = schedulerStore(t, packetqueue.Limits{Packets: 32, Bytes: 128 * 1024})
+			lane.store = newTestStore(t, packetqueue.Limits{Packets: 32, Bytes: 128 * 1024}, time.Now)
 			lane.store.setDeliveryWindows(128*1024, 128*1024, 0)
 			lane.store.writeBudget.Store(tt.budget)
 			t.Cleanup(func() { releaseTransmissions(lane.store.drain()) })
@@ -1087,8 +1093,7 @@ func TestLaneWriteDataBatchBudget(t *testing.T) {
 		connection := newTestCarrier()
 		lane := newTestLane(t, connection, newTestEndpoint())
 		lane.dataRecordBytes = 16 * 1024
-		lane.store = schedulerStore(t, packetqueue.Limits{Packets: 64, Bytes: 128 * 1024})
-		lane.store.now = func() time.Time { return now }
+		lane.store = newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 128 * 1024}, func() time.Time { return now })
 		lane.store.setDeliveryWindows(128*1024, 128*1024, 0)
 		t.Cleanup(func() { releaseTransmissions(lane.store.drain()) })
 		for id := uint64(1); id <= 64; id++ {
@@ -1197,7 +1202,7 @@ func TestSchedulerReplacementResetsTransportHold(t *testing.T) {
 	scheduler.transportHoldUntil = now.Add(time.Second)
 	registration := lane.registration
 	registration.Generation++
-	registration.Store = schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 16 * 1024})
+	registration.Store = newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 16 * 1024}, time.Now)
 	t.Cleanup(func() { releaseTransmissions(registration.Store.drain()) })
 	result := make(chan error, 1)
 	scheduler.applyEvent(lanes, &preferred, schedulerEvent{kind: schedulerRegister, registration: registration, result: result}, now, false)

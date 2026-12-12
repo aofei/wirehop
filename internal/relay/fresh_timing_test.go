@@ -3,6 +3,7 @@ package relay
 import (
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aofei/wirehop/internal/clockmap"
@@ -42,22 +43,34 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 		}
 	})
 	t.Run("FirstGenuineStepAndOneSecondRetry", func(t *testing.T) {
-		f := newFreshTimingFixture(t, 10_000)
-		f.ordinary(1_200_000)
-		if f.calls != 1 || f.lane.rttMicros != 158_750 || f.lane.minimumRTTMicros != 10_000 {
-			t.Fatal("fresh lasting delay step lost the existing first-EWMA refresh")
-		}
-		first := f.now
-		f.now = first.Add(time.Second - time.Nanosecond)
-		f.ordinary(1_200_000)
-		if f.calls != 1 {
-			t.Fatal("fresh evidence bypassed the one-second retry floor")
-		}
-		f.now = first.Add(time.Second)
-		f.ordinary(1_200_000)
-		if f.calls != 2 || f.lane.timingReferenceRate != 0 || f.lane.timingReferenceRTT != 0 {
-			t.Fatal("unsuccessful proof changed references or lost a retry with new ordinary evidence")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			f := newFreshTimingFixture(t, 10_000)
+			f.now = time.Now()
+			f.ordinary(1_200_000)
+			if f.calls != 1 || f.lane.rttMicros != 158_750 || f.lane.minimumRTTMicros != 10_000 {
+				t.Fatal("fresh lasting delay step lost the existing first-EWMA refresh")
+			}
+			first := f.now
+			time.Sleep(time.Second - time.Nanosecond)
+			f.now = time.Now()
+			f.ordinary(1_200_000)
+			if f.calls != 1 || !f.lane.nextTimingRefresh.Equal(first.Add(timingRefreshInterval)) {
+				t.Fatal("fresh evidence bypassed the one-second retry floor")
+			}
+			time.Sleep(time.Nanosecond)
+			f.now = time.Now()
+			f.ordinary(1_200_000)
+			if f.calls != 1 || !f.lane.nextTimingRefresh.Equal(f.now.Add(timingRefreshInterval)) ||
+				f.lane.timingReferenceRate != 0 || f.lane.timingReferenceRTT != 0 {
+				t.Fatal("lane retry changed references or bypassed the session cooldown")
+			}
+			time.Sleep(measurementRetryInterval - time.Second)
+			f.now = time.Now()
+			f.ordinary(1_200_000)
+			if f.calls != 2 {
+				t.Fatal("persistent delay did not request another measurement after the session cooldown")
+			}
+		})
 	})
 	t.Run("OneRawSpikeDoesNotBypassOperatingGuard", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 10_000)
@@ -111,13 +124,12 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{LocalReceiveMicros: 10, RemoteReceiveMicros: 2, RemoteSendMicros: 1}},
 			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{LocalReceiveMicros: 10, RemoteSendMicros: 11}},
 			{kind: schedulerTiming, laneID: 1, generation: 2, timing: clockmap.Sample{LocalReceiveMicros: 1_200_000}},
-			{kind: schedulerValidatedRTT, laneID: 1, generation: 1},
 		} {
 			f := newFreshTimingFixture(t, 600_000)
 			f.apply(event)
 			if f.calls != 0 || f.lane.rttMicros != 600_000 || f.lane.minimumRTTMicros != 10_000 ||
 				!f.lane.nextTimingRefresh.IsZero() || f.lane.timingReferenceRate != 0 || f.lane.timingReferenceRTT != 0 {
-				t.Fatal("invalid or stale input reused smoothed evidence, changed state, or lost completion")
+				t.Fatal("invalid or stale input reused smoothed evidence or changed state")
 			}
 		}
 	})
@@ -130,17 +142,17 @@ func TestScheduledLaneFreshTimingBoundaries(t *testing.T) {
 		operating uint64
 		minimum   uint64
 		feedback  uint64
-		want      int
+		want      bool
 	}{
 		{name: "RawCycleEquality", raw: 115_000, operating: 600_000, minimum: 10_000},
 		{name: "RawCycleAboveBeforeSerialization", raw: 115_001, operating: 600_000, minimum: 10_000},
 		{name: "OperatingCycleEquality", raw: 600_000, operating: 115_000, minimum: 10_000},
 		{name: "OperatingCycleAboveBeforeSerialization", raw: 600_000, operating: 115_001, minimum: 10_000},
 		{name: "RawLoadedCycleEquality", raw: 154_096, operating: 600_000, minimum: 10_000},
-		{name: "RawLoadedCycleAbove", raw: 154_097, operating: 600_000, minimum: 10_000, want: 1},
+		{name: "RawLoadedCycleAbove", raw: 154_097, operating: 600_000, minimum: 10_000, want: true},
 		{name: "OperatingLoadedCycleEquality", raw: 600_000, operating: 154_096, minimum: 10_000},
-		{name: "OperatingLoadedCycleAbove", raw: 600_000, operating: 154_097, minimum: 10_000, want: 1},
-		{name: "RawRTTEqualsLoadedHorizonIncludesReportWait", raw: 179_096, operating: 179_096, minimum: 10_000, want: 1},
+		{name: "OperatingLoadedCycleAbove", raw: 600_000, operating: 154_097, minimum: 10_000, want: true},
+		{name: "RawRTTEqualsLoadedHorizonIncludesReportWait", raw: 179_096, operating: 179_096, minimum: 10_000, want: true},
 		{name: "FeedbackCreditSuppressesBoth", raw: 1_200_000, operating: 1_200_000, minimum: 10_000, feedback: 500_000},
 		{name: "SaturatedHorizon", raw: math.MaxUint64, operating: math.MaxUint64, minimum: math.MaxUint64 / 4},
 		{name: "SaturatedFeedback", raw: math.MaxUint64, operating: math.MaxUint64, minimum: 10_000, feedback: math.MaxUint64},
@@ -149,9 +161,8 @@ func TestScheduledLaneFreshTimingBoundaries(t *testing.T) {
 			f := newFreshTimingFixture(t, test.operating)
 			f.lane.minimumRTTMicros = test.minimum
 			f.lane.feedbackDelayMicros = test.feedback
-			f.lane.maybeRefreshTiming(f.now, test.raw)
-			if f.calls != test.want {
-				t.Fatalf("requests = %d, want %d", f.calls, test.want)
+			if got := f.lane.shouldRefreshTiming(f.now, test.raw); got != test.want {
+				t.Fatalf("request = %t, want %t", got, test.want)
 			}
 		})
 	}
@@ -202,7 +213,14 @@ func newFreshTimingFixture(t *testing.T, operating uint64) *freshTimingFixture {
 	f := &freshTimingFixture{lane: schedulerLane(t, 1, 1, operating, 1_000_000), now: time.Unix(100, 0)}
 	f.lanes = map[protocol.LaneID]*scheduledLane{1: f.lane}
 	f.lane.minimumRTTMicros = 10_000
-	f.lane.registration.RequestMeasurement = func() { f.calls++ }
+	f.lane.registration.SendMeasurement = func(MeasurementWrite) bool {
+		f.calls++
+		return true
+	}
+	f.scheduler.measurements = &measurementCoordinator{
+		scheduler: &f.scheduler,
+		peers:     map[protocol.LaneID]LaneRegistration{1: f.lane.registration},
+	}
 	f.lane.registration.Store.now = func() time.Time { return f.now }
 	t.Cleanup(func() { releaseTransmissions(f.lane.registration.Store.drain()) })
 	return f

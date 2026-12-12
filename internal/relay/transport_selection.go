@@ -46,7 +46,7 @@ func (s *Scheduler) selectTransportCandidates(lanes map[protocol.LaneID]*schedul
 		return laneCandidates{lanes: [2]*scheduledLane{primary}, count: 1, available: true}
 	}
 	holding := healthyPreferred && now.Before(s.transportHoldUntil)
-	if primary == nil || primary.degraded || primary.abandoning {
+	if !healthyPreferred {
 		primary = nil
 		for _, candidate := range s.transportLaneOrder(lanes) {
 			if candidate.degraded || candidate.abandoning || frameBytes > uint64(candidate.registration.Store.limits.Bytes) {
@@ -103,7 +103,7 @@ func (s *Scheduler) selectTransportCandidates(lanes map[protocol.LaneID]*schedul
 		}
 	}
 	if !healthyPreferred && primary.score(frameBytes) >= maximumScore {
-		return selectCandidates(lanes, preferred, frameBytes, maximumScore)
+		return selectTimelyTransportLane(lanes, frameBytes, maximumScore)
 	}
 	if !primary.canAcceptTransport(frameBytes) {
 		return laneCandidates{}

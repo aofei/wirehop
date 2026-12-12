@@ -49,7 +49,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 				}
 				server.scheduler.measurements.register(primary)
 				for index := range tt.targets {
-					client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
+					client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
 				}
 				client.apply(t)
 				client.write(t, 1).deliver(t, server, 1)
@@ -112,8 +112,8 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 				if tt.pendingPrefix {
 					client.commit(t, 1)
 				}
-				client.scheduler.RequestMeasurement(client.target)
-				client.scheduler.RequestMeasurement(other)
+				client.scheduler.measurements.request(client.target)
+				client.scheduler.measurements.request(other)
 				client.apply(t)
 				deadline := client.scheduler.measurementDeadline
 				begin := client.write(t, 1)
@@ -170,7 +170,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			server := newMeasurementFixture(t, false, 2)
 			client.lanes[1].applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
 			server.preferred = 2
-			client.scheduler.RequestMeasurement(client.target)
+			client.scheduler.measurements.request(client.target)
 			client.apply(t)
 			client.write(t, 100).deliver(t, server, 200)
 			server.apply(t)
@@ -236,7 +236,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			client.lanes[1].applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
 			client.preferred = 2
 			server.preferred = 2
-			client.scheduler.RequestMeasurement(client.target)
+			client.scheduler.measurements.request(client.target)
 			client.apply(t)
 			firstBegin := client.write(t, 100)
 			secondBegin := client.write(t, 100)
@@ -272,7 +272,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			client := newMeasurementFixture(t, true, 1)
 			server := newMeasurementFixture(t, false, 1)
 			server.lanes[1].applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
-			server.scheduler.RequestMeasurement(server.target)
+			server.scheduler.measurements.request(server.target)
 			server.write(t, 0).deliver(t, client, 0)
 			client.apply(t)
 			begin := client.write(t, 0)
@@ -313,7 +313,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			client.lanes[1].applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
 			client.preferred = 2
 			client.scheduler.lastTransportAt = time.Now().Add(-time.Minute)
-			client.scheduler.RequestMeasurement(client.target)
+			client.scheduler.measurements.request(client.target)
 			client.apply(t)
 			for range 2 {
 				client.write(t, 1).deliver(t, server, 1)
@@ -353,8 +353,8 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			client := newMeasurementFixture(t, true, 2)
 			server := newMeasurementFixture(t, false, 2)
-			client.scheduler.RequestMeasurement(client.target)
-			client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: 2, Generation: 1})
+			client.scheduler.measurements.request(client.target)
+			client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: 2, Generation: 1})
 			client.apply(t)
 			deadline := client.scheduler.measurementDeadline
 			for range 2 {
@@ -412,7 +412,7 @@ func testMeasurementLateTarget(t *testing.T) {
 		prepareMeasurement(t, client, server)
 		deadline := client.scheduler.measurementDeadline
 		probe := client.write(t, 100_000)
-		server.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: 2, Generation: 1})
+		server.scheduler.measurements.request(protocol.LaneGeneration{LaneID: 2, Generation: 1})
 		server.write(t, 100_000).deliver(t, client, 100_100)
 		if len(client.writes) != 0 || client.scheduler.measurementDeadline != deadline {
 			t.Fatal("late primary request expanded or extended a timed cohort")
@@ -447,7 +447,7 @@ func testMeasurementConcurrentPrimaries(t *testing.T, drainDelay time.Duration) 
 		server.preferred = 2
 		server.scheduler.lastTransportAt = time.Now()
 		client.commit(t, 1)
-		client.scheduler.RequestMeasurement(client.target)
+		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		begin := client.write(t, 0)
 		time.Sleep(600 * time.Millisecond)

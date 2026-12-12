@@ -15,7 +15,7 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
-func TestScheduledLaneMaybeRefreshTiming(t *testing.T) {
+func TestScheduledLaneShouldRefreshTiming(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		rate          uint64
@@ -24,10 +24,10 @@ func TestScheduledLaneMaybeRefreshTiming(t *testing.T) {
 		referenceRate uint64
 		referenceRTT  uint64
 		unobserved    bool
-		want          int
+		want          bool
 	}{
-		{name: "FirstCapacityLoss", rate: 100_000, rtt: 600_000, minimum: 10_000, want: 1},
-		{name: "FirstCapacityGrowth", rate: 1_000_000, rtt: 600_000, minimum: 10_000, want: 1},
+		{name: "FirstCapacityLoss", rate: 100_000, rtt: 600_000, minimum: 10_000, want: true},
+		{name: "FirstCapacityGrowth", rate: 1_000_000, rtt: 600_000, minimum: 10_000, want: true},
 		{name: "NoMeasuredCapacity", rate: 1_000_000, rtt: 600_000, minimum: 10_000, unobserved: true},
 		{name: "StableDelay", rate: 100_000, rtt: 10_000, minimum: 10_000},
 		{name: "SmallDelayChange", rate: 100_000, rtt: 40_000, minimum: 10_000},
@@ -35,52 +35,46 @@ func TestScheduledLaneMaybeRefreshTiming(t *testing.T) {
 		{name: "UnknownDelay", rate: 100_000, rtt: 600_000},
 		{name: "KnownQueue", rate: 1_000_000, rtt: 600_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000},
 		{name: "RateLossBoundary", rate: 750_000, rtt: 600_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000},
-		{name: "RateLoss", rate: 749_999, rtt: 600_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000, want: 1},
+		{name: "RateLoss", rate: 749_999, rtt: 600_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000, want: true},
 		{name: "RateGrowth", rate: 1_250_001, rtt: 600_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000},
-		{name: "DelayGrowth", rate: 1_000_000, rtt: 650_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000, want: 1},
+		{name: "DelayGrowth", rate: 1_000_000, rtt: 650_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000, want: true},
 		{name: "DelayReduction", rate: 1_000_000, rtt: 550_000, minimum: 10_000, referenceRate: 1_000_000, referenceRTT: 600_000},
 		{name: "HighDelayJitter", rate: 1_000_000, rtt: 2_400_000, minimum: 600_000, referenceRate: 1_000_000, referenceRTT: 2_500_000},
 		{name: "HighDelayReduction", rate: 1_000_000, rtt: 2_350_000, minimum: 600_000, referenceRate: 1_000_000, referenceRTT: 2_500_000},
 		{name: "MaximumRateStable", rate: math.MaxUint64, rtt: 600_000, minimum: 10_000, referenceRate: math.MaxUint64, referenceRTT: 600_000},
-		{name: "MaximumRateLoss", rate: math.MaxUint64 / 2, rtt: 600_000, minimum: 10_000, referenceRate: math.MaxUint64, referenceRTT: 600_000, want: 1},
+		{name: "MaximumRateLoss", rate: math.MaxUint64 / 2, rtt: 600_000, minimum: 10_000, referenceRate: math.MaxUint64, referenceRTT: 600_000, want: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := 0
 			lane := &scheduledLane{
-				registration: LaneRegistration{RequestMeasurement: func() { calls++ }},
 				deliveryRate: tt.rate, rateObserved: !tt.unobserved,
 				rttMicros: tt.rtt, minimumRTTMicros: tt.minimum,
 				timingReferenceRate: tt.referenceRate, timingReferenceRTT: tt.referenceRTT,
 			}
 			now := time.Unix(100, 0)
-			lane.maybeRefreshTiming(now, lane.rttMicros)
-			lane.maybeRefreshTiming(now.Add(timingRefreshInterval-time.Nanosecond), lane.rttMicros)
-			if calls != tt.want {
-				t.Fatalf("requests before cooldown = %d, want %d", calls, tt.want)
+			if got := lane.shouldRefreshTiming(now, lane.rttMicros); got != tt.want {
+				t.Fatalf("initial request = %t, want %t", got, tt.want)
 			}
-			lane.maybeRefreshTiming(now.Add(timingRefreshInterval), lane.rttMicros)
-			if calls != tt.want*2 {
-				t.Fatalf("requests after unsuccessful attempt = %d, want %d", calls, tt.want*2)
+			if lane.shouldRefreshTiming(now.Add(timingRefreshInterval-time.Nanosecond), lane.rttMicros) {
+				t.Fatal("timing refresh bypassed cooldown")
+			}
+			if got := lane.shouldRefreshTiming(now.Add(timingRefreshInterval), lane.rttMicros); got != tt.want {
+				t.Fatalf("retry = %t, want %t", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestScheduledLaneMaybeRefreshTimingAfterWarmupQueue(t *testing.T) {
+func TestScheduledLaneShouldRefreshTimingAfterWarmupQueue(t *testing.T) {
 	lane := schedulerLane(t, 1, 1, 70_000, 2_000_000)
 	lane.minimumRTTMicros = 10_000
-	calls := 0
-	lane.registration.RequestMeasurement = func() { calls++ }
 	now := time.Unix(100, 0)
-	lane.maybeRefreshTiming(now, lane.rttMicros)
-	if calls != 0 {
+	if lane.shouldRefreshTiming(now, lane.rttMicros) {
 		t.Fatal("startup queue within the admission horizon requested an unnecessary proof")
 	}
 	// A real delay step still requests a proof before queued packets expire.
 	lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
 	lane.updateDeliveryRate(deliverySample{bytes: 800_000, intervalMicros: 2_000_000}, 3_000_000)
-	lane.maybeRefreshTiming(now.Add(3*time.Second), lane.rttMicros)
-	if calls != 1 {
+	if !lane.shouldRefreshTiming(now.Add(3*time.Second), lane.rttMicros) {
 		t.Fatal("suppressed startup queue prevented refresh after a real delay step")
 	}
 }
@@ -171,24 +165,13 @@ func TestScheduledLaneRefreshTimingAfterCapacityAndDelayIncrease(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(1, 0)
-			store, err := newTransmissionStore(packetqueue.Limits{Packets: 4096, Bytes: 8 << 20}, func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
-			}
+			store := newTestStore(t, packetqueue.Limits{Packets: 4096, Bytes: 8 << 20}, func() time.Time { return now })
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			lane := &scheduledLane{registration: schedulerRegistration(1, 1, store)}
 			lane.applyTiming(clockmap.Sample{LocalSendMicros: 990_000, LocalReceiveMicros: 1_000_000}, false)
 			lane.updateDeliveryRate(deliverySample{bytes: tt.priorRate * 2, intervalMicros: 2_000_000}, 1_000_000)
 			requests := 0
 			started := now
-			lane.registration.RequestMeasurement = func() {
-				requests++
-				if now.Sub(started) > measurementPauseLimit*measurementQuietRatio+2*time.Second {
-					t.Fatal("ambiguous byte-floor evidence exceeded the bounded calibration delay")
-				}
-				receive := uint64(now.UnixMicro())
-				lane.applyTiming(clockmap.Sample{LocalSendMicros: receive - 600_000, LocalReceiveMicros: receive}, true)
-			}
 			// Report complete flights over a path whose capacity and RTT have both increased.
 			// This exercises the real store's application-limited classification and rate samples.
 			for range 400 {
@@ -204,7 +187,7 @@ func TestScheduledLaneRefreshTimingAfterCapacityAndDelayIncrease(t *testing.T) {
 				var ownership [16]datagram.Packet
 				for committed := 0; committed < queued; {
 					n, err := store.takeBatch(data[:], ownership[:], 64*1024, 0)
-					releaseBatchOwnership(ownership[:n])
+					releaseDatagrams(ownership[:n])
 					if err != nil || n == 0 {
 						t.Fatalf("take batch: count %d, error %v", n, err)
 					}
@@ -217,7 +200,13 @@ func TestScheduledLaneRefreshTimingAfterCapacityAndDelayIncrease(t *testing.T) {
 					t.Fatalf("report: progress %t, error %v", progressed, err)
 				}
 				roundTrip := lane.applyTiming(clockmap.Sample{LocalSendMicros: receive - 600_000, LocalReceiveMicros: receive}, false)
-				lane.maybeRefreshTiming(now, roundTrip)
+				if lane.shouldRefreshTiming(now, roundTrip) {
+					requests++
+					if now.Sub(started) > measurementPauseLimit*measurementQuietRatio+2*time.Second {
+						t.Fatal("ambiguous byte-floor evidence exceeded the bounded calibration delay")
+					}
+					lane.applyTiming(clockmap.Sample{LocalSendMicros: receive - 600_000, LocalReceiveMicros: receive}, true)
+				}
 			}
 			if lane.deliveryRate != 1_000_000 || lane.minimumRTTMicros != 600_000 || requests != 1 {
 				t.Fatalf("rate = %d, minimum = %d, refreshes = %d", lane.deliveryRate, lane.minimumRTTMicros, requests)
@@ -230,21 +219,39 @@ func TestSchedulerApplyMeasurementUpdatesRoutedFeedback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newMeasurementFixture(t, true, 2)
 		f.target.LaneID = 2
-		f.scheduler.RequestMeasurement(f.target)
+		f.scheduler.measurements.request(f.target)
 		f.apply(t)
 		attempt := f.scheduler.measurements.active
-		f.scheduler.publishMeasurement(attempt, 600_000, func(bool) {})
-		event := <-f.scheduler.events
-		event.generation = 2
-		var preferred protocol.LaneID
-		f.scheduler.applyEvent(f.lanes, &preferred, event, time.Now(), false)
-		if f.lanes[2].minimumRTTMicros != 10_000 {
-			t.Fatal("another generation changed the minimum")
+		for _, tt := range []struct {
+			rtt         uint64
+			stale       bool
+			wantApplied bool
+		}{
+			{rtt: 0},
+			{rtt: 600_000, stale: true},
+			{rtt: 600_000, wantApplied: true},
+		} {
+			calls := 0
+			f.scheduler.publishMeasurement(attempt, tt.rtt, func(applied bool) {
+				calls++
+				if applied != tt.wantApplied {
+					t.Fatalf("stale %t, RTT %d: applied = %t, want %t", tt.stale, tt.rtt, applied, tt.wantApplied)
+				}
+			})
+			event := <-f.scheduler.events
+			if tt.stale {
+				event.generation++
+			}
+			f.scheduler.applyEvent(f.lanes, &f.preferred, event, time.Now(), false)
+			if calls != 1 {
+				t.Fatalf("measurement completion called %d times, want 1", calls)
+			}
+			if !tt.wantApplied && f.lanes[2].minimumRTTMicros != 10_000 {
+				t.Fatal("rejected measurement changed the minimum")
+			}
 		}
-		event.generation = 1
-		f.scheduler.applyEvent(f.lanes, &preferred, event, time.Now(), false)
 		result := make(chan error, 1)
-		f.scheduler.applyEvent(f.lanes, &preferred, schedulerEvent{
+		f.scheduler.applyEvent(f.lanes, &f.preferred, schedulerEvent{
 			kind: schedulerReport, laneID: 2, generation: 1, result: result,
 			report: protocol.DeliveryReport{LaneID: 1, Generation: 1, PingID: 1, DelayMicros: 25_000},
 		}, time.Now(), false)
@@ -304,10 +311,7 @@ func TestScheduledLaneDeliveryWindowRespectsCapAfterObservedRestoration(t *testi
 func newRTTWindowStoreLane(t *testing.T, limit int, propagation uint64) (*scheduledLane, *time.Time) {
 	t.Helper()
 	now := time.Unix(1, 0)
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 4096, Bytes: limit}, func() time.Time { return now })
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, packetqueue.Limits{Packets: 4096, Bytes: limit}, func() time.Time { return now })
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
 	lane := &scheduledLane{registration: schedulerRegistration(1, 1, store), deliveryRate: defaultInitialRateBytesPerSecond}
 	lane.applyTiming(clockmap.Sample{LocalSendMicros: uint64(now.UnixMicro()) - propagation, LocalReceiveMicros: uint64(now.UnixMicro())}, false)
@@ -355,7 +359,7 @@ func runRTTWindowStorePhase(t *testing.T, lane *scheduledLane, now *time.Time, c
 		var ownership [16]datagram.Packet
 		for {
 			count, err := store.takeBatch(data[:], ownership[:], targetDataBatchBytes, 0)
-			releaseBatchOwnership(ownership[:count])
+			releaseDatagrams(ownership[:count])
 			if errors.Is(err, packetqueue.ErrEmpty) {
 				break
 			}

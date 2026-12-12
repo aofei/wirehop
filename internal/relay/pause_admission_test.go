@@ -93,7 +93,7 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192})
+		store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- scheduler.Run(ctx) }()

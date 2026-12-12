@@ -7,33 +7,28 @@ import (
 
 	"github.com/aofei/wirehop/internal/clockmap"
 	"github.com/aofei/wirehop/internal/packetqueue"
-	"github.com/aofei/wirehop/internal/protocol"
 )
 
-func TestScheduledLaneMaybeRefreshTimingObservedCycle(t *testing.T) {
+func TestScheduledLaneShouldRefreshTimingObservedCycle(t *testing.T) {
 	t.Run("NormalStartupQueueWithinCredit", func(t *testing.T) {
-		calls := 0
 		lane := scheduledLane{
-			registration:     LaneRegistration{RequestMeasurement: func() { calls++ }},
 			minimumRTTMicros: 300_000, rttMicros: 400_000,
 			deliveryRate: 1_000_000, rateObserved: true,
 		}
-		lane.maybeRefreshTiming(time.Unix(100, 0), lane.rttMicros)
-		if horizon := lane.deliveryWindowHorizonMicros(); horizon != 1_300_000 || calls != 0 {
-			t.Fatalf("startup horizon = %d, requests = %d", horizon, calls)
+		request := lane.shouldRefreshTiming(time.Unix(100, 0), lane.rttMicros)
+		if horizon := lane.deliveryWindowHorizonMicros(); horizon != 1_300_000 || request {
+			t.Fatalf("startup horizon = %d, request = %t", horizon, request)
 		}
 	})
 	t.Run("DelayStepFirstEWMARequests", func(t *testing.T) {
-		calls := 0
 		lane := scheduledLane{
-			registration:     LaneRegistration{RequestMeasurement: func() { calls++ }},
 			minimumRTTMicros: 10_000, rttMicros: 10_000, rttObserved: true,
 			deliveryRate: 1_000_000, rateObserved: true,
 		}
 		roundTrip := lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
-		lane.maybeRefreshTiming(time.Unix(100, 0), roundTrip)
-		if lane.rttMicros != 158_750 || lane.minimumRTTMicros != 10_000 || calls != 1 {
-			t.Fatalf("first step: RTT = %d, minimum = %d, requests = %d", lane.rttMicros, lane.minimumRTTMicros, calls)
+		request := lane.shouldRefreshTiming(time.Unix(100, 0), roundTrip)
+		if lane.rttMicros != 158_750 || lane.minimumRTTMicros != 10_000 || !request {
+			t.Fatalf("first step: RTT = %d, minimum = %d, request = %t", lane.rttMicros, lane.minimumRTTMicros, request)
 		}
 	})
 	t.Run("SamplingAllowanceDelaysButCannotMaskCalibration", func(t *testing.T) {
@@ -41,157 +36,127 @@ func TestScheduledLaneMaybeRefreshTimingObservedCycle(t *testing.T) {
 			packetqueue.Limits{Packets: 65536, Bytes: 32 << 20})
 		lane.minimumRTTMicros = 10_000
 		lane.feedbackDelayMicros = 5000
-		calls := 0
-		lane.registration.RequestMeasurement = func() { calls++ }
 		window := lane.deliveryWindowBytes()
 		if window != 4636 {
 			t.Fatal("low-rate delivery window lost its sampling allowance")
 		}
 		now := time.Unix(100, 0)
-		lane.maybeRefreshTiming(now, lane.rttMicros)
-		if calls != 0 || lane.deliveryWindowHorizonMicros() != 140_000 {
+		if lane.shouldRefreshTiming(now, lane.rttMicros) || lane.deliveryWindowHorizonMicros() != 140_000 {
 			t.Fatal("byte sampling allowance did not delay an explainable loaded RTT")
 		}
-		lane.maybeRefreshTiming(now.Add(measurementPauseLimit*measurementQuietRatio), lane.rttMicros)
-		if calls != 1 {
+		if !lane.shouldRefreshTiming(now.Add(measurementPauseLimit*measurementQuietRatio), lane.rttMicros) {
 			t.Fatal("byte sampling allowance permanently hid independent calibration")
 		}
 	})
 	t.Run("FeedbackDelayChangesGateForNewOrdinarySamples", func(t *testing.T) {
-		calls := 0
 		lane := scheduledLane{
-			registration:     LaneRegistration{RequestMeasurement: func() { calls++ }},
 			minimumRTTMicros: 10_000, rttMicros: 1_200_000, feedbackDelayMicros: 500_000,
 			deliveryRate: 1_000_000, rateObserved: true,
 		}
 		now := time.Unix(100, 0)
 		// Each check follows a new ordinary sample. A report-delay change alone cannot request a proof.
 		roundTrip := lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
-		lane.maybeRefreshTiming(now, roundTrip)
-		if lane.deliveryWindowHorizonMicros() != 2_120_000 || calls != 0 {
+		if lane.shouldRefreshTiming(now, roundTrip) || lane.deliveryWindowHorizonMicros() != 2_120_000 {
 			t.Fatal("refresh ignored the existing return-feedback credit")
 		}
 		lane.feedbackDelayMicros = 0
 		roundTrip = lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 1_200_000}, false)
-		lane.maybeRefreshTiming(now, roundTrip)
-		if calls != 1 {
+		if !lane.shouldRefreshTiming(now, roundTrip) {
 			t.Fatal("smaller feedback horizon did not admit the changed timing request")
 		}
 	})
 	t.Run("ObservedCycleEqualitySuppressed", func(t *testing.T) {
-		calls := 0
 		lane := scheduledLane{
-			registration:     LaneRegistration{RequestMeasurement: func() { calls++ }},
 			minimumRTTMicros: 10_000, rttMicros: 115_000,
 			deliveryRate: 1_000_000, rateObserved: true,
 		}
 		now := time.Unix(100, 0)
-		lane.maybeRefreshTiming(now, lane.rttMicros)
-		if calls != 0 {
+		if lane.shouldRefreshTiming(now, lane.rttMicros) {
 			t.Fatal("observed feedback cycle equal to the horizon requested a proof")
 		}
 		lane.rttMicros++
-		lane.maybeRefreshTiming(now, lane.rttMicros)
-		if calls != 0 || lane.ambiguousTimingSince.IsZero() {
+		if lane.shouldRefreshTiming(now, lane.rttMicros) || lane.ambiguousTimingSince.IsZero() {
 			t.Fatal("one microsecond beyond the time window bypassed full-flight serialization")
 		}
 		// The 144096-byte window takes 144096 microseconds, plus a 35000-microsecond unloaded cycle.
 		lane.rttMicros = 154_096
-		lane.maybeRefreshTiming(now, lane.rttMicros)
-		if calls != 0 {
+		if lane.shouldRefreshTiming(now, lane.rttMicros) {
 			t.Fatal("equality with the complete loaded-cycle estimate requested a proof")
 		}
 		lane.rttMicros++
-		lane.maybeRefreshTiming(now, lane.rttMicros)
-		if calls != 1 {
+		if !lane.shouldRefreshTiming(now, lane.rttMicros) {
 			t.Fatal("strictly unexplained loaded-cycle growth did not request a proof")
 		}
 	})
 	t.Run("SaturatedHorizonCannotWrap", func(t *testing.T) {
 		for _, feedback := range []uint64{0, math.MaxUint64} {
-			calls := 0
 			lane := scheduledLane{
-				registration:     LaneRegistration{RequestMeasurement: func() { calls++ }},
 				minimumRTTMicros: math.MaxUint64 / 4, rttMicros: math.MaxUint64,
 				feedbackDelayMicros: feedback, deliveryRate: 1, rateObserved: true,
 			}
-			lane.maybeRefreshTiming(time.Unix(100, 0), lane.rttMicros)
-			if lane.deliveryWindowHorizonMicros() != math.MaxUint64 || calls != 0 {
+			if lane.shouldRefreshTiming(time.Unix(100, 0), lane.rttMicros) || lane.deliveryWindowHorizonMicros() != math.MaxUint64 {
 				t.Fatal("overflow fabricated a horizon crossing")
 			}
 		}
 	})
 	t.Run("FailedRetryAndSuccessfulReference", func(t *testing.T) {
-		calls := 0
 		lane := scheduledLane{
-			registration:     LaneRegistration{RequestMeasurement: func() { calls++ }},
 			minimumRTTMicros: 10_000, rttMicros: 600_000, rttObserved: true,
 			deliveryRate: 1_000_000, rateObserved: true,
 		}
 		now := time.Unix(100, 0)
-		lane.maybeRefreshTiming(now, lane.rttMicros)
-		lane.maybeRefreshTiming(now.Add(time.Second-time.Nanosecond), lane.rttMicros)
-		if calls != 1 || lane.timingReferenceRate != 0 || lane.timingReferenceRTT != 0 {
+		if !lane.shouldRefreshTiming(now, lane.rttMicros) {
+			t.Fatal("initial timing step did not request a proof")
+		}
+		if lane.shouldRefreshTiming(now.Add(time.Second-time.Nanosecond), lane.rttMicros) || lane.timingReferenceRate != 0 || lane.timingReferenceRTT != 0 {
 			t.Fatal("unsuccessful request changed reference state or bypassed retry")
 		}
-		lane.maybeRefreshTiming(now.Add(time.Second), lane.rttMicros)
-		if calls != 2 {
+		if !lane.shouldRefreshTiming(now.Add(time.Second), lane.rttMicros) {
 			t.Fatal("unsuccessful request did not retry at one second")
 		}
 		lane.applyRoundTrip(600_000, true)
-		lane.maybeRefreshTiming(now.Add(2*time.Second), lane.rttMicros)
-		if calls != 2 || lane.minimumRTTMicros != 600_000 || lane.timingReferenceRTT != 600_000 ||
+		if lane.shouldRefreshTiming(now.Add(2*time.Second), lane.rttMicros) || lane.minimumRTTMicros != 600_000 || lane.timingReferenceRTT != 600_000 ||
 			lane.timingReferenceRate != 1_000_000 {
 			t.Fatal("successful proof did not restore the existing reference contract")
 		}
 	})
 }
 
-func TestSchedulerApplyEventObservedCycleInvalidProofGuards(t *testing.T) {
+func TestSchedulerApplyEventInvalidTimingDuringCooldown(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		event schedulerEvent
 	}{
-		{name: "ZeroValidatedRTT", event: schedulerEvent{kind: schedulerValidatedRTT, laneID: 1, generation: 1}},
 		{name: "ReversedLocalClock", event: schedulerEvent{kind: schedulerTiming, laneID: 1, generation: 1,
 			timing: clockmap.Sample{LocalSendMicros: 2, LocalReceiveMicros: 1}}},
 		{name: "ReversedRemoteClock", event: schedulerEvent{kind: schedulerTiming, laneID: 1, generation: 1,
 			timing: clockmap.Sample{LocalReceiveMicros: 10, RemoteReceiveMicros: 2, RemoteSendMicros: 1}}},
 		{name: "NegativeAdjustedRTT", event: schedulerEvent{kind: schedulerTiming, laneID: 1, generation: 1,
 			timing: clockmap.Sample{LocalReceiveMicros: 10, RemoteSendMicros: 11}}},
-		{name: "StaleValidatedGeneration", event: schedulerEvent{kind: schedulerValidatedRTT, laneID: 1, generation: 2, rttMicros: 600_000}},
 		{name: "StaleTimingGeneration", event: schedulerEvent{kind: schedulerTiming, laneID: 1, generation: 2,
 			timing: clockmap.Sample{LocalReceiveMicros: 600_000}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			lane := schedulerLane(t, 1, 1, 100_000, 1_000_000)
-			lane.minimumRTTMicros = 10_000
+			f := newFreshTimingFixture(t, 100_000)
+			lane := f.lane
 			lane.timingReferenceRTT = 100_000
 			lane.timingReferenceRate = 1_000_000
-			now := time.Unix(100, 0)
-			lane.nextTimingRefresh = now.Add(time.Second)
-			calls := 0
-			lane.registration.RequestMeasurement = func() { calls++ }
-			var scheduler Scheduler
-			var preferred protocol.LaneID
-			scheduler.applyEvent(map[protocol.LaneID]*scheduledLane{1: lane}, &preferred, tt.event, now, false)
+			lane.nextTimingRefresh = f.now.Add(time.Second)
+			f.apply(tt.event)
 			if lane.minimumRTTMicros != 10_000 || lane.rttMicros != 100_000 || lane.timingReferenceRTT != 100_000 ||
-				lane.timingReferenceRate != 1_000_000 || !lane.nextTimingRefresh.Equal(now.Add(time.Second)) || calls != 0 {
-				t.Fatal("invalid or stale proof changed timing, references, retry, or requests")
+				lane.timingReferenceRate != 1_000_000 || !lane.nextTimingRefresh.Equal(f.now.Add(time.Second)) || f.calls != 0 {
+				t.Fatal("invalid or stale sample changed timing, references, retry, or requests")
 			}
 		})
 	}
 }
 
-func TestScheduledLaneMaybeRefreshTimingIncludesReportWait(t *testing.T) {
+func TestScheduledLaneShouldRefreshTimingIncludesReportWait(t *testing.T) {
 	lane := scheduledLane{
 		minimumRTTMicros: 10_000, rttMicros: 179_096,
 		deliveryRate: 1_000_000, rateObserved: true,
 	}
-	requests := 0
-	lane.registration.RequestMeasurement = func() { requests++ }
-	lane.maybeRefreshTiming(time.Unix(100, 0), lane.rttMicros)
-	if requests != 1 {
+	if !lane.shouldRefreshTiming(time.Unix(100, 0), lane.rttMicros) {
 		t.Fatal("RTT equal to the modeled loaded-cycle horizon hid the additional report wait")
 	}
 }

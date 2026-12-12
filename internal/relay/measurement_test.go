@@ -18,7 +18,7 @@ func TestMeasurementCoordinatorExchange(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			client := newMeasurementFixture(t, true, count)
 			server := newMeasurementFixture(t, false, count)
-			client.scheduler.RequestMeasurement(client.target)
+			client.scheduler.measurements.request(client.target)
 			client.apply(t)
 			client.write(t, 1).deliver(t, server, 1)
 			server.apply(t)
@@ -54,7 +54,7 @@ func TestMeasurementCoordinatorExchange(t *testing.T) {
 					t.Fatal("measurement changed timing outside its actual carrier")
 				}
 			}
-			client.scheduler.RequestMeasurement(client.target)
+			client.scheduler.measurements.request(client.target)
 			client.apply(t)
 			if client.scheduler.measurements.active != nil {
 				t.Fatal("immediate request bypassed the cost governor")
@@ -84,7 +84,7 @@ func testMeasurementParallelPreparation(t *testing.T, observedRTT uint64) {
 		client.lanes[1].rttMicros = 100_000
 		client.lanes[1].applyTiming(clockmap.Sample{LocalReceiveMicros: observedRTT}, false)
 		client.commit(t, 1)
-		client.scheduler.RequestMeasurement(client.target)
+		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		begin := client.write(t, 0)
 		if begin.value.Kind != protocol.MeasurementBegin {
@@ -140,7 +140,7 @@ func TestMeasurementCoordinatorAbruptRTTIncrease(t *testing.T) {
 				t.Fatal("ordinary RTT increase changed the minimum or bypassed operating RTT smoothing")
 			}
 		}
-		client.scheduler.RequestMeasurement(client.target)
+		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		budget := time.Until(client.scheduler.measurementDeadline)
 		if budget != measurementPauseLimit {
@@ -207,7 +207,7 @@ func TestMeasurementCoordinatorTimeout(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client := newMeasurementFixture(t, true, 1)
 				server := newMeasurementFixture(t, false, 1)
-				client.scheduler.RequestMeasurement(client.target)
+				client.scheduler.measurements.request(client.target)
 				client.apply(t)
 				var frame measurementTransmission
 				for step := 1; step <= stop; step++ {
@@ -246,8 +246,8 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			client := newMeasurementFixture(t, true, 2)
 			for range 64 {
-				client.scheduler.RequestMeasurement(client.target)
-				client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: 2, Generation: 1})
+				client.scheduler.measurements.request(client.target)
+				client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: 2, Generation: 1})
 			}
 			client.apply(t)
 			begin := client.write(t, 1)
@@ -262,7 +262,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server := newMeasurementFixture(t, false, 1)
 			for range 64 {
-				server.scheduler.RequestMeasurement(server.target)
+				server.scheduler.measurements.request(server.target)
 			}
 			server.apply(t)
 			hint := server.write(t, 1)
@@ -436,7 +436,7 @@ func TestMeasurementCoordinatorRejectsInvalidEvidence(t *testing.T) {
 
 func prepareMeasurement(t *testing.T, client, server *measurementFixture) {
 	t.Helper()
-	client.scheduler.RequestMeasurement(client.target)
+	client.scheduler.measurements.request(client.target)
 	client.apply(t)
 	client.write(t, 1).deliver(t, server, 1)
 	server.apply(t)
@@ -590,7 +590,7 @@ func TestMeasurementCoordinatorPauseCost(t *testing.T) {
 					wait = measurementPauseLimit
 				}
 				client.lanes[1].probeUntil = client.lanes[1].registration.Store.now().Add(wait)
-				client.scheduler.RequestMeasurement(client.target)
+				client.scheduler.measurements.request(client.target)
 				client.apply(t)
 				if client.paused() {
 					t.Fatal("discovery wait paused Data")
@@ -622,7 +622,7 @@ func TestMeasurementCoordinatorServerPreparesFirst(t *testing.T) {
 		client := newMeasurementFixture(t, true, 1)
 		server := newMeasurementFixture(t, false, 1)
 		client.commit(t, 1)
-		client.scheduler.RequestMeasurement(client.target)
+		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		client.write(t, 1).deliver(t, server, 1)
 		server.apply(t)
@@ -695,7 +695,7 @@ func TestMeasurementCoordinatorIgnoresWrongCarrierPhases(t *testing.T) {
 				t.Fatal("wrong-carrier phase changed the active hold, phase, or timing")
 			}
 		}
-		client.scheduler.RequestMeasurement(client.target)
+		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		client.write(t, 1).deliver(t, server, 1)
 		server.apply(t)
@@ -734,7 +734,7 @@ func TestMeasurementCoordinatorIgnoresOtherOperationPhases(t *testing.T) {
 				client := newMeasurementFixture(t, true, 1)
 				server := newMeasurementFixture(t, false, 1)
 				client.scheduler.measurements.nextID = 1
-				client.scheduler.RequestMeasurement(client.target)
+				client.scheduler.measurements.request(client.target)
 				client.apply(t)
 				client.write(t, 1).deliver(t, server, 1)
 				server.apply(t)
@@ -846,7 +846,7 @@ func TestMeasurementCoordinatorRequiresUnrelatedCommittedPrefix(t *testing.T) {
 		client.lanes[1].rttMicros = 300_000
 		server.lanes[1].rttMicros = 300_000
 		client.commit(t, 2)
-		client.scheduler.RequestMeasurement(client.target)
+		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		client.write(t, 1).deliver(t, server, 1)
 		server.apply(t)

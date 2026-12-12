@@ -135,6 +135,20 @@ func TestWebSocketConnReadFrames(t *testing.T) {
 	})
 }
 
+func TestOperationDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if got, want := OperationDeadline(ctx, time.Second), now.Add(time.Second); !got.Equal(want) {
+			t.Fatalf("operation timeout = %v, want %v", got, want)
+		}
+		if got, want := OperationDeadline(ctx, 3*time.Second), now.Add(2*time.Second); !got.Equal(want) {
+			t.Fatalf("context deadline = %v, want %v", got, want)
+		}
+	})
+}
+
 func TestStreamConnWriteDataBatchWithin(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

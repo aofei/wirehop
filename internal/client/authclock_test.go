@@ -83,7 +83,7 @@ func TestAuthenticatedWebSocketRejection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(1_000, 0)
 			clock := newAuthenticationClock(func() time.Time { return now })
-			attempt := creationAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
+			attempt := admissionAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
 			rejection := protocol.ServerHello{
 				Result: protocol.ServerRejected, RequestNonce: tt.responseNonce, ServerUnixSeconds: 5_000,
 				ErrorCode: protocol.ErrorClockSkew, ErrorClass: protocol.ErrorRetryable,
@@ -125,7 +125,7 @@ func TestAuthenticatedWebSocketSessionGoneFallback(t *testing.T) {
 	sessionKey := []byte("session key")
 	now := time.Unix(1_000, 0)
 	clock := newAuthenticationClock(func() time.Time { return now })
-	attempt := creationAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
+	attempt := admissionAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
 	rejection := protocol.ServerHello{
 		Result: protocol.ServerRejected, RequestNonce: attempt.nonce, ServerUnixSeconds: 5_000,
 		ErrorCode: protocol.ErrorSessionNotFound, ErrorClass: protocol.ErrorSessionGone,

@@ -39,7 +39,7 @@ func TestMeasurementCoordinatorPartialCompletion(t *testing.T) {
 						}
 					}
 					for id := protocol.LaneID(1); id <= 2; id++ {
-						client.scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: id, Generation: 1})
+						client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: id, Generation: 1})
 					}
 					client.apply(t)
 					for range 2 {

@@ -28,10 +28,16 @@ trap diagnose_failure EXIT
 scheme=${scenario%%-*}
 carrier_port=51822
 flow_tool=/usr/local/bin/wirehop-test-flow
+monitored=false
 case "$scenario" in
   *-rtt-step*|*-capacity-change*|tcp-asymmetric-stall*|*-stall|*-outage|*-roam|*-prohibit|*-blackhole)
+    monitored=true
     export WIREHOP_TEST_RECEIVER_TRACE="/results/$role-receiver"
     ;;
+esac
+interval=
+case "$scenario" in
+  *-rtt-step*|*-capacity-change*|tcp-asymmetric-stall*) interval=0.2 ;;
 esac
 if [ "${WIREHOP_TEST_PATH:-Both}" = High ]; then carrier_port=51823; fi
 export WIREHOP_TOKEN=isolated-kernel-tcp-test-fixture
@@ -166,21 +172,18 @@ esac
 if [ "$role" = server ]; then
   iperf3 --version > /results/iperf-version.txt
   uname -a > /results/kernel.txt
-  case "$scenario" in
-    *-rtt-step*|*-capacity-change*|tcp-asymmetric-stall*|*-stall|*-outage|*-roam|*-prohibit|*-blackhole)
-      (
-        flow_status=0
-        set -- -s -1
-        case "$scenario" in
-          *-rtt-step*|*-capacity-change*|tcp-asymmetric-stall*) set -- "$@" -i 0.2 ;;
-        esac
-        "$flow_tool" run /results server "$@" > /results/server-flow.json || flow_status=$?
-        printf '%s\n' "$flow_status" > /results/server-flow-exit.txt
-        touch /results/server-flow-done.txt
-      ) &
-      ;;
-    *) iperf3 -s --forceflush > /results/iperf-server.log 2>&1 & ;;
-  esac
+  if [ "$monitored" = true ]; then
+    (
+      flow_status=0
+      set -- -s -1
+      if [ -n "$interval" ]; then set -- "$@" -i "$interval"; fi
+      "$flow_tool" run /results server "$@" > /results/server-flow.json || flow_status=$?
+      printf '%s\n' "$flow_status" > /results/server-flow-exit.txt
+      touch /results/server-flow-done.txt
+    ) &
+  else
+    iperf3 -s --forceflush > /results/iperf-server.log 2>&1 &
+  fi
   if [ "${WIREHOP_TEST_LATENCY:-false}" = true ]; then
     latency_address=$local_ip:5202
     case "$local_ip" in *:*) latency_address="[$local_ip]:5202" ;; esac
@@ -330,9 +333,7 @@ case "$scenario" in
   *-capacity-change*) set -- "$@" -b 20M -l 16K ;;
   *-slow32|*-slow64|*-slow128) set -- "$@" -l 16K ;;
 esac
-case "$scenario" in
-  *-rtt-step*|*-capacity-change*|tcp-asymmetric-stall*) set -- "$@" -i 0.2 ;;
-esac
+if [ -n "$interval" ]; then set -- "$@" -i "$interval"; fi
 tc -s qdisc show dev eth0 > /results/client-qdisc-before.txt
 nstat -az > /results/client-before.txt
 ss -u -a -m > /results/client-sockets.txt
@@ -352,15 +353,13 @@ timeout "$((duration + 60))" "$flow_tool" run /results client -c "$remote_ip" -t
 if [ -n "$latency_process" ]; then wait "$latency_process" || status=$?; fi
 touch /results/flow-done.txt
 if [ -n "$observer" ]; then wait "$observer"; fi
-case "$scenario" in
-  *-rtt-step*|*-capacity-change*|tcp-asymmetric-stall*|*-stall|*-outage|*-roam|*-prohibit|*-blackhole)
-    # Keep the relay alive while the server finishes its control exchange and emits its result.
-    for attempt in $(seq 1 100); do
-      if [ -f /results/server-flow-done.txt ]; then break; fi
-      sleep 0.1
-    done
-    ;;
-esac
+if [ "$monitored" = true ]; then
+  # Keep the relay alive while the server finishes its control exchange and emits its result.
+  for attempt in $(seq 1 100); do
+    if [ -f /results/server-flow-done.txt ]; then break; fi
+    sleep 0.1
+  done
+fi
 nstat -az > /results/client-after.txt
 ss -tnH state established > /results/client-tcp-sockets-after.txt
 wg show wgtest latest-handshakes > /results/client-handshake.txt

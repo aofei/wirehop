@@ -21,40 +21,39 @@ if ! [ "$repetitions" -gt 0 ] 2>/dev/null; then
 fi
 scripts=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 shift 2
+scenarios='
+  native forward tcp tls ws wss tcp-multipath tcp-asymmetric
+  tcp-asymmetric-stall tcp-asymmetric-stall-reverse tcp-asymmetric-stall-bidir tcp-latency tcp-loss tcp-stall tcp-bidir tcp-idle
+  tcp-rekey forward-rekey forward-prohibit forward-blackhole tcp-prohibit tcp-blackhole
+  native-udp forward-udp tcp-udp wss-udp tcp-ipv6 wss-ipv6 forward-ipv6 tcp-inner-ipv6 tcp-fwmark forward-fwmark tcp-mixed
+  native-slow32 tcp-slow32 tcp-slow64 tcp-slow128 tcp-multipath-slow32 tcp-multipath-slow64 tcp-multipath-slow128
+  tcp-multipath-distinct-slow32 tcp-multipath-distinct-slow64 tcp-multipath-distinct-slow128
+  native-capacity-change native-capacity-change-reverse native-capacity-change-bidir
+  native-rtt-step native-rtt-step-reverse native-rtt-step-bidir
+  tcp-multipath-capacity-change tcp-multipath-capacity-change-reverse tcp-multipath-capacity-change-bidir tcp-outage tcp-roam
+  tcp-rtt-step tcp-rtt-step-reverse tcp-rtt-step-bidir
+  tcp-multipath-rtt-step tcp-multipath-rtt-step-reverse tcp-multipath-rtt-step-bidir
+  tls-slow32 tls-slow64 tls-slow128 tls-outage tls-roam
+  ws-slow32 ws-slow64 ws-slow128 ws-outage ws-roam
+  wss-slow32 wss-slow64 wss-slow128 wss-outage wss-roam tls-stall ws-stall wss-stall
+'
 if [ "$#" -eq 0 ]; then
-  set -- native forward tcp tls ws wss tcp-multipath tcp-asymmetric tcp-asymmetric-stall tcp-asymmetric-stall-reverse tcp-asymmetric-stall-bidir tcp-latency tcp-loss tcp-stall tcp-bidir tcp-idle \
-    tcp-rekey forward-rekey forward-prohibit forward-blackhole tcp-prohibit tcp-blackhole \
-    native-udp forward-udp tcp-udp wss-udp tcp-ipv6 wss-ipv6 forward-ipv6 tcp-inner-ipv6 tcp-fwmark forward-fwmark tcp-mixed \
-    native-slow32 tcp-slow32 tcp-slow64 tcp-slow128 tcp-multipath-slow32 tcp-multipath-slow64 tcp-multipath-slow128 \
-    tcp-multipath-distinct-slow32 tcp-multipath-distinct-slow64 tcp-multipath-distinct-slow128 \
-    native-capacity-change native-capacity-change-reverse native-capacity-change-bidir \
-    native-rtt-step native-rtt-step-reverse native-rtt-step-bidir \
-    tcp-multipath-capacity-change tcp-multipath-capacity-change-reverse tcp-multipath-capacity-change-bidir tcp-outage tcp-roam \
-    tcp-rtt-step tcp-rtt-step-reverse tcp-rtt-step-bidir \
-    tcp-multipath-rtt-step tcp-multipath-rtt-step-reverse tcp-multipath-rtt-step-bidir \
-    tls-slow32 tls-slow64 tls-slow128 tls-outage tls-roam \
-    ws-slow32 ws-slow64 ws-slow128 ws-outage ws-roam \
-    wss-slow32 wss-slow64 wss-slow128 wss-outage wss-roam tls-stall ws-stall wss-stall
+  set -- $scenarios
 fi
 ipv6=false
 selected_cases=
 for scenario in "$@"; do
-  case "$scenario" in
-    native|native-slow32|native-capacity-change|native-capacity-change-reverse|native-capacity-change-bidir|\
-    native-rtt-step|native-rtt-step-reverse|native-rtt-step-bidir|\
-    forward|tcp|tls|ws|wss|tcp-multipath|tcp-asymmetric|tcp-asymmetric-stall|tcp-asymmetric-stall-reverse|tcp-asymmetric-stall-bidir|tcp-latency|tcp-loss|tcp-stall|tcp-bidir|tcp-idle|tcp-rekey|forward-rekey|\
-    forward-prohibit|forward-blackhole|tcp-prohibit|tcp-blackhole|native-udp|forward-udp|tcp-udp|wss-udp|\
-    tcp-ipv6|wss-ipv6|forward-ipv6|tcp-inner-ipv6|tcp-fwmark|forward-fwmark|tcp-mixed|\
-    tcp-slow32|tcp-slow64|tcp-slow128|tcp-multipath-slow32|tcp-multipath-slow64|tcp-multipath-slow128|\
-    tcp-multipath-distinct-slow32|tcp-multipath-distinct-slow64|tcp-multipath-distinct-slow128|\
-    tcp-multipath-capacity-change|tcp-multipath-capacity-change-reverse|tcp-multipath-capacity-change-bidir|tcp-outage|tcp-roam|\
-    tcp-rtt-step|tcp-rtt-step-reverse|tcp-rtt-step-bidir|\
-    tcp-multipath-rtt-step|tcp-multipath-rtt-step-reverse|tcp-multipath-rtt-step-bidir|\
-    tls-slow32|tls-slow64|tls-slow128|tls-outage|tls-roam|\
-    ws-slow32|ws-slow64|ws-slow128|ws-outage|ws-roam|\
-    wss-slow32|wss-slow64|wss-slow128|wss-outage|wss-roam|tls-stall|ws-stall|wss-stall) ;;
-    *) echo "unknown case: $scenario" >&2; exit 2 ;;
-  esac
+  known=false
+  for name in $scenarios; do
+    if [ "$scenario" = "$name" ]; then
+      known=true
+      break
+    fi
+  done
+  if [ "$known" != true ]; then
+    echo "unknown case: $scenario" >&2
+    exit 2
+  fi
   case " $selected_cases " in
     *" $scenario "*) echo "duplicate case: $scenario" >&2; exit 2 ;;
   esac

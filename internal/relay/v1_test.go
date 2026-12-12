@@ -7,13 +7,11 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"unsafe"
 
 	"github.com/aofei/wirehop/internal/clockmap"
 	"github.com/aofei/wirehop/internal/datagram"
 	"github.com/aofei/wirehop/internal/packetqueue"
 	"github.com/aofei/wirehop/internal/protocol"
-	"github.com/aofei/wirehop/internal/retention"
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
@@ -142,7 +140,7 @@ func TestLaneObserveTiming(t *testing.T) {
 	}
 }
 
-func TestSelectCandidatesKeepsCommittedSamePath(t *testing.T) {
+func TestSchedulerSelectTransportCandidatesKeepsHealthyPrimary(t *testing.T) {
 	first := schedulerLaneWithLimits(t, 1, 1, 2000, 1_000_000, packetqueue.Limits{Packets: 64, Bytes: 1 << 20})
 	second := schedulerLaneWithLimits(t, 2, 1, 2000, 1_000_000, packetqueue.Limits{Packets: 64, Bytes: 1 << 20})
 	lanes := map[protocol.LaneID]*scheduledLane{1: first, 2: second}
@@ -160,24 +158,26 @@ func TestSelectCandidatesKeepsCommittedSamePath(t *testing.T) {
 		}
 		takeOneTransmission(t, store)
 	}
-	if got := selectCandidates(lanes, 1, 1500, math.MaxUint64); got.lanes[0] != first {
+	var scheduler Scheduler
+	now := time.Now()
+	if got := scheduler.selectTransportCandidates(lanes, 1, 1500, math.MaxUint64, now); got.lanes[0] != first {
 		t.Fatal("unreported committed work caused same-path striping")
 	}
 	if err := store.push(schedulerTransmission(17, wgpacket.TransportData, time.Now().Add(time.Second))); err != nil {
 		t.Fatal(err)
 	}
-	if got := selectCandidates(lanes, 1, 1500, math.MaxUint64); got.lanes[0] != second {
-		t.Fatal("real write backlog did not permit same-path spillover")
+	if got := scheduler.selectTransportCandidates(lanes, 1, 1500, math.MaxUint64, now); got.lanes[0] != first {
+		t.Fatal("queued work caused same-path striping without a capacity improvement")
 	}
 	first.degraded = true
-	if got := selectCandidates(lanes, 1, 1500, math.MaxUint64); got.lanes[0] != second {
+	if got := scheduler.selectTransportCandidates(lanes, 1, 1500, math.MaxUint64, now); got.lanes[0] != second {
 		t.Fatal("degraded preferred lane blocked failover")
 	}
 	first.degraded = false
 	takeOneTransmission(t, store)
 	second.registration.PathGroupID = 2
-	if got := selectCandidates(lanes, 1, 1500, math.MaxUint64); got.lanes[0] != second {
-		t.Fatal("distinct path selection was suppressed")
+	if got := scheduler.selectTransportCandidates(lanes, 1, 1500, math.MaxUint64, now); got.lanes[0] != first {
+		t.Fatal("a distinct path group alone displaced the healthy primary")
 	}
 }
 
@@ -241,26 +241,6 @@ func TestScheduledLaneFeedbackDelayIncludesReportWait(t *testing.T) {
 	}
 }
 
-func TestRetainedTransmissionLayout(t *testing.T) {
-	type previousTransmission struct {
-		packetID     uint64
-		wireDeadline uint64
-		deadline     time.Time
-		migrated     bool
-		payloadBytes uint32
-		size         int
-		budget       *retention.Budget
-		packet       datagram.Packet
-		delivery     deliverySnapshot
-	}
-	t.Logf("retained transmission metadata: %d bytes, previous %d bytes", unsafe.Sizeof(retainedTransmission{}), unsafe.Sizeof(previousTransmission{}))
-	type previousPacket struct {
-		datagram.Packet
-		DeadlineMicros uint64
-	}
-	t.Logf("ingress packet metadata: %d bytes, previous %d bytes", unsafe.Sizeof(Packet{}), unsafe.Sizeof(previousPacket{}))
-}
-
 func TestLanePhaseSpreadsCompactIdentifiers(t *testing.T) {
 	const spread = 250 * time.Millisecond
 	earliest, latest := spread, time.Duration(0)
@@ -310,7 +290,7 @@ func TestReceiverDeliverQuantizedDeadline(t *testing.T) {
 				if err != nil {
 					t.Fatalf("phase %d: ConsumeData() error = %v", phase, err)
 				}
-				if err := receiver.Deliver(t.Context(), data); err != nil {
+				if err := receiver.deliverOne(t.Context(), data); err != nil {
 					t.Fatalf("phase %d: maximum-lifetime delivery error = %v", phase, err)
 				}
 				select {
@@ -323,7 +303,7 @@ func TestReceiverDeliverQuantizedDeadline(t *testing.T) {
 				}
 				data.PacketID += protocol.DeadlineResolutionMicros
 				data.DeadlineMicros += protocol.DeadlineResolutionMicros
-				if err := receiver.Deliver(t.Context(), data); !errors.Is(err, ErrInvalidPacketDeadline) {
+				if err := receiver.deliverOne(t.Context(), data); !errors.Is(err, ErrInvalidPacketDeadline) {
 					t.Fatalf("phase %d: excessive lifetime error = %v", phase, err)
 				}
 				if len(endpoint.writes) != 0 {

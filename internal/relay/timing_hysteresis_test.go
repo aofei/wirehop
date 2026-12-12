@@ -35,7 +35,7 @@ func TestScheduledLaneTimingReferencesFollowImprovements(t *testing.T) {
 		}
 		f.now = f.now.Add(time.Second)
 		f.ordinary(1_200_000)
-		if f.calls != 2 || f.lane.timingReferenceRTT != 526_250 {
+		if !f.lane.nextTimingRefresh.Equal(f.now.Add(timingRefreshInterval)) || f.lane.timingReferenceRTT != 526_250 {
 			t.Fatal("unsuccessful request reset evidence or lost its retry")
 		}
 	})

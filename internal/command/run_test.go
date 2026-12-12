@@ -177,6 +177,12 @@ func TestExecuteUsageError(t *testing.T) {
 				"Try 'wirehop client --help' for more information.\n",
 		},
 		{
+			name: "ClientListenBeforeTarget",
+			args: []string{"client", "--listen", "bad", "--target", "bad", "--lane", "tls://example.com:443"},
+			wantStderr: "wirehop: invalid client listen address \"bad\": expected an IP literal and port\n" +
+				"Try 'wirehop client --help' for more information.\n",
+		},
+		{
 			name: "ServerMissingRequiredOptions",
 			args: []string{"server"},
 			wantStderr: "wirehop: required options are missing: --listen, --allow-target\n" +
@@ -198,6 +204,12 @@ func TestExecuteUsageError(t *testing.T) {
 			name: "ForwardMissingRequiredOptions",
 			args: []string{"forward"},
 			wantStderr: "wirehop: required options are missing: --listen, --target\n" +
+				"Try 'wirehop forward --help' for more information.\n",
+		},
+		{
+			name: "ForwardTargetBeforeFirewallMark",
+			args: []string{"forward", "--listen", "127.0.0.1:0", "--target", "bad", "--fwmark", "4294967296"},
+			wantStderr: "wirehop: invalid WireGuard target \"bad\": invalid UDP target: expected HOST:PORT\n" +
 				"Try 'wirehop forward --help' for more information.\n",
 		},
 		{
@@ -1126,7 +1138,7 @@ func TestRunClientCancellationClosesSession(t *testing.T) {
 	}
 	serverContext, stopServer := context.WithCancel(context.Background())
 	serverResult := make(chan error, 1)
-	go func() { serverResult <- instance.Serve(serverContext, listener) }()
+	go func() { serverResult <- instance.Serve(serverContext, carrier.NewTCPOptionsListener(listener)) }()
 	defer func() {
 		stopServer()
 		if err := <-serverResult; err != nil {

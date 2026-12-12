@@ -171,8 +171,6 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 			mutate: func(flow *flowResult) { flow.Intervals = flow.Intervals[:53] }},
 		{name: "SeparateReceiverStarts", scenario: "tcp-rtt-step-bidir",
 			mutate: func(flow *flowResult) { flow.Started-- }},
-		{name: "InvalidReverseReceiverStart", scenario: "tcp-rtt-step-bidir", wantErr: true,
-			mutate: func(flow *flowResult) { flow.Started -= 5 }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
@@ -195,6 +193,41 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("SharedOriginMarkerMismatch", func(t *testing.T) {
+		directory := t.TempDir()
+		writeRTTStepEvidence(t, directory)
+		flow := rttStepDirectionalFlow()
+		flow.Started -= 5
+		attachReceiverCounters(&flow, "tcp-rtt-step-bidir")
+		_, err := verifyRTTStep(directory, "tcp-rtt-step-bidir", flow)
+		for _, direction := range []string{"forward", "reverse"} {
+			want := direction + " direction: client-delay-raised.txt changed at 15.000000 seconds"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("verifyRTTStep() = %v, want %q", err, want)
+			}
+		}
+	})
+
+	t.Run("MissingReverseReceiverTrace", func(t *testing.T) {
+		directory := t.TempDir()
+		writeRTTStepEvidence(t, directory)
+		flow := rttStepDirectionalFlow()
+		attachReceiverCounters(&flow, "tcp-rtt-step-bidir")
+		flow.Receiver = nil
+		measurements, err := verifyRTTStep(directory, "tcp-rtt-step-bidir", flow)
+		if err == nil || err.Error() != "reverse direction: missing completed receiver counter evidence" {
+			t.Fatalf("expected only the missing reverse trace to fail, got %v", err)
+		}
+		if len(measurements) != 3 {
+			t.Fatalf("reported %d windows, want all three forward windows", len(measurements))
+		}
+		for _, measurement := range measurements {
+			if measurement.Direction != "forward" || measurement.Status != "pass" {
+				t.Fatalf("unexpected measurement: %+v", measurement)
+			}
+		}
+	})
 }
 
 func rttStepDirectionalFlow() flowResult {
@@ -212,7 +245,6 @@ func rttStepDirectionalFlow() flowResult {
 		flow.Intervals = append(flow.Intervals, flowIntervalResult{Sum: sent, Reverse: received})
 		flow.ServerOutput.Intervals = append(flow.ServerOutput.Intervals, flowIntervalResult{Sum: received, Reverse: sent})
 	}
-	attachReceiverCounters(&flow, "tcp-rtt-step-bidir")
 	return flow
 }
 

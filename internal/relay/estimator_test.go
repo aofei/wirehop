@@ -147,7 +147,6 @@ func TestScheduledLanePartialBurstPreservesCapacity(t *testing.T) {
 			}
 			lane.updateDeliveryRate(deliverySample{bytes: 100_000, intervalMicros: 100_000}, uint64(now.UnixMicro()))
 			refreshes := 0
-			lane.registration.RequestMeasurement = func() { refreshes++ }
 			// The old capacity sample has aged out before the application supplies a finite burst.
 			now = now.Add(2 * time.Second)
 			for id := uint64(1); id <= 8; id++ {
@@ -160,7 +159,7 @@ func TestScheduledLanePartialBurstPreservesCapacity(t *testing.T) {
 			var ownership [2]datagram.Packet
 			for range 4 {
 				count, err := store.takeBatch(data[:], ownership[:], math.MaxInt, 0)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count != len(data) {
 					t.Fatalf("takeBatch() = %d, %v", count, err)
 				}
@@ -172,7 +171,9 @@ func TestScheduledLanePartialBurstPreservesCapacity(t *testing.T) {
 				if err != nil || !progressed {
 					t.Fatalf("report %d = %t, %v", packets, progressed, err)
 				}
-				lane.maybeRefreshTiming(now, lane.rttMicros)
+				if lane.shouldRefreshTiming(now, lane.rttMicros) {
+					refreshes++
+				}
 				if !test.wantLower && lane.deliveryRate != 1_000_000 {
 					t.Errorf("finite burst prefix %d lowered known capacity to %d B/s", packets, lane.deliveryRate)
 				}
@@ -205,10 +206,7 @@ func TestScheduledLaneTimingResumePreservesCapacity(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.UnixMicro(1000)
-			store, err := newTransmissionStore(packetqueue.Limits{Packets: 64, Bytes: 65_536}, func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
-			}
+			store := newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 65_536}, func() time.Time { return now })
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			store.setDeliveryWindows(65_536, 65_536, 0)
 			lane := &scheduledLane{
@@ -218,7 +216,6 @@ func TestScheduledLaneTimingResumePreservesCapacity(t *testing.T) {
 			}
 			lane.updateDeliveryRate(deliverySample{bytes: 100_000, intervalMicros: 100_000}, uint64(now.UnixMicro()))
 			refreshes := 0
-			lane.registration.RequestMeasurement = func() { refreshes++ }
 			queue := func(first, count uint64) {
 				t.Helper()
 				for id := first; id < first+count; id++ {
@@ -232,7 +229,7 @@ func TestScheduledLaneTimingResumePreservesCapacity(t *testing.T) {
 				var data [2]protocol.Data
 				var ownership [2]datagram.Packet
 				count, err := store.takeBatch(data[:], ownership[:], math.MaxInt, 0)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count != len(data) {
 					t.Fatalf("takeBatch() = %d, %v", count, err)
 				}
@@ -245,7 +242,9 @@ func TestScheduledLaneTimingResumePreservesCapacity(t *testing.T) {
 				if err != nil || !progressed {
 					t.Fatalf("report %d = %t, %v", packets, progressed, err)
 				}
-				lane.maybeRefreshTiming(now, lane.rttMicros)
+				if lane.shouldRefreshTiming(now, lane.rttMicros) {
+					refreshes++
+				}
 			}
 			// An aged peak must survive the intentional pause, without relying on recent rate history.
 			now = now.Add(2 * time.Second)
@@ -328,7 +327,7 @@ func TestTransmissionStorePreservesApplicationLimitedFlight(t *testing.T) {
 			}
 		}
 		count, err := store.takeBatch(data[:], ownership[:], math.MaxInt, 0)
-		releaseBatchOwnership(ownership[:count])
+		releaseDatagrams(ownership[:count])
 		if err != nil || count != 7 {
 			t.Fatalf("takeBatch() = %d, %v", count, err)
 		}
@@ -351,7 +350,7 @@ func TestTransmissionStorePreservesSupplyStateAcrossPartialBatchReports(t *testi
 	var data [2]protocol.Data
 	var ownership [2]datagram.Packet
 	count, err := store.takeBatch(data[:], ownership[:], math.MaxInt, 0)
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	if err != nil || count != 2 {
 		t.Fatalf("takeBatch() = %d, %v", count, err)
 	}

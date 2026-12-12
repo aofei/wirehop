@@ -323,9 +323,7 @@ func runHelp(args []string, stdout io.Writer) error {
 
 // runClient parses and runs one multipath client session.
 func runClient(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
-	flags := flag.NewFlagSet("wirehop client", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Usage = func() {}
+	flags := flag.NewFlagSet("client", flag.ContinueOnError)
 	var lanes repeatFlag
 	var listenValue string
 	var targetValue string
@@ -340,21 +338,9 @@ func runClient(ctx context.Context, args []string, getenv func(string) string, s
 	flags.StringVar(&tlsServerName, "tls-server-name", "", "TLS certificate hostname override")
 	flags.Uint64Var(&firewallMark, "fwmark", 0, "Linux carrier and DNS socket firewall mark")
 	flags.BoolVar(&allowInsecure, "allow-insecure", false, "allow tcp:// and ws:// lanes")
-	singleOptions := trackSingleOptions(
-		flags, "listen", "target", "reserved", "tls-server-name", "fwmark", "allow-insecure",
-	)
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			_, writeErr := io.WriteString(stdout, clientUsage)
-			return writeErr
-		}
-		return newUsageError("client", formatFlagError(err), err)
-	}
-	if err := rejectRepeatedOptions("client", singleOptions); err != nil {
+	if ok, err := parseOptions(flags, args, stdout,
+		"listen", "target", "reserved", "tls-server-name", "fwmark", "allow-insecure"); !ok {
 		return err
-	}
-	if flags.NArg() != 0 {
-		return newUsageError("client", fmt.Sprintf("unexpected argument %q", flags.Arg(0)), nil)
 	}
 	var missing []string
 	if listenValue == "" {
@@ -373,17 +359,9 @@ func runClient(ctx context.Context, args []string, getenv func(string) string, s
 		return newUsageError("client",
 			fmt.Sprintf("at most %d --lane options are allowed", defaultMaxLanesPerSession), nil)
 	}
-	listen, err := netip.ParseAddrPort(listenValue)
+	listen, remoteTarget, err := parseUDPEndpoints("client", listenValue, targetValue)
 	if err != nil {
-		return newUsageError("client",
-			fmt.Sprintf("invalid client listen address %q: expected an IP literal and port", listenValue), err)
-	}
-	if reason := invalidLocalListenReason(listen); reason != "" {
-		return newUsageError("client", fmt.Sprintf("invalid client listen address %q: %s", listenValue, reason), nil)
-	}
-	remoteTarget, err := target.Parse(targetValue)
-	if err != nil {
-		return newUsageError("client", fmt.Sprintf("invalid WireGuard target %q: %v", targetValue, err), err)
+		return err
 	}
 	secure := false
 	specs := make([]lanespec.Spec, 0, len(lanes))
@@ -404,29 +382,19 @@ func runClient(ctx context.Context, args []string, getenv func(string) string, s
 		return newUsageError("client", "--tls-server-name requires a tls:// or wss:// lane", nil)
 	}
 	tlsConfig := newClientTLSConfig(tlsServerName)
-	if firewallMark > uint64(^uint32(0)) {
-		return newUsageError("client", "--fwmark exceeds 32 bits", nil)
-	}
-	dialer, err := socketopts.NewDialer(nil, uint32(firewallMark))
+	dialer, err := newMarkedDialer("client", firewallMark)
 	if err != nil {
-		if errors.Is(err, socketopts.ErrUnsupportedMark) {
-			return newUsageError("client", "--fwmark is supported only on Linux", err)
-		}
 		return err
 	}
-	token := getenv("WIREHOP_TOKEN")
-	if err := auth.ValidateToken([]byte(token)); err != nil {
-		message := "WIREHOP_TOKEN is invalid"
-		if token == "" {
-			message = "WIREHOP_TOKEN is required"
-		}
-		return newUsageError("client", message, err)
+	token, err := readToken("client", getenv)
+	if err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return nil
 	}
 	instance, err := client.Start(context.WithoutCancel(ctx), client.Config{
-		Lanes: specs, Listen: listen, Target: remoteTarget, Reserved: reserved, Token: []byte(token),
+		Lanes: specs, Listen: listen, Target: remoteTarget, Reserved: reserved, Token: token,
 		TLSConfig: tlsConfig,
 		Dialer:    dialer, Logger: slog.New(slog.NewTextHandler(stderr, nil)), MaxLanes: defaultMaxLanesPerSession,
 		HandshakeTimeout:    defaultHandshakeTimeout,
@@ -476,9 +444,7 @@ func newClientTLSConfig(serverName string) *tls.Config {
 
 // runServer parses listeners and runs one shared session registry.
 func runServer(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
-	flags := flag.NewFlagSet("wirehop server", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Usage = func() {}
+	flags := flag.NewFlagSet("server", flag.ContinueOnError)
 	var listenValues repeatFlag
 	var targetValues repeatFlag
 	var certificatePath string
@@ -489,19 +455,8 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, s
 	flags.StringVar(&certificatePath, "tls-cert", "", "TLS certificate chain file")
 	flags.StringVar(&keyPath, "tls-key", "", "TLS private key file")
 	flags.BoolVar(&allowInsecure, "allow-insecure", false, "allow tcp:// and ws:// listeners")
-	singleOptions := trackSingleOptions(flags, "tls-cert", "tls-key", "allow-insecure")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			_, writeErr := io.WriteString(stdout, serverUsage)
-			return writeErr
-		}
-		return newUsageError("server", formatFlagError(err), err)
-	}
-	if err := rejectRepeatedOptions("server", singleOptions); err != nil {
+	if ok, err := parseOptions(flags, args, stdout, "tls-cert", "tls-key", "allow-insecure"); !ok {
 		return err
-	}
-	if flags.NArg() != 0 {
-		return newUsageError("server", fmt.Sprintf("unexpected argument %q", flags.Arg(0)), nil)
 	}
 	var missing []string
 	if len(listenValues) == 0 {
@@ -553,17 +508,13 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, s
 	if err != nil {
 		return err
 	}
-	token := getenv("WIREHOP_TOKEN")
-	if err := auth.ValidateToken([]byte(token)); err != nil {
-		message := "WIREHOP_TOKEN is invalid"
-		if token == "" {
-			message = "WIREHOP_TOKEN is required"
-		}
-		return newUsageError("server", message, err)
+	token, err := readToken("server", getenv)
+	if err != nil {
+		return err
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	instance, err := server.New(server.Config{
-		Token: []byte(token), Targets: allowlist, Logger: logger,
+		Token: token, Targets: allowlist, Logger: logger,
 		AuthenticationSkew: defaultAuthenticationSkew, HandshakeTimeout: defaultHandshakeTimeout,
 		ReplayEntries: defaultReplayEntries,
 		MaxSessions:   defaultMaxSessions, MaxLanesPerSession: defaultMaxLanesPerSession,
@@ -597,9 +548,7 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, s
 
 // runForward parses and runs one direct WireGuard UDP forwarding path.
 func runForward(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	flags := flag.NewFlagSet("wirehop forward", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Usage = func() {}
+	flags := flag.NewFlagSet("forward", flag.ContinueOnError)
 	var listenValue string
 	var targetValue string
 	var reserved wgpacket.Reserved
@@ -608,19 +557,8 @@ func runForward(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	flags.StringVar(&targetValue, "target", "", "remote WireGuard UDP target")
 	flags.TextVar(&reserved, "reserved", wgpacket.Reserved{}, "fixed nonzero three-byte WireGuard reserved value")
 	flags.Uint64Var(&firewallMark, "fwmark", 0, "Linux upstream UDP and DNS socket firewall mark")
-	singleOptions := trackSingleOptions(flags, "listen", "target", "reserved", "fwmark")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			_, writeErr := io.WriteString(stdout, forwardUsage)
-			return writeErr
-		}
-		return newUsageError("forward", formatFlagError(err), err)
-	}
-	if err := rejectRepeatedOptions("forward", singleOptions); err != nil {
+	if ok, err := parseOptions(flags, args, stdout, "listen", "target", "reserved", "fwmark"); !ok {
 		return err
-	}
-	if flags.NArg() != 0 {
-		return newUsageError("forward", fmt.Sprintf("unexpected argument %q", flags.Arg(0)), nil)
 	}
 	var missing []string
 	if listenValue == "" {
@@ -632,26 +570,12 @@ func runForward(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if len(missing) != 0 {
 		return missingOptionsError("forward", missing)
 	}
-	listen, err := netip.ParseAddrPort(listenValue)
+	listen, remoteTarget, err := parseUDPEndpoints("forward", listenValue, targetValue)
 	if err != nil {
-		return newUsageError("forward",
-			fmt.Sprintf("invalid forward listen address %q: expected an IP literal and port", listenValue), err)
+		return err
 	}
-	if reason := invalidLocalListenReason(listen); reason != "" {
-		return newUsageError("forward", fmt.Sprintf("invalid forward listen address %q: %s", listenValue, reason), nil)
-	}
-	remoteTarget, err := target.Parse(targetValue)
+	dialer, err := newMarkedDialer("forward", firewallMark)
 	if err != nil {
-		return newUsageError("forward", fmt.Sprintf("invalid WireGuard target %q: %v", targetValue, err), err)
-	}
-	if firewallMark > uint64(^uint32(0)) {
-		return newUsageError("forward", "--fwmark exceeds 32 bits", nil)
-	}
-	dialer, err := socketopts.NewDialer(nil, uint32(firewallMark))
-	if err != nil {
-		if errors.Is(err, socketopts.ErrUnsupportedMark) {
-			return newUsageError("forward", "--fwmark is supported only on Linux", err)
-		}
 		return err
 	}
 	listenConfig, err := socketopts.NewListenConfig(nil, uint32(firewallMark))
@@ -721,26 +645,89 @@ func formatFlagError(err error) string {
 	return strings.Replace(message, " for -", " for --", 1)
 }
 
-// trackSingleOptions wraps existing flags so the same parser also records their occurrence counts.
-func trackSingleOptions(flags *flag.FlagSet, names ...string) []*singleOption {
-	options := make([]*singleOption, 0, len(names))
-	for _, name := range names {
+// parseOptions reports whether the command should continue after parsing its flags. A help request returns
+// false with the result of writing the command's help.
+func parseOptions(flags *flag.FlagSet, args []string, stdout io.Writer, singleNames ...string) (bool, error) {
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
+	options := make([]*singleOption, 0, len(singleNames))
+	for _, name := range singleNames {
 		defined := flags.Lookup(name)
 		option := &singleOption{name: name, value: defined.Value}
 		defined.Value = option
 		options = append(options, option)
 	}
-	return options
-}
-
-// rejectRepeatedOptions rejects the first single-value option that occurred more than once.
-func rejectRepeatedOptions(command string, options []*singleOption) error {
+	command := flags.Name()
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return false, runHelp([]string{command}, stdout)
+		}
+		return false, newUsageError(command, formatFlagError(err), err)
+	}
 	for _, option := range options {
 		if option.repeated {
-			return newUsageError(command, fmt.Sprintf("--%s may be specified only once", option.name), nil)
+			return false, newUsageError(command, fmt.Sprintf("--%s may be specified only once", option.name), nil)
 		}
 	}
-	return nil
+	if flags.NArg() != 0 {
+		return false, newUsageError(command, fmt.Sprintf("unexpected argument %q", flags.Arg(0)), nil)
+	}
+	return true, nil
+}
+
+// parseUDPEndpoints validates the local listener before parsing the remote WireGuard target.
+func parseUDPEndpoints(command, listenValue, targetValue string) (netip.AddrPort, target.Endpoint, error) {
+	listen, err := netip.ParseAddrPort(listenValue)
+	if err != nil {
+		return netip.AddrPort{}, target.Endpoint{}, newUsageError(command,
+			fmt.Sprintf("invalid %s listen address %q: expected an IP literal and port", command, listenValue), err)
+	}
+	if reason := invalidLocalListenReason(listen); reason != "" {
+		return netip.AddrPort{}, target.Endpoint{}, newUsageError(command,
+			fmt.Sprintf("invalid %s listen address %q: %s", command, listenValue, reason), nil)
+	}
+	remoteTarget, err := target.Parse(targetValue)
+	if err != nil {
+		return netip.AddrPort{}, target.Endpoint{}, newUsageError(command,
+			fmt.Sprintf("invalid WireGuard target %q: %v", targetValue, err), err)
+	}
+	return listen, remoteTarget, nil
+}
+
+// invalidLocalListenReason describes a parsed address rejected by the local UDP bind policy.
+func invalidLocalListenReason(address netip.AddrPort) string {
+	if address.Addr() != address.Addr().Unmap() {
+		return "IPv4-mapped IPv6 addresses are not allowed"
+	}
+	if address.Addr().IsMulticast() {
+		return "multicast addresses are not allowed"
+	}
+	return ""
+}
+
+// newMarkedDialer validates the firewall mark and applies it to outbound and DNS sockets.
+func newMarkedDialer(command string, firewallMark uint64) (*net.Dialer, error) {
+	if firewallMark > uint64(^uint32(0)) {
+		return nil, newUsageError(command, "--fwmark exceeds 32 bits", nil)
+	}
+	dialer, err := socketopts.NewDialer(nil, uint32(firewallMark))
+	if errors.Is(err, socketopts.ErrUnsupportedMark) {
+		return nil, newUsageError(command, "--fwmark is supported only on Linux", err)
+	}
+	return dialer, err
+}
+
+// readToken distinguishes a missing token from a malformed one without exposing its value.
+func readToken(command string, getenv func(string) string) ([]byte, error) {
+	token := []byte(getenv("WIREHOP_TOKEN"))
+	if err := auth.ValidateToken(token); err != nil {
+		message := "WIREHOP_TOKEN is invalid"
+		if len(token) == 0 {
+			message = "WIREHOP_TOKEN is required"
+		}
+		return nil, newUsageError(command, message, err)
+	}
+	return token, nil
 }
 
 // runtimeListener owns one prepared carrier listener and optional HTTP server.
@@ -944,17 +931,6 @@ func exactPathHandler(path string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(writer, request)
 	})
-}
-
-// invalidLocalListenReason describes a parsed address rejected by the local UDP bind policy.
-func invalidLocalListenReason(address netip.AddrPort) string {
-	if address.Addr() != address.Addr().Unmap() {
-		return "IPv4-mapped IPv6 addresses are not allowed"
-	}
-	if address.Addr().IsMulticast() {
-		return "multicast addresses are not allowed"
-	}
-	return ""
 }
 
 // HostEnvironment returns the current process environment value for name.

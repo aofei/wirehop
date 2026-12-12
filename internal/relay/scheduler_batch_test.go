@@ -302,7 +302,7 @@ func TestSchedulerRunBatchIdleWake(t *testing.T) {
 				var data [datagram.MaximumBatchSize]protocol.Data
 				var ownership [datagram.MaximumBatchSize]datagram.Packet
 				count, err := store.takeBatch(data[:], ownership[:], targetDataBatchBytes, 0)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count == 0 {
 					t.Fatalf("takeBatch() = %d, %v", count, err)
 				}
@@ -396,7 +396,7 @@ func TestSchedulerRunBatchTransitions(t *testing.T) {
 					t.Fatal("fixture did not fill a complete batch and retain the next blocked item")
 				}
 				if action == "PauseShutdown" {
-					scheduler.RequestMeasurement(protocol.LaneGeneration{LaneID: 1, Generation: 1})
+					scheduler.measurements.request(protocol.LaneGeneration{LaneID: 1, Generation: 1})
 					synctest.Wait()
 					attempt := scheduler.measurements.active
 					if attempt == nil || measurementDrainValid(attempt.proof) || !store.measurementSupplyPaused || store.measurementDrain.Load() || scheduler.measurementTimer == nil {

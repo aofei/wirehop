@@ -90,14 +90,6 @@ func (r *Receiver) UpdateClock(mapping clockmap.Mapping) {
 	r.mapping = mapping
 }
 
-// ValidateDeadline verifies that deadline maps into the receiver clock and respects the protocol lifetime bound.
-func (r *Receiver) ValidateDeadline(deadlineMicros uint64) error {
-	r.mappingMu.Lock()
-	defer r.mappingMu.Unlock()
-	_, err := deadlineStatus(r.mapping, r.clock.NowMicros(), deadlineMicros)
-	return err
-}
-
 // ValidateDeadlines checks the batch against one mapping and clock sample.
 // Adjacent packets often share a millisecond deadline.
 func (r *Receiver) ValidateDeadlines(data []protocol.Data) error {
@@ -114,21 +106,6 @@ func (r *Receiver) ValidateDeadlines(data []protocol.Data) error {
 		}
 	}
 	return nil
-}
-
-// Deliver deduplicates, deadline-checks, and writes one validated packet to UDP.
-func (r *Receiver) Deliver(ctx context.Context, data protocol.Data) error {
-	if err := r.ValidateDeadline(data.DeadlineMicros); err != nil {
-		return err
-	}
-	return r.deliver(ctx, data)
-}
-
-// deliver deduplicates and writes data whose deadline was already validated before parse acknowledgement.
-func (r *Receiver) deliver(ctx context.Context, data protocol.Data) error {
-	var batch [1]protocol.Data
-	batch[0] = data
-	return r.deliverBatch(ctx, batch[:])
 }
 
 // deliverBatch deduplicates and writes data whose deadlines were validated before parse acknowledgement.

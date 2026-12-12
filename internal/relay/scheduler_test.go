@@ -175,7 +175,8 @@ func TestSelectCandidates(t *testing.T) {
 		otherGroup.registration.LaneID: otherGroup,
 	}
 
-	transport := selectCandidates(lanes, sameGroup.registration.LaneID, 1500, math.MaxUint64)
+	var scheduler Scheduler
+	transport := scheduler.selectTransportCandidates(lanes, sameGroup.registration.LaneID, 1500, math.MaxUint64, time.Now())
 	if transport.count != 1 || transport.lanes[0] != sameGroup {
 		t.Fatalf("transport candidates = %v, want preferred lane", transport)
 	}
@@ -185,32 +186,38 @@ func TestSelectCandidates(t *testing.T) {
 	}
 }
 
-func TestSelectCandidatesUsesSerializationAndCapacity(t *testing.T) {
+func TestSelectTimelyTransportLaneUsesSerializationAndCapacity(t *testing.T) {
 	slow := schedulerLane(t, 1, 1, 2_000, 100_000)
 	fast := schedulerLane(t, 2, 2, 20_000, 10_000_000)
 	lanes := map[protocol.LaneID]*scheduledLane{
 		slow.registration.LaneID: slow,
 		fast.registration.LaneID: fast,
 	}
-	if got := selectCandidates(lanes, protocol.LaneID(0), 0, math.MaxUint64); got.lanes[0] != slow {
-		t.Fatal("zero-byte scheduling ignored the lower RTT lane")
+	if got := selectTimelyTransportLane(lanes, 44, math.MaxUint64); got.lanes[0] != slow {
+		t.Fatal("small-frame scheduling ignored the lower RTT lane")
 	}
-	if got := selectCandidates(lanes, protocol.LaneID(0), 1500, math.MaxUint64); got.lanes[0] != fast {
+	if got := selectTimelyTransportLane(lanes, 1500, math.MaxUint64); got.lanes[0] != fast {
 		t.Fatal("large-frame scheduling ignored serialization delay")
 	}
 
 	full := schedulerLaneWithLimits(t, 3, 3, 1, 1_000_000, packetqueue.Limits{Packets: 1, Bytes: 4096})
+	t.Cleanup(func() { releaseTransmissions(full.registration.Store.drain()) })
 	transmission := schedulerTransmission(1, wgpacket.TransportData, time.Now().Add(time.Second))
 	if err := full.registration.Store.push(transmission); err != nil {
 		t.Fatal(err)
 	}
 	lanes[full.registration.LaneID] = full
-	if full.canAccept(uint64(transmission.size)) {
-		t.Fatal("full retained store accepted another frame")
+	if got := selectTimelyTransportLane(lanes, 1500, math.MaxUint64); got.lanes[0] != fast {
+		t.Fatal("full retained store displaced an available lane")
+	}
+	slow.degraded = true
+	fast.abandoning = true
+	if got := selectTimelyTransportLane(lanes, 1500, math.MaxUint64); got.available || got.count != 0 {
+		t.Fatal("a full store and two unhealthy lanes should leave the packet waiting")
 	}
 }
 
-func TestSelectCandidatesSeparatesQueuedAndUnreportedData(t *testing.T) {
+func TestSelectTimelyTransportLaneSeparatesQueuedAndUnreportedData(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		sent bool
@@ -249,7 +256,7 @@ func TestSelectCandidatesSeparatesQueuedAndUnreportedData(t *testing.T) {
 			if test.sent {
 				want = lowDelay
 			}
-			got := selectCandidates(lanes, lowDelay.registration.LaneID, 1500, math.MaxUint64)
+			got := selectTimelyTransportLane(lanes, 1500, math.MaxUint64)
 			if got.count != 1 || got.lanes[0] != want {
 				t.Fatalf("candidates = %v, want lane %v", got, want.registration.LaneID)
 			}
@@ -257,24 +264,7 @@ func TestSelectCandidatesSeparatesQueuedAndUnreportedData(t *testing.T) {
 	}
 }
 
-func TestSelectCandidatesAppliesDeadlineBeforePreference(t *testing.T) {
-	fast := schedulerLane(t, 1, 1, 1_000, 1_000_000)
-	preferred := schedulerLane(t, 2, 2, 4_000, 1_000_000)
-	lanes := map[protocol.LaneID]*scheduledLane{
-		fast.registration.LaneID:      fast,
-		preferred.registration.LaneID: preferred,
-	}
-	got := selectCandidates(lanes, preferred.registration.LaneID, 0, 1_000)
-	if got.count != 1 || got.lanes[0] != fast {
-		t.Fatalf("candidates = %v, want timely fastest lane", got)
-	}
-	late := selectCandidates(lanes, protocol.LaneID(0), 0, 400)
-	if late.count != 0 || !late.available {
-		t.Fatalf("late candidates = %v, want available but predicted-late lanes", late)
-	}
-}
-
-func TestSelectCandidatesGroupRankAndCutoff(t *testing.T) {
+func TestSelectCandidatesTieAndCutoff(t *testing.T) {
 	first := schedulerLane(t, 1, 1, 1000, 1_000_000)
 	second := schedulerLane(t, 2, 1, 1000, 1_000_000)
 	third := schedulerLane(t, 3, 1, 1000, 1_000_000)
@@ -282,28 +272,24 @@ func TestSelectCandidatesGroupRankAndCutoff(t *testing.T) {
 		first.registration.LaneID: first, second.registration.LaneID: second, third.registration.LaneID: third,
 	}
 	for _, test := range []struct {
-		name      string
-		preferred protocol.LaneID
-		control   bool
-		cutoff    uint64
-		want      [2]*scheduledLane
-		count     int
+		name    string
+		control bool
+		cutoff  uint64
+		want    [2]*scheduledLane
+		count   int
 	}{
-		{name: "SecondRankPreference", preferred: second.registration.LaneID, cutoff: 501,
-			want: [2]*scheduledLane{second}, count: 1},
-		{name: "ThirdRankPreference", preferred: third.registration.LaneID, cutoff: 501,
-			want: [2]*scheduledLane{first}, count: 1},
-		{name: "SameGroupControl", control: true, cutoff: 501,
-			want: [2]*scheduledLane{first, second}, count: 2},
-		{name: "TransportEqualCutoff", cutoff: 500},
-		{name: "ControlEqualCutoff", control: true, cutoff: 500},
+		{name: "Transport", cutoff: 2001, want: [2]*scheduledLane{first}, count: 1},
+		{name: "SameGroupControl", control: true, cutoff: 2001, want: [2]*scheduledLane{first, second}, count: 2},
+		{name: "TransportEqualCutoff", cutoff: 2000},
+		{name: "ControlEqualCutoff", control: true, cutoff: 2000},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			selectLanes := selectTimelyTransportLane
+			if test.control {
+				selectLanes = selectControlCandidates
+			}
 			for range 100 {
-				got := selectCandidates(lanes, test.preferred, 0, test.cutoff)
-				if test.control {
-					got = selectControlCandidates(lanes, 0, test.cutoff)
-				}
+				got := selectLanes(lanes, 1500, test.cutoff)
 				if !got.available || got.count != test.count || got.lanes != test.want {
 					t.Fatalf("candidates = %+v, want count %d and lanes %v", got, test.count, test.want)
 				}
@@ -333,7 +319,8 @@ func TestSelectCandidatesMatchesReference(t *testing.T) {
 			lane.deliveryRate = next() % 20_000_001
 			lane.degraded = next()%11 == 0
 			lane.abandoning = next()%13 == 0
-			lane.registration.Store.backlogPackets.Store(int64(next() % 5))
+			lane.registration.Store.packets = int(next() % 5)
+			lane.registration.Store.backlogPackets.Store(int64(lane.registration.Store.packets))
 			retainedBytes := next() % 10_001
 			lane.registration.Store.backlogBytes.Store(retainedBytes)
 			lane.registration.Store.bytes = int(retainedBytes)
@@ -343,30 +330,25 @@ func TestSelectCandidatesMatchesReference(t *testing.T) {
 			}
 			lane.feedbackDelayMicros = next() % 5000
 		}
-		var preferred protocol.LaneID
-		if value := next() % (laneCount + 1); value != 0 {
-			preferred = protocol.LaneID(byte(value))
-		}
-		frameBytes := next() % 3001
+		frameBytes := 40 + next()%2961
 		maximumScore := next() % 30_001
 		if next()%5 == 0 {
 			maximumScore = math.MaxUint64
 		}
-		for _, control := range []bool{false, true} {
-			got := selectCandidates(lanes, preferred, frameBytes, maximumScore)
-			if control {
-				got = selectControlCandidates(lanes, frameBytes, maximumScore)
-			}
-			want := referenceSelectCandidates(lanes, preferred, control, frameBytes, maximumScore)
-			if got != want {
-				t.Fatalf("iteration %d selectCandidates() = %v, want %v", iteration, got, want)
-			}
+		got := selectTimelyTransportLane(lanes, frameBytes, maximumScore)
+		if want := referenceSelectCandidates(lanes, false, frameBytes, maximumScore); got != want {
+			t.Fatalf("iteration %d transport candidates = %v, want %v", iteration, got, want)
+		}
+		got = selectControlCandidates(lanes, frameBytes, maximumScore)
+		if want := referenceSelectCandidates(lanes, true, frameBytes, maximumScore); got != want {
+			t.Fatalf("iteration %d control candidates = %v, want %v", iteration, got, want)
 		}
 	}
 }
 
 func TestSelectCandidatesExhaustiveGroupScores(t *testing.T) {
 	const laneCount = 4
+	const frameBytes = 1500
 	var members [laneCount]*scheduledLane
 	lanes := make(map[protocol.LaneID]*scheduledLane, laneCount)
 	states := 1
@@ -376,7 +358,7 @@ func TestSelectCandidatesExhaustiveGroupScores(t *testing.T) {
 		lanes[lane.registration.LaneID] = lane
 		states *= 8
 	}
-	// Enumerate two groups and scores of zero, the hysteresis boundary, one beyond it, and infinity.
+	// At one byte per microsecond, the four scores are 1500, 3500, 3501 and infinity.
 	for state := range states {
 		remaining := state
 		for _, lane := range members {
@@ -389,18 +371,13 @@ func TestSelectCandidatesExhaustiveGroupScores(t *testing.T) {
 				lane.deliveryRate = 0
 			}
 		}
-		for _, cutoff := range [...]uint64{0, 2000, 2001, math.MaxUint64} {
-			for _, preferred := range [...]protocol.LaneID{0, 1, 2, 3, 4} {
-				got := selectCandidates(lanes, preferred, 0, cutoff)
-				want := referenceSelectCandidates(lanes, preferred, false, 0, cutoff)
-				if got != want {
-					t.Fatalf("state %d, cutoff %d, preferred %v: candidates = %v, want %v",
-						state, cutoff, preferred, got, want)
-				}
+		for _, cutoff := range [...]uint64{0, 1500, 3500, 3501, math.MaxUint64} {
+			got := selectTimelyTransportLane(lanes, frameBytes, cutoff)
+			if want := referenceSelectCandidates(lanes, false, frameBytes, cutoff); got != want {
+				t.Fatalf("state %d, cutoff %d: transport candidates = %v, want %v", state, cutoff, got, want)
 			}
-			got := selectControlCandidates(lanes, 0, cutoff)
-			want := referenceSelectCandidates(lanes, protocol.LaneID(0), true, 0, cutoff)
-			if got != want {
+			got = selectControlCandidates(lanes, frameBytes, cutoff)
+			if want := referenceSelectCandidates(lanes, true, frameBytes, cutoff); got != want {
 				t.Fatalf("state %d, cutoff %d: control candidates = %v, want %v", state, cutoff, got, want)
 			}
 		}
@@ -489,12 +466,12 @@ func TestSchedulerDuplicatesControlAcrossPathGroups(t *testing.T) {
 	}
 }
 
-func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, preferred protocol.LaneID,
-	control bool, frameBytes, maximumScore uint64) laneCandidates {
+func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, control bool,
+	frameBytes, maximumScore uint64) laneCandidates {
 	result := laneCandidates{}
 	var first *scheduledLane
 	for _, lane := range lanes {
-		if lane.degraded || lane.abandoning || !referenceLaneEligible(lanes, lane, control, frameBytes) {
+		if lane.degraded || lane.abandoning || !referenceLaneCanAccept(lane, control, frameBytes) {
 			continue
 		}
 		result.available = true
@@ -508,28 +485,14 @@ func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, preferr
 	if first == nil {
 		return result
 	}
+	result.lanes[0] = first
+	result.count = 1
 	if !control {
-		preferredLimit := first.score(frameBytes)
-		if preferredLimit <= math.MaxUint64-preferredLaneHysteresisMicros {
-			preferredLimit += preferredLaneHysteresisMicros
-		} else {
-			preferredLimit = math.MaxUint64
-		}
-		if preferredLane := lanes[preferred]; preferredLane != nil && !preferredLane.degraded && !preferredLane.abandoning &&
-			referenceLaneCanAccept(preferredLane, control, frameBytes) && preferredLane.score(frameBytes) < maximumScore {
-			queued, _ := preferredLane.registration.Store.deliveryBacklog()
-			if frameBytes > 0 && queued == 0 && preferredLane.registration.PathGroupID == first.registration.PathGroupID ||
-				referenceLaneEligible(lanes, preferredLane, control, frameBytes) && preferredLane.score(frameBytes) <= preferredLimit {
-				first = preferredLane
-			}
-		}
-		result.lanes[0] = first
-		result.count = 1
 		return result
 	}
 	var second *scheduledLane
 	for _, lane := range lanes {
-		if lane == first || lane.degraded || lane.abandoning || !referenceLaneEligible(lanes, lane, control, frameBytes) ||
+		if lane == first || lane.degraded || lane.abandoning || !referenceLaneCanAccept(lane, control, frameBytes) ||
 			lane.score(frameBytes) >= maximumScore {
 			continue
 		}
@@ -544,13 +507,10 @@ func referenceSelectCandidates(lanes map[protocol.LaneID]*scheduledLane, preferr
 			second = lane
 		}
 	}
-	if second == nil {
-		result.lanes[0] = first
-		result.count = 1
-		return result
+	if second != nil {
+		result.lanes[1] = second
+		result.count = 2
 	}
-	result.lanes = [2]*scheduledLane{first, second}
-	result.count = 2
 	return result
 }
 
@@ -560,31 +520,7 @@ func referenceLaneBetterForFrame(left, right *scheduledLane, frameBytes uint64) 
 		left.registration.LaneID < right.registration.LaneID
 }
 
-func referenceLaneEligible(lanes map[protocol.LaneID]*scheduledLane, lane *scheduledLane, control bool, frameBytes uint64) bool {
-	if !referenceLaneCanAccept(lane, control, frameBytes) {
-		return false
-	}
-	better := 0
-	for _, candidate := range lanes {
-		if candidate == lane || candidate.degraded || candidate.abandoning ||
-			candidate.registration.PathGroupID != lane.registration.PathGroupID ||
-			!referenceLaneCanAccept(candidate, control, frameBytes) {
-			continue
-		}
-		if referenceLaneBetterForFrame(candidate, lane, frameBytes) {
-			better++
-			if better == 2 {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 func referenceLaneCanAccept(lane *scheduledLane, control bool, frameBytes uint64) bool {
-	if frameBytes == 0 {
-		return true
-	}
 	if control {
 		return lane.canAccept(frameBytes)
 	}
@@ -652,7 +588,7 @@ func TestSchedulerQueuesUntilLane(t *testing.T) {
 		}
 	}
 
-	store := schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192})
+	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	registration := schedulerRegistration(1, 1, store)
 	if err := scheduler.Register(ctx, registration); err != nil {
 		t.Fatal(err)
@@ -673,7 +609,7 @@ func TestSchedulerQueuesUntilLane(t *testing.T) {
 		}
 		count += added
 	}
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	for index := range received {
 		want := uint64(index + 1)
 		if received[index].PacketID != want || received[index].Payload[4] != byte(want) {
@@ -702,7 +638,7 @@ func TestSchedulerPreemptsHeldTransport(t *testing.T) {
 		result := make(chan error, 1)
 		go func() { result <- scheduler.Run(ctx) }()
 
-		store := schedulerStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096})
+		store := newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now)
 		existing := schedulerTransmission(99, wgpacket.TransportData, time.Now().Add(time.Second))
 		if err := store.push(existing); err != nil {
 			t.Fatal(err)
@@ -783,7 +719,7 @@ func TestSchedulerRestoresHeldPackets(t *testing.T) {
 		result := make(chan error, 1)
 		go func() { result <- scheduler.Run(ctx) }()
 
-		store := schedulerStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096})
+		store := newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now)
 		if err := store.push(schedulerTransmission(99, wgpacket.TransportData, time.Now().Add(time.Second))); err != nil {
 			t.Fatal(err)
 		}
@@ -888,7 +824,7 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() { result <- scheduler.Run(ctx) }()
-	store := schedulerStore(t, packetqueue.Limits{Packets: 4, Bytes: 4096})
+	store := newTestStore(t, packetqueue.Limits{Packets: 4, Bytes: 4096}, time.Now)
 	registration := schedulerRegistration(1, 1, store)
 	source := protocol.LaneGeneration{LaneID: registration.LaneID, Generation: registration.Generation}
 	registration.ValidatePingProgress = func(identifier uint64) bool { return identifier <= 1 }
@@ -915,7 +851,7 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 	if err != nil || count != 2 {
 		t.Fatalf("takeBatch() = %d, %v", count, err)
 	}
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	report := protocol.DeliveryReport{
 		LaneID: registration.LaneID, Generation: registration.Generation, DataFrames: 1,
 	}
@@ -1094,7 +1030,7 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 			var scheduler Scheduler
 			var preferred protocol.LaneID
 			lanes := make(map[protocol.LaneID]*scheduledLane)
-			registration := schedulerRegistration(1, 1, schedulerStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}))
+			registration := schedulerRegistration(1, 1, newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now))
 			registration.InitialTiming = test.sample
 			result := make(chan error, 1)
 			scheduler.applyEvent(lanes, &preferred, schedulerEvent{
@@ -1139,7 +1075,7 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 		old.feedbackDelayMicros = 500
 		old.lastDataFrames = 99
 		lanes := map[protocol.LaneID]*scheduledLane{old.registration.LaneID: old}
-		registration := schedulerRegistration(1, 1, schedulerStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}))
+		registration := schedulerRegistration(1, 1, newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now))
 		registration.Generation = 2
 		registration.InitialTiming = &clockmap.Sample{LocalReceiveMicros: 12_000}
 		result := make(chan error, 1)
@@ -1425,7 +1361,7 @@ func TestScheduledLaneDeliveryRateUsesPressureBeforeAcknowledgement(t *testing.T
 	if err != nil || count != transmissionCount {
 		t.Fatalf("takeBatch() = %d, %v", count, err)
 	}
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	report := protocol.DeliveryReport{
 		LaneID: lane.registration.LaneID, Generation: lane.registration.Generation,
 		DataFrames: transmissionCount,
@@ -1640,7 +1576,7 @@ func TestSchedulerMigratesTransportOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer releaseBatchOwnership(ownership[:count])
+	defer releaseDatagrams(ownership[:count])
 	if count != 2 || migrated[0].PacketID != 9 || migrated[1].PacketID != 7 {
 		t.Fatalf("migrated PacketIDs = %d, %d", migrated[0].PacketID, migrated[1].PacketID)
 	}
@@ -2054,12 +1990,9 @@ func TestSchedulerRecoversAfterQueuedExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	store, err := newTransmissionStore(packetqueue.Limits{Packets: 1, Bytes: 4096}, func() time.Time {
+	store := newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, func() time.Time {
 		return now
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	lane := &scheduledLane{
 		registration: schedulerRegistration(1, 1, store),
 		rttMicros:    1, deliveryRate: 1_000_000, degraded: true,
@@ -2224,7 +2157,7 @@ func schedulerLane(t *testing.T, id, group byte, rtt, rate uint64) *scheduledLan
 func schedulerLaneWithLimits(t *testing.T, id, group byte, rtt, rate uint64,
 	limits packetqueue.Limits) *scheduledLane {
 	t.Helper()
-	store := schedulerStore(t, limits)
+	store := newTestStore(t, limits, time.Now)
 	store.transportReported.Store(minimumTransportProofBytes)
 	lane := &scheduledLane{
 		registration: schedulerRegistration(id, group, store),
@@ -2239,21 +2172,11 @@ func schedulerLaneWithLimits(t *testing.T, id, group byte, rtt, rate uint64,
 	return lane
 }
 
-func schedulerStore(t *testing.T, limits packetqueue.Limits) *TransmissionStore {
-	t.Helper()
-	store, err := NewTransmissionStore(limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store
-}
-
 func schedulerRegistration(id, group byte, store *TransmissionStore) LaneRegistration {
 	return LaneRegistration{
 		LaneID: protocol.LaneID(id), Generation: 1, PathGroupID: protocol.PathGroupID(group),
 		Store: store, Abandon: func() {}, SendControl: func(protocol.Frame, func()) bool { return true },
 		ValidatePingProgress: func(uint64) bool { return true },
-		RequestMeasurement:   func() {},
 		SendMeasurement:      func(MeasurementWrite) bool { return true },
 		SendDeliveryReport:   func(protocol.DeliveryReport, time.Time, func()) bool { return true },
 	}
@@ -2313,7 +2236,7 @@ func takeOneTransmission(t *testing.T, store *TransmissionStore) protocol.Data {
 	}
 	data := batch[0]
 	data.Payload = bytes.Clone(data.Payload)
-	releaseBatchOwnership(ownership[:count])
+	releaseDatagrams(ownership[:count])
 	return data
 }
 
@@ -2329,7 +2252,7 @@ func awaitOneTransmission(t *testing.T, store *TransmissionStore) protocol.Data 
 		case err == nil && count == 1:
 			data := batch[0]
 			data.Payload = bytes.Clone(data.Payload)
-			releaseBatchOwnership(ownership[:count])
+			releaseDatagrams(ownership[:count])
 			return data
 		case errors.Is(err, packetqueue.ErrEmpty):
 		default:

@@ -50,7 +50,9 @@ func TestVerifyRTTStepFaultDuration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := verifyRTTStep(directory, "tcp-rtt-step-bidir", rttStepDirectionalFlow())
+	flow := rttStepDirectionalFlow()
+	attachReceiverCounters(&flow, "tcp-rtt-step-bidir")
+	_, err := verifyRTTStep(directory, "tcp-rtt-step-bidir", flow)
 	if err == nil || !strings.Contains(err.Error(), "RTT fault lasted") {
 		t.Fatalf("accepted a shortened RTT fault: %v", err)
 	}

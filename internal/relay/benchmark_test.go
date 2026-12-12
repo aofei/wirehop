@@ -69,10 +69,7 @@ func BenchmarkSchedulerRouteReport(b *testing.B) {
 			callbackCount := 0
 			lanes := make(map[protocol.LaneID]*scheduledLane, tt.lanes)
 			for index := range tt.lanes {
-				store, err := NewTransmissionStore(packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024})
-				if err != nil {
-					b.Fatal(err)
-				}
+				store := newTestStore(b, packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024}, time.Now)
 				laneID := protocol.LaneID(index + 1)
 				lanes[laneID] = &scheduledLane{registration: LaneRegistration{
 					LaneID: laneID, Generation: 1, Store: store,
@@ -131,11 +128,7 @@ func BenchmarkSchedulerFillTransportProbe(b *testing.B) {
 			now := time.Unix(100, 0)
 			lanes := make(map[protocol.LaneID]*scheduledLane, tt.lanes)
 			for index := range tt.lanes {
-				store, err := newTransmissionStore(packetqueue.Limits{Packets: 64, Bytes: 128 * 1024},
-					func() time.Time { return now })
-				if err != nil {
-					b.Fatal(err)
-				}
+				store := newTestStore(b, packetqueue.Limits{Packets: 64, Bytes: 128 * 1024}, func() time.Time { return now })
 				b.Cleanup(func() { releaseTransmissions(store.drain()) })
 				if !tt.fresh {
 					if err := store.pushAt(retainedTransmission{
@@ -167,7 +160,7 @@ func BenchmarkSchedulerFillTransportProbe(b *testing.B) {
 				lane := lanes[scheduler.lastProbeLane]
 				store := lane.registration.Store
 				count, err := store.takeBatch(data[:], ownership[:], targetDataBatchBytes, 0)
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if err != nil || count != 1 {
 					b.Fatalf("takeBatch() = %d, %v", count, err)
 				}
@@ -191,11 +184,7 @@ func BenchmarkSchedulerApplyEvent(b *testing.B) {
 		}
 		b.Run(name, func(b *testing.B) {
 			now := time.Unix(100, 0)
-			store, err := newTransmissionStore(packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024},
-				func() time.Time { return now })
-			if err != nil {
-				b.Fatal(err)
-			}
+			store := newTestStore(b, packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024}, func() time.Time { return now })
 			b.Cleanup(func() { releaseTransmissions(store.drain()) })
 			laneID := protocol.LaneID(1)
 			lanes := map[protocol.LaneID]*scheduledLane{
@@ -223,7 +212,7 @@ func BenchmarkSchedulerApplyEvent(b *testing.B) {
 						b.Fatal(err)
 					}
 					count, err := store.takeBatch(data[:], ownership[:], targetDataBatchBytes, 0)
-					releaseBatchOwnership(ownership[:count])
+					releaseDatagrams(ownership[:count])
 					if err != nil || count != 1 {
 						b.Fatalf("takeBatch() = %d, %v", count, err)
 					}
@@ -260,10 +249,7 @@ func BenchmarkSelectCandidates(b *testing.B) {
 	deadline := time.Now().Add(time.Hour)
 	for index := range 16 {
 		laneID := protocol.LaneID(byte(index + 1))
-		store, err := NewTransmissionStore(packetqueue.Limits{Packets: 1024, Bytes: 16 * 1024 * 1024})
-		if err != nil {
-			b.Fatal(err)
-		}
+		store := newTestStore(b, packetqueue.Limits{Packets: 1024, Bytes: 16 * 1024 * 1024}, time.Now)
 		b.Cleanup(func() { releaseTransmissions(store.drain()) })
 		for packetIndex := range index {
 			transmission := schedulerTransmission(uint64(packetIndex+1), wgpacket.TransportData, deadline)
@@ -278,7 +264,7 @@ func BenchmarkSelectCandidates(b *testing.B) {
 			var batch [16]protocol.Data
 			var ownership [16]datagram.Packet
 			count, err := store.takeBatch(batch[:committed], ownership[:], committed*1500, 0)
-			releaseBatchOwnership(ownership[:count])
+			releaseDatagrams(ownership[:count])
 			if err != nil || count != committed {
 				b.Fatalf("takeBatch() = %d, %v, want %d committed packets", count, err, committed)
 			}
@@ -290,10 +276,10 @@ func BenchmarkSelectCandidates(b *testing.B) {
 			rttMicros: uint64(10_000 + index*250), deliveryRate: 10_000_000,
 		}
 	}
-	b.Run("Transport", func(b *testing.B) {
+	b.Run("TimelyTransport", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			selected := selectCandidates(lanes, protocol.LaneID(2), 1500, math.MaxUint64)
+			selected := selectTimelyTransportLane(lanes, 1500, math.MaxUint64)
 			benchmarkCandidateSink = selected.lanes[0].score(1500)
 		}
 	})
@@ -435,7 +421,7 @@ func BenchmarkSchedulerScheduleCycle(b *testing.B) {
 				if err != nil || count != 1 || batch[0].PacketID != scheduler.packetID {
 					b.Fatalf("takeBatch() = %d, %v, packet ID %d, want %d", count, err, batch[0].PacketID, scheduler.packetID)
 				}
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if _, stale, err := store.acknowledge(store.sentPackets, uint64(now.UnixMicro())); err != nil || stale {
 					b.Fatalf("acknowledge() = stale %t, %v", stale, err)
 				}
@@ -448,11 +434,7 @@ func benchmarkTransportLanes(b *testing.B, count int, now time.Time) map[protoco
 	b.Helper()
 	lanes := make(map[protocol.LaneID]*scheduledLane, count)
 	for index := range count {
-		store, err := newTransmissionStore(packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024},
-			func() time.Time { return now })
-		if err != nil {
-			b.Fatal(err)
-		}
+		store := newTestStore(b, packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024}, func() time.Time { return now })
 		b.Cleanup(func() { releaseTransmissions(store.drain()) })
 		laneID := protocol.LaneID(index + 1)
 		lanes[laneID] = &scheduledLane{
@@ -474,8 +456,8 @@ func BenchmarkTransmissionStoreCycle(b *testing.B) {
 
 func benchmarkTransmissionStoreCycle(b *testing.B, budget *retention.Budget) {
 	now := time.UnixMicro(1000)
-	store, err := newTransmissionStoreWithBudget(
-		packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024}, func() time.Time { return now }, budget,
+	store, err := newTransmissionStore(
+		packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024}, budget, func() time.Time { return now },
 	)
 	if err != nil {
 		b.Fatal(err)
@@ -496,7 +478,7 @@ func benchmarkTransmissionStoreCycle(b *testing.B, budget *retention.Budget) {
 		if err != nil || count != 1 {
 			b.Fatalf("takeBatch() = %d, %v", count, err)
 		}
-		releaseBatchOwnership(ownership[:count])
+		releaseDatagrams(ownership[:count])
 		if _, _, err := store.acknowledge(packets, uint64(store.now().UnixMicro())); err != nil {
 			b.Fatal(err)
 		}
@@ -518,12 +500,7 @@ func BenchmarkTransmissionStoreBacklogCycle(b *testing.B) {
 		b.Run(tt.name, func(b *testing.B) {
 			const backlogPackets = 1024
 			now := time.UnixMicro(1000)
-			store, err := newTransmissionStore(
-				packetqueue.Limits{Packets: backlogPackets, Bytes: 16 * 1024 * 1024}, func() time.Time { return now },
-			)
-			if err != nil {
-				b.Fatal(err)
-			}
+			store := newTestStore(b, packetqueue.Limits{Packets: backlogPackets, Bytes: 16 * 1024 * 1024}, func() time.Time { return now })
 			store.setDeliveryWindows(1<<20, 1<<20, 0)
 			transmission := schedulerTransmission(1, tt.kind, now.Add(time.Hour))
 			payload := make([]byte, tt.payload)
@@ -546,7 +523,7 @@ func BenchmarkTransmissionStoreBacklogCycle(b *testing.B) {
 				if err != nil || count != tt.frames {
 					b.Fatalf("takeBatch() = %d, %v, want %d", count, err, tt.frames)
 				}
-				releaseBatchOwnership(ownership[:count])
+				releaseDatagrams(ownership[:count])
 				if _, _, err := store.acknowledge(store.sentPackets, uint64(store.now().UnixMicro())); err != nil {
 					b.Fatal(err)
 				}
@@ -577,7 +554,7 @@ func BenchmarkTransmissionDequeFeedbackWindow(b *testing.B) {
 	}
 }
 
-func BenchmarkReceiverDeliver(b *testing.B) {
+func BenchmarkReceiverDeliverOne(b *testing.B) {
 	receiver, err := NewReceiver(ReceiverConfig{
 		Endpoint: benchmarkEndpoint{}, Clock: &testClock{now: 1}, DeduplicationSize: 1_048_576,
 	})
@@ -592,7 +569,7 @@ func BenchmarkReceiverDeliver(b *testing.B) {
 	b.SetBytes(int64(len(data.Payload)))
 	for b.Loop() {
 		data.PacketID++
-		if err := receiver.Deliver(context.Background(), data); err != nil {
+		if err := receiver.deliverOne(context.Background(), data); err != nil {
 			b.Fatal(err)
 		}
 	}

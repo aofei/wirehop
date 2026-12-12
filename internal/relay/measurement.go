@@ -89,12 +89,8 @@ func (m *measurementCoordinator) close() {
 	m.mu.Unlock()
 }
 
-// RequestMeasurement coalesces controller requests independently of Ping/Pong scheduling.
-func (s *Scheduler) RequestMeasurement(target protocol.LaneGeneration) {
-	if s.measurements == nil {
-		return
-	}
-	m := s.measurements
+// request coalesces controller requests independently of Ping/Pong scheduling.
+func (m *measurementCoordinator) request(target protocol.LaneGeneration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	peer, ok := m.peers[target.LaneID]

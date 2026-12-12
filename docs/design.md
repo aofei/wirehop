@@ -193,9 +193,9 @@ a reconnect generation that proposes a different group.
 Different path groups may still share access links, radio resources, proxies, or server bottlenecks. A path group is a
 conservative scheduling and observability boundary, not proof that groups are physically disjoint.
 
-Path groups guide preferred-lane stability, capacity-discovery representatives, and WireGuard control-packet
-duplication. RTT, delivery rate, retained backlog, and deadline risk remain lane-local rather than being merged into a
-synthetic group estimate.
+Path groups guide capacity discovery and WireGuard control-packet duplication. A lane in any group can replace a healthy
+transport primary if it meets the capacity promotion criteria. RTT, delivery rate, retained backlog, and deadline risk
+remain lane-local.
 
 ## Lane lifecycle
 

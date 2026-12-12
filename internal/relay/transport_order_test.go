@@ -41,10 +41,7 @@ func TestSchedulerTransportLaneOrderMembership(t *testing.T) {
 				t.Fatal("fixture did not preserve the initial primary")
 			}
 			scheduler.orderedControlLanes(lanes)
-			store, err := newTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 65536}, func() time.Time { return now })
-			if err != nil {
-				t.Fatal(err)
-			}
+			store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 65536}, func() time.Time { return now })
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			registration := schedulerRegistration(2, 2, store)
 			result := make(chan error, 1)
@@ -216,10 +213,7 @@ func TestSchedulerRunReleasesTransportOrder(t *testing.T) {
 				go func() { done <- scheduler.Run(ctx) }()
 				defer cancel()
 				for id := byte(1); id <= 2; id++ {
-					store, err := NewTransmissionStore(packetqueue.Limits{Packets: 8, Bytes: 65536})
-					if err != nil {
-						t.Fatal(err)
-					}
+					store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 65536}, time.Now)
 					if err := scheduler.Register(ctx, schedulerRegistration(id, id, store)); err != nil {
 						t.Fatal(err)
 					}

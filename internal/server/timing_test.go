@@ -94,7 +94,7 @@ func TestServerSessionReserveLaneExpiredGrace(t *testing.T) {
 	if err := session.reserveLane(protocol.LaneID(1), 1, protocol.PathGroupID(1)); err != nil {
 		t.Fatalf("join after 119 seconds = %v", err)
 	}
-	session.rejectReservedLane()
+	session.releaseLaneReservation()
 	clock.now.Store(240_000_000)
 	if err := session.reserveLane(protocol.LaneID(1), 2, protocol.PathGroupID(1)); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("join after protocol-clock grace elapsed = %v", err)

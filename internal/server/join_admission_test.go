@@ -63,7 +63,7 @@ func TestServerSessionReserveJoinLane(t *testing.T) {
 			t.Fatalf("accepted %d copies of one signed join, want 1", accepted)
 		}
 		// A failed acceptance write releases its reservation without reopening its generation.
-		session.rejectReservedLane()
+		session.releaseLaneReservation()
 		if err := session.reserveJoinLane(hello); !errors.Is(err, relay.ErrStaleLane) {
 			t.Fatalf("replay after failed response returned %v, want stale generation", err)
 		}
@@ -84,7 +84,7 @@ func TestServerSessionReserveJoinLane(t *testing.T) {
 		if err := session.reserveJoinLane(hello); err != nil {
 			t.Fatal(err)
 		}
-		defer session.rejectReservedLane()
+		defer session.releaseLaneReservation()
 		advancedUnix := initialUnix + int64(instance.config.AuthenticationSkew/time.Second) + 1
 		wall.Store(advancedUnix)
 		instance.authenticationTime()
@@ -104,7 +104,7 @@ func TestServerSessionReserveJoinLane(t *testing.T) {
 		if err := session.reserveJoinLane(hello); err != nil {
 			t.Fatalf("fresh timestamp could not reserve the rejected generation: %v", err)
 		}
-		defer session.rejectReservedLane()
+		defer session.releaseLaneReservation()
 	})
 }
 

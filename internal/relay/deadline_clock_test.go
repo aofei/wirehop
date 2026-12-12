@@ -25,10 +25,7 @@ func TestSchedulerExpiryUsesIngressClock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		store, err := newTransmissionStore(limits, now)
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := newTestStore(t, limits, now)
 		if err := store.push(schedulerTransmission(1, wgpacket.TransportData, now().Add(100*time.Millisecond))); err != nil {
 			t.Fatal(err)
 		}

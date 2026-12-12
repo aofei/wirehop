@@ -1,7 +1,6 @@
 package packetqueue
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -41,12 +40,12 @@ func TestQueue(t *testing.T) {
 	}
 	now = now.Add(2 * time.Millisecond)
 	for _, want := range []string{"control", "normal-1", "normal-2"} {
-		item, err := queue.Pop(context.Background())
-		if err != nil {
+		var item Item[string]
+		if err := queue.TryPop(&item, queue.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if item.Value != want {
-			t.Fatalf("Pop() = %q, want %q", item.Value, want)
+			t.Fatalf("TryPop() = %q, want %q", item.Value, want)
 		}
 	}
 	if queue.Len() != 0 || queue.Bytes() != 0 {
@@ -218,7 +217,8 @@ func TestQueueLimits(t *testing.T) {
 	if err := queue.Push(valid); !errors.Is(err, ErrFull) {
 		t.Fatalf("full queue error = %v", err)
 	}
-	if _, err := queue.Pop(context.Background()); err != nil {
+	var item Item[int]
+	if err := queue.TryPop(&item, queue.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := queue.Push(Item[int]{Size: 3, Priority: PriorityNormal, Deadline: now.Add(time.Second)}); !errors.Is(err, ErrFull) {
@@ -309,12 +309,12 @@ func TestPushReclaimsExpiredCapacity(t *testing.T) {
 		t.Fatalf("queue accounting = %d packets, %d bytes", queue.Len(), queue.Bytes())
 	}
 	for _, want := range []string{"control", "fresh"} {
-		item, err := queue.Pop(context.Background())
-		if err != nil {
+		var item Item[string]
+		if err := queue.TryPop(&item, queue.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if item.Value != want {
-			t.Fatalf("Pop() = %q, want %q", item.Value, want)
+			t.Fatalf("TryPop() = %q, want %q", item.Value, want)
 		}
 	}
 }
@@ -338,12 +338,12 @@ func TestControlAdmissionEvictsNormal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"control", "new"} {
-		item, err := queue.Pop(context.Background())
-		if err != nil {
+		var item Item[string]
+		if err := queue.TryPop(&item, queue.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if item.Value != want {
-			t.Fatalf("Pop() = %q, want %q", item.Value, want)
+			t.Fatalf("TryPop() = %q, want %q", item.Value, want)
 		}
 	}
 }
@@ -419,24 +419,11 @@ func TestQueueClose(t *testing.T) {
 		t.Fatalf("TryPop() error = %v, want %v", err, ErrClosed)
 	}
 
-	queue, err = New[int](Limits{Packets: 1, Bytes: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := queue.Pop(context.Background())
-		done <- err
-	}()
-	queue.Close()
-	if err := <-done; !errors.Is(err, ErrClosed) {
-		t.Fatalf("Pop() error = %v", err)
-	}
 	if err := queue.Push(Item[int]{Size: 1, Priority: PriorityNormal, Deadline: time.Now().Add(time.Second)}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Push() error = %v", err)
 	}
-	if err := queue.TryPop(&item, queue.Now()); !errors.Is(err, ErrClosed) {
-		t.Fatalf("TryPop() error = %v, want %v", err, ErrClosed)
+	if err := queue.TryPopPriority(PriorityControl, &item, queue.Now()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("TryPopPriority() error = %v, want %v", err, ErrClosed)
 	}
 }
 
