@@ -106,6 +106,28 @@ func TestListenWithRetry(t *testing.T) {
 		})
 	})
 
+	t.Run("LateBind", func(t *testing.T) {
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		synctest.Test(t, func(t *testing.T) {
+			deadline := time.Now().Add(listenerStartupTimeout)
+			got, err := listenWithRetry(t.Context(), listener.Addr().String(), deadline,
+				func(ctx context.Context, _, _ string) (net.Listener, error) {
+					<-ctx.Done()
+					return listener, nil
+				})
+			if got != nil || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("listenWithRetry() = %v, %v, want nil, deadline exceeded", got, err)
+			}
+		})
+		if err := listener.SetDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("late listener deadline error = %v, want closed listener", err)
+		}
+	})
+
 	t.Run("OutlivesStartupDeadline", func(t *testing.T) {
 		config := net.ListenConfig{}
 		listener, err := listenWithRetry(context.Background(), "127.0.0.1:0", time.Now().Add(100*time.Millisecond), config.Listen)

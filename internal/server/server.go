@@ -460,7 +460,7 @@ func (s *Server) Serve(parent context.Context, listener net.Listener) error {
 
 // temporaryAcceptError identifies resource pressure and failed incoming connections on a reusable TCP listener.
 func temporaryAcceptError(err error) bool {
-	//lint:ignore SA1019 Match net/http's accept retry policy, including connection resets classified by net.OpError.
+	//lint:ignore SA1019 Match net/http's accept retry policy before checking wrapped socket errors.
 	if temporary, ok := errors.AsType[net.Error](err); ok && temporary.Temporary() {
 		return true
 	}
@@ -470,8 +470,8 @@ func temporaryAcceptError(err error) bool {
 	}
 	switch errno {
 	case syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM, syscall.ENETDOWN,
-		syscall.ENETUNREACH, syscall.EHOSTDOWN, syscall.EHOSTUNREACH, syscall.EPROTO,
-		syscall.ENOPROTOOPT, syscall.EOPNOTSUPP:
+		syscall.ENETUNREACH, syscall.EHOSTDOWN, syscall.EHOSTUNREACH, syscall.ECONNRESET,
+		syscall.ECONNABORTED, syscall.ETIMEDOUT, syscall.EPROTO, syscall.ENOPROTOOPT, syscall.EOPNOTSUPP:
 		return true
 	default:
 		return false

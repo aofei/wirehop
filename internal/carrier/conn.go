@@ -161,6 +161,7 @@ type WebSocketConn struct {
 	message           webSocketMessageReader
 	writeBuffer       []byte
 	writeMu           sync.Mutex
+	deadline          *webSocketDeadline
 	closeOnce         sync.Once
 	closeErr          error
 }
@@ -190,10 +191,10 @@ func (r *webSocketMessageReader) Read(buffer []byte) (int, error) {
 }
 
 // newWebSocketConn wraps a WebSocket whose transport keeps connection EOF distinct from message boundaries.
-func newWebSocketConn(connection *websocket.Conn, networkConnection net.Conn) *WebSocketConn {
+func newWebSocketConn(connection *websocket.Conn, networkConnection net.Conn, deadline *webSocketDeadline) *WebSocketConn {
 	connection.SetReadLimit(WebSocketReadLimit)
 	return &WebSocketConn{
-		conn: connection, networkConnection: networkConnection,
+		conn: connection, networkConnection: networkConnection, deadline: deadline,
 		messageReader: bufio.NewReaderSize(nil, streamReadBufferSize),
 	}
 }
@@ -374,6 +375,11 @@ func (c *WebSocketConn) setWriteDeadline(deadline time.Time) error {
 	if c.networkConnection == nil {
 		return nil
 	}
+	c.deadline.mu.Lock()
+	defer c.deadline.mu.Unlock()
+	if c.deadline.closing {
+		return net.ErrClosed
+	}
 	if err := c.networkConnection.SetWriteDeadline(deadline); err != nil {
 		return fmt.Errorf("set WebSocket carrier write deadline: %w", err)
 	}
@@ -381,24 +387,19 @@ func (c *WebSocketConn) setWriteDeadline(deadline time.Time) error {
 }
 
 // writeLocked writes one complete binary WebSocket message while writeMu is held and clears its operation deadline.
-func (c *WebSocketConn) writeLocked(ctx context.Context, encoded []byte, deadline time.Time) (err error) {
+func (c *WebSocketConn) writeLocked(ctx context.Context, encoded []byte, deadline time.Time) error {
 	if len(encoded) > WebSocketReadLimit {
 		return ErrWebSocketMessageTooLarge
 	}
 	if err := c.setWriteDeadline(deadline); err != nil {
 		return err
 	}
-	if !deadline.IsZero() {
-		// The reader may write WebSocket control frames between application writes.
-		defer func() {
-			resetErr := c.setWriteDeadline(time.Time{})
-			if err == nil {
-				err = resetErr
-			}
-		}()
-	}
 	if err := c.conn.Write(ctx, websocket.MessageBinary, encoded); err != nil {
 		return fmt.Errorf("write WebSocket carrier message: %w", err)
+	}
+	if !deadline.IsZero() {
+		// The reader may write WebSocket control frames between successful application writes.
+		return c.setWriteDeadline(time.Time{})
 	}
 	return nil
 }
@@ -540,6 +541,18 @@ func encodeDataBatch(buffer *[]byte, data []protocol.Data) ([]byte, error) {
 		return encodedProbes()[:len(data)*protocol.ProbeFrameSize], nil
 	}
 	encoded := (*buffer)[:0]
+	// Every frame is larger than its payload. A short first datagram can precede a full jumbo batch.
+	if len(data) > 1 && batchPayloadSize(data) > cap(encoded) {
+		var size int
+		for _, packet := range data {
+			frameSize, err := protocol.DataFrameSize(packet)
+			if err != nil {
+				return nil, err
+			}
+			size += frameSize
+		}
+		encoded = make([]byte, 0, size)
+	}
 	for _, packet := range data {
 		var err error
 		encoded, err = protocol.AppendDataFrame(encoded, packet)
@@ -547,8 +560,22 @@ func encodeDataBatch(buffer *[]byte, data []protocol.Data) ([]byte, error) {
 			return nil, err
 		}
 	}
-	*buffer = reusableBuffer(encoded)
+	if cap(encoded) <= maximumRetainedBufferCapacity {
+		*buffer = encoded[:0]
+	} else if len(encoded) <= maximumRetainedBufferCapacity {
+		// Slice growth can overshoot the retention limit even when the batch fits.
+		*buffer = make([]byte, 0, maximumRetainedBufferCapacity)
+	}
 	return encoded, nil
+}
+
+// batchPayloadSize returns a lower bound on the encoded size without inspecting packet contents.
+func batchPayloadSize(data []protocol.Data) int {
+	var size int
+	for index := range data {
+		size += len(data[index].Payload)
+	}
+	return size
 }
 
 // zeroProbeBatch recognizes the shared padding used by capacity discovery. Only the first copy of a repeated

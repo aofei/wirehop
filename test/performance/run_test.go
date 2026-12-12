@@ -37,8 +37,10 @@ func TestPerformanceRunnerRetainsFailureEvidence(t *testing.T) {
 		{name: "MaximumIntegerDuration", exit: 2, duration: "9223372036854775807"},
 		{name: "OverflowDuration", exit: 2, duration: "9223372036854775808"},
 		{name: "MaximumDuration", exit: 1, duration: "86400"},
-		{name: "Startup", exit: 1},
+		{name: "MaximumLatencyDuration", exit: 1, duration: "10000", latency: true},
+		{name: "ExcessiveLatencyDuration", exit: 2, duration: "10001", latency: true},
 		{name: "StartupWithLatency", exit: 1, latency: true},
+		{name: "StartupWithObservation", exit: 1},
 		{name: "CounterCollection", exit: 17},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -115,6 +117,9 @@ exit 0
 			if tt.latency {
 				t.Setenv("WIREHOP_TEST_LATENCY_BINARY", filepath.Join(directory, "wirehop"))
 			}
+			if tt.name == "StartupWithObservation" {
+				t.Setenv("WIREHOP_TEST_OBSERVE", "true")
+			}
 			if tt.name == "ExistingResults" {
 				if err := os.Mkdir(results, 0700); err != nil {
 					t.Fatal(err)
@@ -180,6 +185,14 @@ exit 0
 			calls, err := os.ReadFile(transcript)
 			if err != nil || !strings.Contains(string(calls), "rm -f ") || !strings.Contains(string(calls), "network rm ") {
 				t.Fatalf("capture failure prevented cleanup: %s, %v", calls, err)
+			}
+			if tt.name == "StartupWithObservation" {
+				setup := strings.Index(string(calls), "sh -s -- 10mbit 100mbit")
+				observe := strings.Index(string(calls), "/test/observe.sh router")
+				server := strings.Index(string(calls), "/test/node.sh server")
+				if setup < 0 || observe <= setup || server <= observe {
+					t.Fatalf("router observation must start after shaping and before the server: %s", calls)
+				}
 			}
 		})
 	}

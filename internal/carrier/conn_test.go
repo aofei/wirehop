@@ -128,6 +128,26 @@ func TestEncodeDataBatch(t *testing.T) {
 		DeadlineMicros: 1000,
 		Payload:        append([]byte{4}, make([]byte, 31)...),
 	}
+	jumbo := packet
+	jumbo.Payload = make([]byte, 8952)
+	jumbo.Payload[0] = 4
+	t.Run("PacketIDGrowth", func(t *testing.T) {
+		var buffer []byte
+		batch := []protocol.Data{jumbo, jumbo, jumbo}
+		for _, firstID := range []uint64{1, 256} {
+			for index := range batch {
+				batch[index].PacketID = firstID + uint64(index)
+			}
+			encoded, err := encodeDataBatch(&buffer, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cap(buffer) < len(encoded) || cap(buffer) > maximumRetainedBufferCapacity {
+				t.Fatalf("retained capacity = %d for %d encoded bytes", cap(buffer), len(encoded))
+			}
+		}
+	})
+
 	for _, tt := range []struct {
 		name   string
 		batch  []protocol.Data
@@ -140,6 +160,11 @@ func TestEncodeDataBatch(t *testing.T) {
 		{name: "OpaqueFirst", batch: []protocol.Data{opaque, probe}},
 		{name: "OpaqueLast", batch: []protocol.Data{probe, opaque}},
 		{name: "Mixed", batch: []protocol.Data{probe, packet, probe}},
+		{name: "MixedSizes", batch: []protocol.Data{jumbo, packet, probe}},
+		{name: "JumboBatch", batch: slices.Repeat([]protocol.Data{jumbo}, 8)},
+		{name: "JumboAfterKeepalive", batch: append([]protocol.Data{packet}, slices.Repeat([]protocol.Data{jumbo}, 7)...)},
+		{name: "InvalidSuffix", batch: []protocol.Data{packet, {PacketID: 2, Payload: packet.Payload}}},
+		{name: "InvalidJumboSuffix", batch: []protocol.Data{packet, jumbo, {PacketID: 2, Payload: jumbo.Payload}}},
 		{name: "InvalidProbe", batch: []protocol.Data{probe, {DeadlineMicros: 1, Payload: probe.Payload}}},
 		{name: "MissingDeadline", batch: []protocol.Data{probe, {PacketID: 1, Payload: probe.Payload}}},
 		{name: "ShortProbe", batch: []protocol.Data{probe, {Payload: probe.Payload[1:]}}},
@@ -160,13 +185,18 @@ func TestEncodeDataBatch(t *testing.T) {
 				t.Fatalf("batch differs from individual frames, error = %v, want %v", err, wantErr)
 			}
 			if err != nil {
+				if got != nil || cap(buffer) != cap(private) || &buffer[:1][0] != &private[:1][0] {
+					t.Fatal("rejected batch exposed a prefix or replaced the private write buffer")
+				}
 				return
 			}
 			if (&got[0] == &encodedProbes()[0]) != tt.shared {
 				t.Fatal("unexpected use of shared probe storage")
 			}
-			if tt.shared && (cap(buffer) != cap(private) || &buffer[:1][0] != &private[:1][0]) {
-				t.Fatal("shared batch replaced the connection's private write buffer")
+			if tt.shared || len(got) > maximumRetainedBufferCapacity {
+				if cap(buffer) != cap(private) || &buffer[:1][0] != &private[:1][0] {
+					t.Fatal("shared or oversized batch replaced the connection's private write buffer")
+				}
 			}
 		})
 	}

@@ -8,6 +8,68 @@ import (
 	"github.com/aofei/wirehop/internal/protocol"
 )
 
+func TestMeasurementCoordinatorRejectBegin(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		busy      bool
+		queueFull bool
+	}{
+		{name: "Busy", busy: true},
+		{name: "Cooldown"},
+		{name: "FullSchedulerQueue", queueFull: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := newMeasurementFixture(t, true, 2)
+				server := newMeasurementFixture(t, false, 2)
+				switch {
+				case tt.busy:
+					server.receive(t, server.target, protocol.Measurement{Kind: protocol.MeasurementBegin, ID: 1}, 1)
+					server.apply(t)
+					server.write(t, 1)
+				case tt.queueFull:
+					for range cap(server.scheduler.events) {
+						server.scheduler.events <- schedulerEvent{}
+					}
+				default:
+					server.scheduler.measurements.nextAt = time.Now().Add(time.Millisecond)
+				}
+				active := server.scheduler.measurements.active
+				deadline := server.scheduler.measurementDeadline
+				client.scheduler.measurements.nextID = 1
+				client.preferred = 2
+				client.scheduler.measurements.request(client.target)
+				client.apply(t)
+				for index := range 2 {
+					begin := client.write(t, 10)
+					begin.deliver(t, server, 20)
+					begin.deliver(t, server, 20)
+					server.apply(t)
+					if len(server.writes) != 1 {
+						t.Fatalf("got %d responses to Begin on lane %d, want one", len(server.writes), begin.source.LaneID)
+					}
+					rejected := server.write(t, 30)
+					if rejected.source != begin.source || rejected.value.Kind != protocol.MeasurementReady ||
+						rejected.value.Accepted || rejected.value.ID != begin.value.ID {
+						t.Fatal("negative Ready did not match its carrier and operation")
+					}
+					rejected.deliver(t, client, 40)
+					client.apply(t)
+					if client.paused() != (index == 0) {
+						t.Fatal("client must resume as soon as every target has been declined")
+					}
+					// The other Begin can arrive after the cooldown ends.
+					time.Sleep(time.Millisecond)
+				}
+				if server.scheduler.measurements.active != active || server.scheduler.measurementDeadline != deadline ||
+					server.paused() != tt.busy {
+					t.Fatal("declined operation changed the server's pause")
+				}
+			})
+		})
+	}
+}
+
 func TestMeasurementCoordinatorReplyQueueFull(t *testing.T) {
 	for _, tt := range []struct {
 		name      string

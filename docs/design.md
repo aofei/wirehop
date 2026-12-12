@@ -6,14 +6,18 @@ WireHop is a multipath relay that carries WireGuard UDP packets over TCP-based c
 useful goodput, reduce latency under load, and improve path resilience on networks where native UDP is blocked,
 unstable, or rate limited.
 
-> A multipath relay for WireGuard over TCP-based transports.
-
 WireHop combines WireGuard-aware packet handling with independently measured carrier lanes. The design targets:
 
 - WebSocket or TLS TCP reachability when native UDP is unavailable or performs poorly
 - Concurrent lanes across different addresses, IP families, or carrier types
 - Independent connections to one carrier endpoint for measured selection and recovery
 - Continued forwarding and bounded recovery when one lane stalls or fails
+
+For setup examples, see the [README](../README.md#basic-usage). This document covers the
+[session topology](#basic-architecture), [startup and recovery](#client-startup-and-availability-policy),
+[scheduling](#multipath-scheduling), [resource limits](#default-resource-and-timing-limits),
+[target selection](#target-policy), [admission](#authentication-model), [data path](#data-path-io),
+[wire format](#frame-protocol), [CLI](#cli-model), and [deployment](#deployment-guidance).
 
 ## Design boundary
 
@@ -120,6 +124,41 @@ identifier, connection generation, and reconnect backoff for each configured lan
 independently tracks the lane's smoothed round trip time, estimated delivery rate, retained byte backlog, and
 deadline-risk state.
 
+## Path group model
+
+A path group is an internal scheduling scope for lanes that are known or conservatively expected to share the same
+configured carrier endpoint and a substantial part of the same network bottleneck. It prevents WireHop from assuming
+that two TCP connections automatically provide two independent paths or twice the capacity.
+
+Repeated occurrences of the same canonical URL and fixed resolution belong to the same path group. They remain
+independent lanes with independent TCP sequence spaces, congestion windows, retransmission queues, measurements, and
+lifecycle state. Different fixed resolutions belong to different path groups even when their logical URLs are identical.
+A normally resolved URL and an explicitly resolved declaration also belong to different groups.
+
+Canonicalization lowercases DNS names, normalizes IP literals and decimal ports, fills omitted `ws://` and `wss://`
+ports with `80` and `443`, uppercases percent-escape digits, and uses `/` for an omitted WebSocket path. Raw `tcp://`
+and `tls://` URLs require an explicit port. Canonicalization does not decode path-significant escapes or infer that two
+different hostnames or fixed IP addresses reach the same bottleneck.
+
+Carrier URLs reject user information, query parameters, and fragments. Raw `tcp://` and `tls://` URLs cannot contain a
+path. WebSocket URLs use their canonical escaped path as an exact admission endpoint.
+
+The client assigns an opaque session-scoped path group identifier to every configured group and authenticates it during
+lane creation or join. The server accepts and returns that identifier, binds it to the stable lane identity, and rejects
+a reconnect generation that proposes a different group.
+
+Different path groups may still share access links, radio resources, proxies, or server bottlenecks. A path group is a
+conservative scheduling and observability boundary, not proof that groups are physically disjoint.
+
+Path groups guide capacity discovery and WireGuard control-packet duplication. A lane in any group can replace a healthy
+transport primary if it meets the capacity promotion criteria. RTT, delivery rate, retained backlog, and deadline risk
+remain lane-local.
+
+## Lane lifecycle
+
+Lanes are long-lived. Their lifecycle is event-driven rather than age-based, which avoids unnecessary handshakes, packet
+reordering, and scheduling instability.
+
 Lane lifecycle states are local to each endpoint. They describe connection establishment and recovery, usable or
 impaired service, and terminal outcomes. They are not transmitted as a state enum or a flags field:
 
@@ -167,46 +206,11 @@ An `active` lane is not necessarily scheduling-eligible. Eligibility depends on 
 retained-store capacity, packet deadlines, and degradation or abandonment. A timing pause independently gates Data
 writes.
 
-## Path group model
-
-A path group is an internal scheduling scope for lanes that are known or conservatively expected to share the same
-configured carrier endpoint and a substantial part of the same network bottleneck. It prevents WireHop from assuming
-that two TCP connections automatically provide two independent paths or twice the capacity.
-
-Repeated occurrences of the same canonical URL and fixed resolution belong to the same path group. They remain
-independent lanes with independent TCP sequence spaces, congestion windows, retransmission queues, measurements, and
-lifecycle state. Different fixed resolutions belong to different path groups even when their logical URLs are identical.
-A normally resolved URL and an explicitly resolved declaration also belong to different groups.
-
-Canonicalization lowercases DNS names, normalizes IP literals and decimal ports, fills omitted `ws://` and `wss://`
-ports with `80` and `443`, uppercases percent-escape digits, and uses `/` for an omitted WebSocket path. Raw `tcp://`
-and `tls://` URLs require an explicit port. Canonicalization does not decode path-significant escapes or infer that two
-different hostnames or fixed IP addresses reach the same bottleneck.
-
-Carrier URLs reject user information, query parameters, and fragments. Raw `tcp://` and `tls://` URLs cannot contain a
-path. WebSocket URLs use their canonical escaped path as an exact admission endpoint.
-
-The client assigns an opaque session-scoped path group identifier to every configured group and authenticates it during
-lane creation or join. The server accepts and returns that identifier, binds it to the stable lane identity, and rejects
-a reconnect generation that proposes a different group.
-
-Different path groups may still share access links, radio resources, proxies, or server bottlenecks. A path group is a
-conservative scheduling and observability boundary, not proof that groups are physically disjoint.
-
-Path groups guide capacity discovery and WireGuard control-packet duplication. A lane in any group can replace a healthy
-transport primary if it meets the capacity promotion criteria. RTT, delivery rate, retained backlog, and deadline risk
-remain lane-local.
-
-## Lane lifecycle
-
-Lanes are long-lived. Their lifecycle is event-driven rather than age-based, which avoids unnecessary handshakes, packet
-reordering, and scheduling instability.
-
 A lane has a stable lane identifier and a connection generation that starts at 1 and increases within one relay session.
-Reconnecting replaces the old underlying TCP connection with a new generation. Frames and delivery reports identify the
-generation so that stale reports from a previous connection cannot modify current scheduler state. A replacement session
-resets the generation namespace. Generation values never wrap, and exhausting the 64-bit space requires replacing the
-session before that stable lane can reconnect.
+Reconnecting replaces the underlying TCP connection with a new generation. Most frames inherit the generation of their
+carrier. Delivery reports and lane abandonment requests can travel on other lanes, so they explicitly identify the
+affected generation. A replacement session resets the generation namespace. Generation values never wrap, and exhausting
+the 64-bit space requires replacing the session before that stable lane can reconnect.
 
 For each stable lane identifier, the server accepts only a higher generation. When the admitted generation registers
 with the scheduler, it replaces the previous scheduler generation and closes the old carrier. Before discarding the old
@@ -385,16 +389,17 @@ never-admitted endpoint has not established authority over the existing session,
 replacement if it becomes the final configured lane.
 
 A terminal creation rejection stops that lane's creation attempts while other candidates continue. Once a session is
-selected, other lanes attempt authenticated joins using its credentials. A rejected join or established-lane supervisor
-is disabled for that session and does not participate in reconnect backoff. Session replacement evaluates the configured
-lanes again. A client that terminated after all candidates were rejected requires a restart after its configuration or
-remote deployment is corrected.
+selected, other lanes attempt authenticated joins using its credentials. A retryable join failure advances the
+generation and enters reconnect backoff. A terminal lane rejection during a join or on an established connection
+disables that lane for the session. Session replacement evaluates the configured lanes again. A client that terminated
+after all candidates were rejected requires a restart after its configuration or remote deployment is corrected.
 
 Raw-stream responses, WireHop WebSocket admission rejections, and in-session error frames carry machine-readable error
 classes. A WireHop admission rejection for a successfully parsed WebSocket request carries an authenticated binary
 rejection in the `WireHop-Rejection` response header. Its signed class and scope override the HTTP status for client
-lifecycle decisions. An unsigned or invalid response retains status-based handling. Retry behavior never depends on
-free-form diagnostic text. The `lane_rejected` class always has lane scope. The `session_gone` and `session_rejected`
+lifecycle decisions. Missing, malformed, or unverifiable rejection metadata leaves the HTTP status in control. A
+verified rejection with the wrong request nonce rejects the lane as an unexpected response. Retry behavior never depends
+on free-form diagnostic text. The `lane_rejected` class always has lane scope. The `session_gone` and `session_rejected`
 classes always have session scope. A `retryable` error may use either scope according to the resource that failed. A
 lane-scoped retryable error reconnects only that stable lane identity. A session-scoped retryable error replaces the
 complete session after bounded backoff. An in-session `session_rejected` or session-scoped `retryable` error received on
@@ -557,6 +562,8 @@ elapsed work also ends the batch before another attempt. An individual lock wait
 abandonment timers, capacity padding, and the full wake selection run between batches. Idle timers are established
 before extending the first active batch. This adds no packet-formation delay or private prefetched packet queue.
 
+### Primary selection
+
 Each usable lane direction maintains its smoothed RTT, minimum RTT, delivery rate, feedback return delay, and queued and
 retained encoded bytes. Observations and preferred-lane state are direction-local. The shared session clock mapping does
 not merge their capacity estimates.
@@ -597,6 +604,8 @@ primary at its hard memory limit retains the pending ingress item until feedback
 permits another decision. WireGuard controls can still preempt that pending transport item. An initial empty 32-byte
 WireGuard keepalive uses predicted delivery without fixing the bulk-data primary or restarting idle capacity discovery.
 
+### Delivery rate estimation
+
 Each committed transmission records its send time, send-interval anchor, and the preceding cumulative delivered byte
 count and time. Valid feedback samples the bytes since that anchor over the longer corresponding send and feedback
 interval. New flights exclude idle time. Samples need positive delivered bytes and an interval no shorter than one
@@ -633,6 +642,8 @@ capacity loss, while previously committed descriptors retain their captured prov
 pause does not rearm the marker. This prevents early partial feedback from treating an intentionally restarted flight as
 evidence of lower capacity.
 
+### Capacity discovery
+
 A session with at least two healthy distinct path groups becomes eligible for bounded discovery at admission without
 waiting for real transport traffic. Active or pending timing drains defer fresh discovery, and useful traffic keeps
 scheduling priority. After admitting a useful packet, the scheduler serves already-waiting ingress and any preempted
@@ -651,16 +662,22 @@ even when the incumbent or its rate changes. Existing round-robin admission rota
 periods. Unknown capacity retains at most one unreported 4096-byte sample frame within the 16 KiB startup window. A
 measured path with less than half a probe frame per unloaded feedback cycle also keeps at most one unreported probe.
 With no useful packet pending, measured padding credit fits at least one complete encoded probe, subject to the hard
-byte limit. This prevents a small initial estimate from disabling further discovery. Normal flight credit is unchanged.
-The normal byte window still leaves useful-traffic headroom. Other measured paths use eight feedback cycles plus one
-real-data sampling allowance while no real packet is pending. Useful traffic is scheduled before padding. For new probe
-admission, a pending packet restricts retained work to the normal window and reserves its maximum encoded size and one
-packet slot. Already queued padding keeps its writer credit. A round-robin lane cursor prevents one training path from
-monopolizing discovery work. Another period is eligible 30 seconds after the preceding period ends, and only while real
-transport traffic has been scheduled within the last second. Single-path and same-group configurations send no padding.
-Padding deadlines do not themselves justify generation abandonment. Padding bytes still count in the carrier prefix
-preceding any useful datagram. Stalled probe-only progress can temporarily degrade a lane so it cannot block initial
-traffic on a healthy alternative. It does not abandon the generation, and validated progress restores eligibility.
+byte limit. This prevents a small initial estimate from disabling further discovery. Other measured paths use eight
+feedback cycles plus one real-data sampling allowance while no real packet is pending.
+
+When a transport packet is waiting, each new probe must fit the lane's normal window while leaving one slot and room for
+the packet's maximum encoded size. Ingress already accounts for the packet and its payload in the shared retention
+budget. Probe admission leaves 19 bytes free in that budget for the largest possible framing overhead. Other sessions
+can use those bytes after the check. Already queued padding keeps its writer credit.
+
+A round-robin lane cursor prevents one path from monopolizing discovery work. Another period is eligible 30 seconds
+after the preceding period ends, and only while real transport traffic has been scheduled within the last second.
+Single-path and same-group configurations send no padding. Padding deadlines do not themselves justify generation
+abandonment. Padding bytes still count in the carrier prefix preceding any useful datagram. Stalled probe-only progress
+can temporarily degrade a lane so it cannot block initial traffic on a healthy alternative. It does not abandon the
+generation, and validated progress restores eligibility.
+
+### Return delay and RTT estimation
 
 The feedback event identifies its incoming carrier separately from the generation whose progress it reports. Return
 correction combines report-construction delay with the incoming carrier's minimum observed half RTT. Duplicate and
@@ -680,8 +697,6 @@ estimate, and a primary change can still reorder in-flight packets. Different pa
 bottleneck. WireHop cannot infer inner flow semantics from encrypted WireGuard transport packets.
 
 ## Lane count policy
-
-More lanes are not always better.
 
 Benefits of more lanes:
 
@@ -715,9 +730,9 @@ the bottleneck fairness guarantees of a transport with native coupled congestion
 also retains its own ping, session-lifecycle control, and delivery-feedback activity. Operators must account for all
 configured lanes when evaluating shared-bottleneck contention and resource cost.
 
-One lane is the default when reachability and capacity are sufficient. Two repeated declarations in one path group are
-recommended when isolating a single TCP stream stall matters. Additional path groups are useful only when measurements
-or independent failure domains justify their resource cost.
+The client requires 1 to 16 lane declarations. Start with one when reachability and capacity are sufficient. Two
+identical declarations in one path group are recommended when isolating a single TCP stream stall matters. Additional
+path groups are useful only when measurements or independent failure domains justify their resource cost.
 
 ## Packet duplication policy
 
@@ -772,6 +787,8 @@ transmission stores, so opening more sessions or lanes cannot multiply retained 
 charged at its payload size in ingress and at its complete encoded Data-frame size after lane assignment. Moving a
 packet between those states transfers and resizes the same reservation without an unaccounted gap.
 
+### Ingress admission and congestion control
+
 The default ingress packet limit lets MTU-sized bursts use the byte budget while bounding small-packet occupancy. Short
 bursts can follow compressed TCP acknowledgments when path RTT falls, so packet headroom matters even when the average
 offered rate fits the path. Queue byte limits, aggregate retention, and packet deadlines still bound that headroom. A
@@ -807,6 +824,8 @@ queued expiry, or generation drain. This does not require new ingress or local l
 limit cannot fit a capacity probe can still forward ordinary frames that fit. A normal packet held behind a preempting
 control keeps its own expiry check, so a later control deadline cannot prolong its payload or budget retention.
 
+### Per-lane write queues
+
 Ordinary transport admission additionally bounds each lane's unsent encoded bytes to the larger of 16 KiB and 50
 milliseconds at its current parsing-delivery rate estimate. The check observes hard retained capacity and queued bytes
 under the same store mutex. Committed but unreported bytes do not consume this queued budget. An empty queued prefix can
@@ -827,6 +846,8 @@ maintenance timer. The notification never blocks a carrier writer and carries no
 stale wake only causes the scheduler to reconsider its current lanes. Committed-flight credit is still released only by
 a valid parsing report or complete generation drain.
 
+### Packet deadlines
+
 Each packet carries an absolute deadline in the sender's process-relative monotonic clock. Runtime calculations use
 microseconds. The wire deadline rounds up to milliseconds, extending it by at most 999 microseconds. The sender computes
 the initial deadline at UDP ingress from the packet-class lifetime, rounded up to whole microseconds. Ingress rejects an
@@ -839,6 +860,8 @@ The wire protocol permits at most five minutes of packet lifetime. A receiver re
 plausible mapped value is more than five minutes plus the 999-microsecond rounding allowance in the future. A deadline
 that cannot be translated without timestamp overflow is also a protocol violation. Expired but otherwise valid data is
 silently dropped after being counted as parsed carrier progress.
+
+### Transmission storage and feedback
 
 Each lane direction has one bounded transmission store for queued and sent-but-unreported data. Retention preserves the
 packet metadata and payload needed for possible migration. A queued entry that expires before entering carrier order is
@@ -884,6 +907,8 @@ requests calibration before the local RTT observation arrives. This also lets qu
 finish without blocking the cut. Ordinary and discovery window settings retain their values, and the temporary credit
 does not validate a higher propagation minimum. Closing the Data gate prevents its further use, and completing or
 expiring the operation clears it. All drain samples retain application-limited provenance.
+
+### Expiry and memory reclamation
 
 An emptied transmission deque retains at most 512 metadata slots. This accommodates one 256-packet report batch plus
 in-flight progress without repeated allocation and copying under steady traffic. Larger historical capacities still
@@ -1149,10 +1174,12 @@ wg.example.com:51820
 The server creates one target endpoint per session, while a direct forwarder creates one for its process lifetime. An
 IP-literal target produces one candidate without invoking the resolver. A DNS target uses the server's resolver during
 session creation or the forwarder's local resolver during startup. The result combines A and AAAA addresses, converts
-IPv4-mapped results to canonical IPv4, removes duplicates and disallowed addresses, and retains at most 16 candidates in
-resolver order. Target readiness requires at least one usable candidate and one usable UDP address family. A server
-reports a resolution or socket setup error as a retryable creation failure. A direct forwarder applies the startup
-policy below.
+IPv4-mapped results to canonical IPv4, removes duplicates and disallowed addresses, and retains up to 16 candidates in
+resolver order. If the first 16 usable addresses belong to one family, the first usable address from the other family
+replaces the sixteenth entry when available.
+
+Target readiness requires at least one usable candidate and one usable UDP address family. A server reports a resolution
+or socket setup error as a retryable creation failure. A direct forwarder applies the startup policy below.
 
 The direct forwarder binds its local UDP listener before resolving the target. Initial lookup failures, including
 timeouts, missing records, and answers without usable addresses, retry until cancellation. Negative answers can change
@@ -1324,8 +1351,9 @@ uses the retained session secret.
 The server authenticates creation responses and pre-session rejections with the long-term token. Once a join resolves an
 existing session, its acceptance or rejection uses that session's secret. An unknown-session `session_gone` rejection
 uses the long-term token because the server has no retained session secret. The client accepts that fallback only for a
-`session_not_found` code with session-gone class and session scope. Every response echoes the request nonce and supplies
-the server Unix time under the same HMAC.
+`session_not_found` code with session-gone class and session scope. The response authenticates the server Unix time and
+echoed request nonce under the same HMAC. An unsupported-version rejection can use a zero nonce because the request
+layout is unknown.
 
 The long-term token is never sent directly. The returned session secret and all later control frames remain visible and
 modifiable on `tcp://`, so HMAC admission does not turn the carrier into a secure channel.
@@ -1420,8 +1448,9 @@ not disable certificate validation. Both sides require TLS 1.2 or later.
 The client shares one bounded 64-entry TLS session cache across reconnect generations. Cache keys separate HTTPS proxy
 TLS from target TLS, separate raw TLS from WSS, and include the connected socket endpoint when it is observable. Direct
 lanes and HTTPS proxy first hops therefore retain independent tickets for different IP addresses behind one hostname. A
-tunneled WSS target uses its logical address because the proxy does not expose the upstream socket. HTTPS proxy TLS and
-WSS use only HTTP/1.1 ALPN. Raw TLS does not claim an HTTP application protocol.
+tunneled WSS target uses its logical address because the proxy does not expose the upstream socket. The HTTPS proxy
+handshake offers only HTTP/1.1 through ALPN. WSS uses an HTTP/1.1 Upgrade and does not require ALPN negotiation. Raw TLS
+does not claim an HTTP application protocol.
 
 ## Security considerations
 
@@ -1481,6 +1510,29 @@ reads. TLS may use smaller records during connection startup.
 Socket write success only means that the local kernel or TLS stack accepted bytes. It never counts as peer delivery or
 as permission to release retained backlog and packet state.
 
+For a batch of two or more Data frames, the writer uses the sum of the payload lengths as a lower bound on the encoded
+size. If that sum exceeds the write buffer's capacity, it computes the exact size and allocates once. Otherwise, it
+appends frames directly and grows the buffer if the headers require more space. Private buffers retain at most 32 KiB
+between writes. Larger batches use temporary storage without displacing the ordinary buffer. Batches of two to sixteen
+zero-filled capacity probes bypass this sizing step and share a read-only encoding of up to 64 KiB across connections.
+These buffers, size-class overhead, and kernel socket buffers are separate from the retained relay-work budget.
+
+### Carrier reads
+
+All carriers borrow frame contents up to 32 KiB from a buffered reader. Only the first frame can refill the buffer. It
+can span several reads, and a partial tail may move within the buffer during a refill. If the content fits only without
+the header, the reader consumes the header before refilling. Larger contents use separate storage for that read. Once a
+frame is available, the reader also returns any complete buffered followers within the batch limit. WebSocket borrowing
+stays within the current binary message.
+
+The reader owns each returned Data region exclusively until the next carrier read. It decodes each region once,
+restoring any omitted transport prefix over consumed metadata. UDP submission consumes the resulting contiguous datagram
+synchronously.
+
+TCP and TLS readers borrow complete buffered frames before changing the socket read deadline. Every call first checks
+its current context. A read that needs more bytes applies that call's deadline before refilling the buffer, including
+clearing a deadline from an earlier admission phase. Returned frame payloads remain valid until the next read call.
+
 ### UDP batching and buffer ownership
 
 Each Linux UDP reader uses one poll-integrated `recvmmsg` operation to receive the first datagram and up to 15
@@ -1511,31 +1563,16 @@ plus vector metadata. A reader that cannot borrow a vector continues with one po
 scalar staging are released before the socket poller waits, so idle Linux readers retain neither a vector nor a payload
 buffer. Successful receive staging remains owned until accepted datagrams are copied.
 
-All carriers borrow frame contents up to 32 KiB from a buffered reader. Only the first frame can refill the buffer. It
-can span several reads, and a partial tail may move within the buffer during a refill. If the content fits only without
-the header, the reader consumes the header before refilling. Larger contents use separate storage for that read. Once a
-frame is available, the reader also returns any complete buffered followers within the batch limit. WebSocket borrowing
-stays within the current binary message.
-
-The reader owns each returned Data region exclusively until the next carrier read. It decodes each region once,
-restoring any omitted transport prefix over consumed metadata. UDP submission consumes the resulting contiguous datagram
-synchronously. Connections discard private encoding buffers larger than 32 KiB after writing. Batches of two to sixteen
-zero-filled capacity probes share a read-only encoding of up to 64 KiB across connections. These buffers, size-class
-overhead, and kernel socket buffers are separate from the retained relay-work budget.
-
 Adjacent transport packets with the same receiver index share the selected target and socket within one UDP write
-vector. A new vector starts with a fresh lookup. Control packets and changes of receiver index always use their own
-route selection.
+vector. A new vector starts with a fresh lookup. Control packets and changes of receiver index use their own route
+selection. A handshake initiation or a transport packet that first confirms a route starts a new vector. Looking ahead
+past a failed write therefore cannot start a handshake timer or switch the active target for an unsent packet.
 
 One session-wide UDP write slot serializes delivery across carrier readers and exclusively owns the deduplication window
 and delivery scratch storage. Successful UDP submissions update that window before the slot is released. Failed or
 dropped submissions do not record their packet IDs. A separate mutex protects clock-mapping snapshots and updates, and
 it is never held during UDP I/O. Acquiring the write slot refreshes the mapping before deadline checks, so waiting for
 another lane does not preserve an obsolete mapping. A batch with no deliverable packets starts no UDP write deadline.
-
-TCP and TLS readers borrow complete buffered frames before changing the socket read deadline. Every call first checks
-its current context. A read that needs more bytes applies that call's deadline before refilling the buffer, including
-clearing a deadline from an earlier admission phase. Returned frame payloads remain valid until the next read call.
 
 ### WebSocket transport
 
@@ -1562,7 +1599,9 @@ an idle lane can still answer WebSocket Ping frames.
 WebSocket lanes honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`. Proxy selection maps `ws://` to HTTP policy and
 `wss://` to HTTPS policy. Secure WebSocket lanes use CONNECT through selected HTTP or HTTPS proxies. Selected `socks5`
 and `socks5h` proxies use their native TCP tunneling behavior. SOCKS user info requires a 1-255 byte username and a
-password of at most 255 bytes. Invalid proxy configuration is rejected before binding the local UDP socket.
+password of at most 255 bytes. Proxy IP literals must identify a unicast destination. IPv6 literals require brackets,
+and link-local IPv6 addresses require a zone identifier. The client validates the selected proxy before binding the
+local UDP socket.
 
 Rejected HTTP proxy tunnels preserve their numeric CONNECT status. Authentication or policy rejection, including HTTP
 407 and 403, disables that lane. HTTP 408, 429, and 5xx remain retryable. These decisions use the same status policy as
@@ -1577,11 +1616,8 @@ fails before binding the local UDP socket. Operators use `NO_PROXY` to select di
 
 ## Frame protocol
 
-WireHop uses version 1 of its binary framing protocol inside each carrier lane.
-
-The carrier provides a byte stream or WebSocket message stream. WireHop frames provide packet boundaries and control
-messages. Common encodings precede admission and frame layouts. Frame definitions follow numeric type order, and each
-payload lists its fields in wire order. Measurement kinds use the same numeric ordering convention.
+WireHop V1 frames delimit packets and control messages within a byte stream or WebSocket message. The client and server
+must agree on the admission and frame layouts. V1 does not negotiate individual layout revisions.
 
 ### Encoding conventions
 
@@ -1845,11 +1881,14 @@ header before allocating payload storage.
 Frames from retired connection generations are ignored. On a current generation, direction is checked before operation
 identity, so a wrong-direction message is a protocol violation even when its operation ID is stale. Request is a
 coalescing hint. Begin can start a new operation or enroll a target during an active operation's preparation. A repeated
-Begin for a target that has already begun is ignored. A Begin outside the active operation whose ID does not exceed the
-greatest previously observed Begin ID is also ignored. For Ready, Probe, Reply, and Result, an operation ID that does
-not match the active operation is ignored, whether it is lower or higher. Messages for unenrolled or completed targets
-are also ignored after direction validation. For a live enrolled target of the matching operation, these phases must
-match its expected phase, otherwise they are protocol violations. Every payload must end at its kind's final field.
+Begin for a target that has already begun is ignored. Outside the active operation the server ignores IDs below the
+highest Begin ID it has seen. If it declined that highest ID, it also declines the first Begin for that ID on each
+additional lane. This decision holds even if the cooldown ends between arrivals. Other repeated IDs are ignored.
+
+For Ready, Probe, Reply, and Result, an operation ID that does not match the active operation is ignored, whether it is
+lower or higher. Messages for unenrolled or completed targets are also ignored after direction validation. For a live
+enrolled target of the matching operation, these phases must match its expected phase, otherwise they are protocol
+violations. Every payload must end at its kind's final field.
 
 #### Lane abandon
 
@@ -2091,6 +2130,8 @@ out of order. The cohort cannot grow after timing begins. An empty unrequested s
 exchange. Every session lane's committed Data prefix must still drain to remove the session's own load from shared
 bottlenecks.
 
+##### Measurement exchange
+
 The measurement exchange proceeds as follows:
 
 1. The client reserves the session operation, requests its local ingress cut, and sends Measurement Begin immediately on
@@ -2115,10 +2156,12 @@ captured pause deadline. An unsolicited carrier cannot supply another target's t
 Each endpoint retains `t1` from its own Probe transaction. Reply carries only `t2` and `t3` and uses the operation ID,
 actual carrier generation, and expected phase to identify that retained sample.
 
-A negative Ready retires only its target. Remaining ready targets proceed regardless of response order without extending
-the captured deadline or bypassing the local prefix proof. If the server cannot queue its primary's initial Request, it
-removes that unannounced member so the other carriers can still prepare. The client can still enroll that carrier with
-its own Begin before timing starts.
+A server that is busy, cooling down, or unable to queue a new drain sends a negative Ready on each requesting lane while
+the rejected ID remains the latest. Each lane needs its own response so the client can release the pause without waiting
+for the transaction timeout. A negative Ready retires only its target. Remaining ready targets proceed regardless of
+response order without extending the captured deadline or bypassing the local prefix proof. If the server cannot queue
+its primary's initial Request, it removes that unannounced member so the other carriers can still prepare. The client
+can still enroll that carrier with its own Begin before timing starts.
 
 If the server cannot enqueue a Reply, it retires only that target. No Reply reached the carrier writer, so that target
 has not exposed a hold promise. Other targets retain their existing promises, and the client's independent Probe promise
@@ -2159,6 +2202,8 @@ prefix. Subtracting server processing time alone would not remove queueing encou
 server. Prefix proof establishes peer parsing of committed Data, not acknowledgment of every underlying TCP segment.
 Protocol controls, transport control traffic, and retransmissions can still occur. The resulting measurement bounds new
 Data commitment from this session. It does not prove that unrelated traffic or the physical path is unloaded.
+
+##### Timeouts and retry policy
 
 Both local preparation and wire completion share one non-extendable eight-second transaction deadline. The transaction
 reserves twice the per-frame four-second wire-hold budget to include preparation. A delayed committed prefix can require
@@ -2203,6 +2248,8 @@ cooldown coalesce without a pending-target queue. Unrequested carriers receive n
 still requires its own valid timestamps, unchanged generation, and live prefix proof. Late requests and targets that
 cannot finish within the original pause must wait for fresh eligible evidence after cooldown.
 
+##### Draining accepted work
+
 During preparation, already accepted work drains on the existing healthy primary within hard memory limits. An absent or
 unhealthy primary permits ordinary selection of a usable lane. Scheduler-held pending and preempted packets belong to
 the cut, as do accepted control and transport packets in ingress and transmission queues. Only queued padding can remain
@@ -2238,6 +2285,8 @@ is extended. A packet can still expire during draining on a slow or failed path.
 application Data drain before intentional Data quiescence instead of being held throughout the clock exchange. Expiry
 maintenance continues and reclaims queued work. Resume provenance protects delivery-rate sampling from the artificial
 pause.
+
+##### Refresh triggers
 
 Locally triggered refresh requests require measured delivery capacity and a newly accepted ordinary timing sample. Both
 its processing-adjusted RTT and the operating RTT average must yield feedback cycles longer than the four-cycle time
@@ -2285,8 +2334,11 @@ call that opened that message. Clock-sync admission reads enforce their phase de
 cancellation. The lane owner controls teardown, preserving abortive close when a generation must discard old stream
 bytes. For TCP and TLS lanes, length-prefixed frames are read directly from the ordered byte stream.
 
-Abortive teardown closes the underlying TCP socket before releasing TLS or WebSocket state. Configuring zero linger
-alone is insufficient because TLS closure can attempt to send a close notification while the send buffer is full.
+An abandoned generation, a detected system resume, a Ping inactivity timeout, or a carrier write timeout triggers
+abortive teardown. WireHop closes the underlying TCP socket before releasing TLS or WebSocket state. Configuring zero
+linger alone is insufficient because TLS closure can attempt to send a close notification while the send buffer is full.
+Ordinary shutdown retains the normal close path. Once WebSocket teardown starts, an application writer cannot clear the
+deadline of a concurrent TLS close.
 
 Transport EOF remains distinct from WebSocket message EOF across HTTP upgrade buffering, TLS, and proxy routes. A failed
 WebSocket payload read exposes no partial bytes because client masking may not have been removed yet. Complete WireHop
@@ -2301,50 +2353,33 @@ not use the WireHop admission protocol and therefore does not read a token.
 `wirehop version` and `wirehop --version` write the binary's version, or `devel` for an unversioned local build, to
 standard output and exit with status `0`.
 
-Client flags:
+### Command options
 
-- `--listen` local UDP address
-- `--target` remote WireGuard endpoint
-- Repeatable `--lane` carrier declaration
-- Optional `--reserved` canonical Base64 value for client-side reserved field translation
-- Optional `--tls-server-name` override when connecting by IP address
-- Optional Linux `--fwmark` for carrier route exclusion
-- `--allow-insecure` when a plaintext lane is configured
+Use `wirehop help client`, `wirehop help server`, or `wirehop help forward` to inspect the options for one command. Each
+flag can occur once unless marked repeatable.
 
-Server flags:
+| Flag | Client | Server | Forward |
+| --- | --- | --- | --- |
+| `--listen` | Local UDP address | Carrier URL, repeatable | Local UDP address |
+| `--target` | Remote WireGuard endpoint | Unavailable | Remote WireGuard endpoint |
+| `--lane` | Carrier declaration, repeatable up to 16 times | Unavailable | Unavailable |
+| `--allow-target` | Unavailable | Exact WireGuard endpoint, repeatable | Unavailable |
+| `--reserved` | Optional translation | Unavailable | Optional translation |
+| `--tls-server-name` | Optional TLS hostname override for every secure lane | Unavailable | Unavailable |
+| `--tls-cert` and `--tls-key` | Unavailable | Required for secure listeners | Unavailable |
+| `--allow-insecure` | Required for plaintext lanes | Required for plaintext listeners | Unavailable |
+| `--fwmark` | Optional Linux carrier and DNS socket mark | Unavailable | Optional Linux upstream UDP and DNS socket mark |
 
-- Repeatable `--listen` carrier URL
-- Repeatable `--allow-target` WireGuard endpoint
-- `--tls-cert` and `--tls-key` for TLS listeners
-- `--allow-insecure` when plaintext carriers are enabled
-
-Every configured listener must have a distinct canonical bind address. Different schemes or WebSocket paths cannot
-declare the same local address as separate listeners.
-
-The server validates all options, loads the TLS key pair when required, and binds every configured listener before
-serving any of them. All listeners share one startup deadline. Listener hostname lookup failures, including missing
-records, use the bounded initial DNS retry policy. Each lookup is also limited by the remaining shared budget. Local
-bind failures such as an occupied port, insufficient permissions, or an unavailable local address fail immediately.
-Failure or cancellation during preparation closes all sockets already prepared. Once serving, a terminal listener
-failure stops the remaining listeners and the server process. One configured TLS key pair serves all `tls://` and
-`wss://` listeners. Listener URLs may omit the host to bind a wildcard address, but they still require an effective
-nonzero port. Shutdown cancels and waits for active raw-stream and hijacked WebSocket handlers before the command
-returns.
-
-Forward flags:
-
-- `--listen` local UDP address
-- `--target` remote WireGuard endpoint
-- Optional `--reserved` canonical Base64 value for local reserved field translation
-- Optional Linux `--fwmark` for upstream target and DNS route exclusion
-
-Every configuration option other than `--lane`, server `--listen`, and `--allow-target` may appear at most once.
+The client requires `--listen`, `--target`, and at least one `--lane`. The server requires at least one `--listen` and
+one `--allow-target`. The forwarder requires `--listen` and `--target`.
 
 The client and forward `--listen` values are IP-literal endpoints with an explicit port. Port `0` requests a dynamic
 port. IPv4-mapped IPv6 and multicast listen addresses are rejected. The `client --target`, `server --allow-target`, and
 `forward --target` values use the canonical logical target policy and may contain an IP literal or ASCII hostname with
 an explicit, nonzero port. The client and forward `--reserved` values decode to exactly three bytes, must not be all
 zero, and affect only the local UDP boundary.
+
+### Client lanes
 
 A lane declaration is either a carrier URL or a structured fixed-resolution declaration:
 
@@ -2363,15 +2398,38 @@ requires a nonempty host. A structured declaration requires that host to be a ho
 the socket destination port. The fixed IP does not replace the HTTP Host, TLS SNI, certificate hostname, scheme, or
 WebSocket path.
 
-The client and server require `WIREHOP_TOKEN` in their environment. Repeating `--listen` on the server enables multiple
-carrier listeners. Every `--lane` occurrence creates an independent lane and TCP connection in the same session. The CLI
-preserves identical declarations. Identical canonical URLs with the same resolution belong to one path group, while
-different fixed resolutions belong to different groups.
+Every `--lane` occurrence creates an independent lane and TCP connection in the same session. The CLI preserves
+identical declarations. Identical canonical URLs with the same resolution belong to one path group, while different
+fixed resolutions belong to different groups.
+
+### Server listeners
+
+Every configured listener must have a distinct canonical bind address. Different schemes or WebSocket paths cannot
+declare the same local address as separate listeners.
+
+The server validates all options, loads the TLS key pair when required, and binds every configured listener before
+serving any of them. All listeners share one startup deadline. Listener hostname lookup failures, including missing
+records, use the bounded initial DNS retry policy. Each lookup is also limited by the remaining shared budget. Local
+bind failures such as an occupied port, insufficient permissions, or an unavailable local address fail immediately.
+Failure or cancellation during preparation closes all sockets already prepared. Once serving, a terminal listener
+failure stops the remaining listeners and the server process. One configured TLS key pair serves all `tls://` and
+`wss://` listeners. Listener URLs may omit the host to bind a wildcard address, but they still require an effective
+nonzero port. Shutdown cancels and waits for active raw-stream and hijacked WebSocket handlers before the command
+returns.
+
+### Forwarder startup
 
 The forwarder binds its local listener before resolving its target and opening upstream UDP sockets. A fixed-port
 startup is silent. With port `0`, the selected address is printed only after target preparation succeeds.
 
 ## Deployment guidance
+
+### Session routing
+
+All lanes of one session must reach the WireHop server process that accepted creation. Listeners in that process share
+session state. Separate processes using the same token have independent session tables and target sockets. Route
+additional connections and reconnects to the same instance, including when using multiple proxy addresses or IP
+families. A server restart discards this state and requires session creation.
 
 ### Lane selection
 

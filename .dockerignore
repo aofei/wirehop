@@ -1,0 +1,5 @@
+.worktrees
+dist
+bin
+wirehop
+coverage.out

@@ -102,14 +102,13 @@ func Parse(value string) (Spec, error) {
 	if resolveIP.Zone() != "" {
 		return Spec{}, newInvalidError("resolve IP cannot contain a zone", nil)
 	}
-	resolveIP = resolveIP.Unmap()
-	if resolveIP.Is6() && resolveIP.IsLinkLocalUnicast() {
-		return Spec{}, newInvalidError("resolve cannot use an IPv6 link-local address without a zone", nil)
-	}
 	if !laneurl.ValidDialIP(resolveIP) {
+		if resolveIP.IsLinkLocalUnicast() {
+			return Spec{}, newInvalidError("resolve cannot use an IPv6 link-local address without a zone", nil)
+		}
 		return Spec{}, newInvalidError("resolve must be a unicast IP address", nil)
 	}
-	return Spec{url: url, resolveIP: resolveIP}, nil
+	return Spec{url: url, resolveIP: resolveIP.Unmap()}, nil
 }
 
 // structured reports whether value uses key-value fields rather than URL shorthand.

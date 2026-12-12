@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aofei/wirehop/internal/netsetup"
 	"github.com/aofei/wirehop/internal/protocol"
 	targetpkg "github.com/aofei/wirehop/internal/target"
 	"github.com/aofei/wirehop/internal/wgpacket"
@@ -232,6 +233,58 @@ func TestRemoteWriteBatch(t *testing.T) {
 	}
 	if remote.current != thirdAddress || !remote.transportRoutes[3].confirmed {
 		t.Fatal("last transport route was not confirmed")
+	}
+}
+
+func TestRemoteWriteBatchRetryPreservesAffinity(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		retry []byte
+	}{
+		{name: "Rekey", retry: indexedWireGuardPacket(1, 148, 11, 0)},
+		{name: "UnindexedTransport", retry: indexedWireGuardPacket(4, 48, 0, 1)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first, second := listenUDP(t), listenUDP(t)
+			firstAddress := first.LocalAddr().(*net.UDPAddr).AddrPort()
+			secondAddress := second.LocalAddr().(*net.UDPAddr).AddrPort()
+			now := time.Now()
+			remote := &Remote{
+				sockets:        [2]*net.UDPConn{listenUDP(t)},
+				candidates:     []netip.AddrPort{firstAddress, secondAddress},
+				current:        firstAddress,
+				currentRouteAt: now.Add(-time.Second),
+				transportRoutes: map[uint32]targetRoute{
+					2: {address: secondAddress, created: now, expires: now.Add(targetRouteLifetime)},
+				},
+			}
+			remote.batchSockets[0] = newUDPBatchConn(remote.sockets[0])
+			payloads := [][]byte{
+				indexedWireGuardPacket(4, 32, 0, 1),
+				indexedWireGuardPacket(4, protocol.MaxPacketSize, 0, 1),
+				tt.retry,
+				indexedWireGuardPacket(4, 64, 0, 2),
+			}
+			deadline := time.Now().Add(time.Second)
+			count, err := remote.WriteBatch(t.Context(), payloads, deadline)
+			errno, _ := netsetup.SocketErrno(err)
+			if count != 1 || !errors.Is(err, ErrDatagramDropped) || errno != syscall.EMSGSIZE {
+				t.Fatalf("oversized write = %d, %v, want second packet dropped for size", count, err)
+			}
+			readUDP(t, first, len(payloads[0]))
+			if remote.current != firstAddress || !remote.handshakeStarted.IsZero() || remote.transportRoutes[2].confirmed {
+				t.Fatal("unsent suffix changed the selected target or started handshake failover")
+			}
+			count, err = remote.WriteBatch(t.Context(), payloads[2:], deadline)
+			if count != 2 || err != nil {
+				t.Fatalf("retry = %d, %v, want 2, nil", count, err)
+			}
+			readUDP(t, first, len(tt.retry))
+			readUDP(t, second, len(payloads[3]))
+			if remote.current != secondAddress || !remote.handshakeStarted.IsZero() || !remote.transportRoutes[2].confirmed {
+				t.Fatal("retry did not confirm the second target")
+			}
+		})
 	}
 }
 
@@ -708,25 +761,27 @@ func TestRemoteDestinationsPreservesConfirmedTarget(t *testing.T) {
 		handshakeRoutes: make(map[uint32]targetRoute), transportRoutes: make(map[uint32]targetRoute),
 	}
 	now := time.Now()
+	firstTransport := wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}
+	secondTransport := wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 12}
 	remote.observeSource(first, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 11}, now)
-	remote.destinations(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}, nil, now)
+	remote.destinationsLocked(firstTransport, nil, now)
 	initiation := wgpacket.Header{Kind: wgpacket.HandshakeInitiation, SenderIndex: 21}
 	for _, elapsed := range []time.Duration{time.Second, 2 * time.Second} {
-		got := remote.destinations(initiation, nil, now.Add(elapsed))
+		got := remote.destinationsLocked(initiation, nil, now.Add(elapsed))
 		if len(got) != 1 || got[0] != first {
 			t.Fatalf("routine rekey destinations = %v, want only %s", got, first)
 		}
 	}
-	remote.destinations(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}, nil, now.Add(3*time.Second))
-	if got := remote.destinations(initiation, nil, now.Add(6*time.Second)); len(got) != 2 {
+	remote.destinationsLocked(firstTransport, nil, now.Add(3*time.Second))
+	if got := remote.destinationsLocked(initiation, nil, now.Add(6*time.Second)); len(got) != 2 {
 		t.Fatalf("unanswered handshake retry destinations = %v, want both candidates", got)
 	}
 	remote.observeSource(second, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 12}, now.Add(7*time.Second))
-	remote.destinations(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 12}, nil, now.Add(7*time.Second))
-	remote.destinations(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}, nil, now.Add(8*time.Second))
+	remote.destinationsLocked(secondTransport, nil, now.Add(7*time.Second))
+	remote.destinationsLocked(firstTransport, nil, now.Add(8*time.Second))
 	remote.observeSource(first, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 11}, now.Add(9*time.Second))
-	remote.destinations(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}, nil, now.Add(9*time.Second))
-	if got := remote.destinations(initiation, nil, now.Add(10*time.Second)); len(got) != 1 || got[0] != second {
+	remote.destinationsLocked(firstTransport, nil, now.Add(9*time.Second))
+	if got := remote.destinationsLocked(initiation, nil, now.Add(10*time.Second)); len(got) != 1 || got[0] != second {
 		t.Fatalf("rekey after old-key traffic routes to %v, want selected target %s", got, second)
 	}
 	unsolicited := wgpacket.Header{Kind: wgpacket.HandshakeInitiation, SenderIndex: 31}
@@ -752,7 +807,7 @@ func TestRemoteDestinationsRoutesCookies(t *testing.T) {
 			}
 			now := time.Now()
 			remote.observeSource(peer, wgpacket.Header{Kind: kind, SenderIndex: 42}, now)
-			got := remote.destinations(wgpacket.Header{Kind: wgpacket.CookieReply, ReceiverIndex: 42}, nil, now)
+			got := remote.destinationsLocked(wgpacket.Header{Kind: wgpacket.CookieReply, ReceiverIndex: 42}, nil, now)
 			if len(got) != 1 || got[0] != peer {
 				t.Fatalf("cookie reply destinations = %v, want %s", got, peer)
 			}
@@ -1048,23 +1103,27 @@ func readAndRelease(t *testing.T, endpoint Endpoint) {
 
 func listenCandidatePair(t *testing.T) (*net.UDPConn, *net.UDPConn) {
 	t.Helper()
-	first, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
-	if err != nil {
-		t.Fatal(err)
+	for attempt := 1; ; attempt++ {
+		first, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An ephemeral port available on IPv4 can already be in use on IPv6.
+		port := first.LocalAddr().(*net.UDPAddr).Port
+		second, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: port})
+		if err != nil {
+			first.Close()
+			if errno, _ := netsetup.SocketErrno(err); errno == syscall.EADDRINUSE && attempt < 10 {
+				continue
+			}
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			first.Close()
+			second.Close()
+		})
+		return first, second
 	}
-	port := first.LocalAddr().(*net.UDPAddr).Port
-	second, err := net.ListenUDP("udp6", net.UDPAddrFromAddrPort(
-		netip.AddrPortFrom(netip.MustParseAddr("::1"), uint16(port)),
-	))
-	if err != nil {
-		first.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		first.Close()
-		second.Close()
-	})
-	return first, second
 }
 
 func writeUDP(t *testing.T, conn *net.UDPConn, target netip.AddrPort, payload []byte) {

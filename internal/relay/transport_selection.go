@@ -229,6 +229,12 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 	}
 	progressed := false
 	s.lastProbeLane = probe.registration.LaneID
+	headroom := 0
+	if reserveBytes > 0 {
+		// Ingress already charges the pending packet and its payload to the shared budget.
+		// Leave enough space for framing when the writer frees the primary's queue.
+		headroom = maximumFrameOverhead
+	}
 	transmission := retainedTransmission{
 		deadlineMicros: uint64(deadline.UnixMicro()),
 		packet:         datagram.Packet{Payload: probePadding[:]},
@@ -242,7 +248,7 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 			saturatingAdd(probe.probeBytes, protocol.ProbeFrameSize) > byteBudget {
 			break
 		}
-		if err := probe.registration.Store.pushValidatedAt(transmission, protocol.ProbeFrameSize, now); err != nil {
+		if err := probe.registration.Store.pushValidatedAt(transmission, protocol.ProbeFrameSize, headroom, now); err != nil {
 			break
 		}
 		probe.probeBytes += protocol.ProbeFrameSize

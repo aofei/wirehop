@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"syscall"
 	"testing"
@@ -54,6 +55,8 @@ func TestServerServeAcceptRecovery(t *testing.T) {
 		{name: "SocketBufferPressure", err: syscall.ENOBUFS, retryable: true},
 		{name: "KernelMemoryPressure", err: syscall.ENOMEM, retryable: true},
 		{name: "IncomingConnectionNetworkFailure", err: syscall.ENETDOWN, retryable: true},
+		{name: "ConnectionReset", err: os.NewSyscallError("accept", syscall.ECONNRESET), retryable: true},
+		{name: "ConnectionAborted", err: os.NewSyscallError("accept", syscall.ECONNABORTED), retryable: true},
 		{name: "AcceptTimeout", err: context.DeadlineExceeded, retryable: true},
 		{name: "ClosedListener", err: net.ErrClosed},
 	} {
@@ -120,6 +123,7 @@ func TestServerServeAcceptBackoff(t *testing.T) {
 
 func TestWebSocketListenerAcceptRecovery(t *testing.T) {
 	testWebSocketAcceptRecovery(t, syscall.ENOBUFS)
+	testWebSocketAcceptRecovery(t, os.NewSyscallError("accept", syscall.ECONNRESET))
 }
 
 func testWebSocketAcceptRecovery(t *testing.T, cause error) {

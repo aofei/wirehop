@@ -40,10 +40,17 @@ func NewBudget(limits Limits) (*Budget, error) {
 
 // Reserve retains capacity only when both aggregate limits permit it.
 func (b *Budget) Reserve(packets, bytes int) bool {
-	if packets <= 0 || bytes <= 0 || !reserve(&b.packets, int64(packets), int64(b.limits.Packets)) {
+	return b.ReserveWithHeadroom(packets, bytes, 0)
+}
+
+// ReserveWithHeadroom retains capacity only if the byte reservation leaves at least headroom bytes free.
+// Other owners may use that space after the reservation.
+func (b *Budget) ReserveWithHeadroom(packets, bytes, headroom int) bool {
+	if packets <= 0 || bytes <= 0 || headroom < 0 || headroom > b.limits.Bytes ||
+		!reserve(&b.packets, int64(packets), int64(b.limits.Packets)) {
 		return false
 	}
-	if reserve(&b.bytes, int64(bytes), int64(b.limits.Bytes)) {
+	if reserve(&b.bytes, int64(bytes), int64(b.limits.Bytes-headroom)) {
 		return true
 	}
 	b.packets.Add(-int64(packets))

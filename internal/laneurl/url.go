@@ -135,13 +135,13 @@ func parse(value string, listen bool) (URL, error) {
 	}
 	if address, err := netip.ParseAddr(host); err == nil {
 		if !listen {
-			address = address.Unmap()
-			if address.Is6() && address.IsLinkLocalUnicast() && address.Zone() == "" {
-				return URL{}, newInvalidError("client lane IPv6 link-local address requires a zone identifier", nil)
-			}
 			if !ValidDialIP(address) {
+				if address.IsLinkLocalUnicast() {
+					return URL{}, newInvalidError("client lane IPv6 link-local address requires a zone identifier", nil)
+				}
 				return URL{}, newInvalidError("client lane URL requires a unicast IP address", nil)
 			}
+			address = address.Unmap()
 		}
 		host = address.String()
 	} else {
@@ -183,7 +183,8 @@ func hasUnbracketedIPv6Authority(value string) bool {
 
 // ValidDialIP reports whether address can identify one unicast carrier destination.
 func ValidDialIP(address netip.Addr) bool {
-	if !address.IsValid() || address.IsUnspecified() || address.IsMulticast() {
+	address = address.Unmap()
+	if !address.IsValid() || address.WithZone("").IsUnspecified() || address.IsMulticast() {
 		return false
 	}
 	if address.Is6() && address.IsLinkLocalUnicast() && address.Zone() == "" {

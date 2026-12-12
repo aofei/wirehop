@@ -8,14 +8,31 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
+// webSocketDeadline prevents an application write from clearing a concurrent TLS close deadline.
+// The WebSocket library can initiate shutdown itself, so both upgraded transports mark the start of Close.
+type webSocketDeadline struct {
+	mu      sync.Mutex
+	closing bool
+}
+
+// close transfers deadline control to the transport without waiting for an in-progress application write.
+func (d *webSocketDeadline) close(transport io.Closer) error {
+	d.mu.Lock()
+	d.closing = true
+	d.mu.Unlock()
+	return transport.Close()
+}
+
 // webSocketNetworkConn preserves transport EOF separately from WebSocket message boundaries.
 type webSocketNetworkConn struct {
 	net.Conn
+	deadline *webSocketDeadline
 }
 
 // Read prevents the WebSocket reader from normalizing a transport EOF into a message boundary.
@@ -23,14 +40,25 @@ func (c webSocketNetworkConn) Read(buffer []byte) (int, error) {
 	return readWebSocketTransport(c.Conn, buffer)
 }
 
+// Close hands control of the socket deadline to the server transport.
+func (c webSocketNetworkConn) Close() error {
+	return c.deadline.close(c.Conn)
+}
+
 // webSocketResponseBody preserves transport EOF on the client's upgraded HTTP response.
 type webSocketResponseBody struct {
 	io.ReadWriteCloser
+	deadline *webSocketDeadline
 }
 
 // Read prevents the WebSocket reader from normalizing a transport EOF into a message boundary.
 func (b webSocketResponseBody) Read(buffer []byte) (int, error) {
 	return readWebSocketTransport(b.ReadWriteCloser, buffer)
+}
+
+// Close hands control of the socket deadline to the client transport.
+func (b webSocketResponseBody) Close() error {
+	return b.deadline.close(b.ReadWriteCloser)
 }
 
 // readWebSocketTransport reports connection EOF as truncation, leaving EOF exclusively for message boundaries.
@@ -46,6 +74,7 @@ func readWebSocketTransport(reader io.Reader, buffer []byte) (int, error) {
 type webSocketResponseWriter struct {
 	http.ResponseWriter
 	connection *net.Conn
+	deadline   *webSocketDeadline
 }
 
 // Hijack transfers the socket without retaining HTTP deadlines or losing already buffered bytes.
@@ -59,12 +88,13 @@ func (w webSocketResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return nil, nil, fmt.Errorf("clear WebSocket handshake deadline: %w", err)
 	}
 	*w.connection = connection
-	return webSocketNetworkConn{Conn: connection}, readWriter, nil
+	return webSocketNetworkConn{Conn: connection, deadline: w.deadline}, readWriter, nil
 }
 
 // webSocketRoundTripper preserves transport errors on successful client upgrades.
 type webSocketRoundTripper struct {
 	http.RoundTripper
+	deadline *webSocketDeadline
 }
 
 // RoundTrip wraps only upgraded response bodies, after HTTP parsing and any proxy or TLS negotiation.
@@ -72,7 +102,7 @@ func (t webSocketRoundTripper) RoundTrip(request *http.Request) (*http.Response,
 	response, err := t.RoundTripper.RoundTrip(request)
 	if err == nil && response.StatusCode == http.StatusSwitchingProtocols {
 		if body, ok := response.Body.(io.ReadWriteCloser); ok {
-			response.Body = webSocketResponseBody{ReadWriteCloser: body}
+			response.Body = webSocketResponseBody{ReadWriteCloser: body, deadline: t.deadline}
 		}
 	}
 	return response, err
@@ -81,13 +111,14 @@ func (t webSocketRoundTripper) RoundTrip(request *http.Request) (*http.Response,
 // AcceptWebSocket upgrades one request and preserves both message boundaries and transport failures.
 func AcceptWebSocket(writer http.ResponseWriter, request *http.Request, options *websocket.AcceptOptions) (*WebSocketConn, error) {
 	var networkConnection net.Conn
+	deadline := new(webSocketDeadline)
 	connection, err := websocket.Accept(webSocketResponseWriter{
-		ResponseWriter: writer, connection: &networkConnection,
+		ResponseWriter: writer, connection: &networkConnection, deadline: deadline,
 	}, request, options)
 	if err != nil {
 		return nil, err
 	}
-	return newWebSocketConn(connection, networkConnection), nil
+	return newWebSocketConn(connection, networkConnection, deadline), nil
 }
 
 // DialWebSocket upgrades one HTTP connection and preserves transport failures across direct and proxied TLS routes.
@@ -105,11 +136,12 @@ func DialWebSocket(ctx context.Context, url string, options *websocket.DialOptio
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	httpClient.Transport = webSocketRoundTripper{RoundTripper: transport}
+	deadline := new(webSocketDeadline)
+	httpClient.Transport = webSocketRoundTripper{RoundTripper: transport, deadline: deadline}
 	dialOptions.HTTPClient = &httpClient
 	connection, response, err := websocket.Dial(ctx, url, &dialOptions)
 	if err != nil {
 		return nil, response, err
 	}
-	return newWebSocketConn(connection, nil), response, nil
+	return newWebSocketConn(connection, nil, deadline), response, nil
 }

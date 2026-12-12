@@ -4,6 +4,8 @@ This harness compares actual kernel WireGuard inner TCP goodput with each path a
 three disposable containers on one internal Docker bridge. Explicit endpoint routes traverse a forwarding router with
 redirects disabled. Impairments apply on the router egress in both directions rather than endpoint egress.
 
+## Run the comparison
+
 The host needs Go, Docker, and either `sha256sum` or `shasum`. Use the existing
 [integration tool image](../integration/README.md) and a Linux binary for the engine's architecture:
 
@@ -15,6 +17,8 @@ sh test/performance/run.sh /tmp/wirehop-linux /tmp/wirehop-performance-results 3
 The final argument defaults to three repetitions. Numeric arguments use decimal notation without leading zeros.
 Repetitions must fit a positive shell integer. Use a fresh results directory. `WIREHOP_TEST_IMAGE` selects an already
 available equivalent image. The harness never changes host routes or sysctls.
+
+## Path profiles and acceptance criteria
 
 Both profiles use 5 ms one-way delay on port 51822 and 150 ms on port 51823:
 
@@ -32,30 +36,33 @@ Both directions of one carrier port use the same router egress queue and share i
 models a shared bottleneck. It differs from assigning an independent full-rate queue to each direction. Native controls
 must state which model they use and preserve queue-drop and latency evidence under the same model.
 
-Each 20-second flow uses fresh endpoints. Path order rotates between repetitions. Result directories preserve iperf3
-JSON, carrier sockets before and after the flow, router qdisc counters, kernel version, and endpoint logs. The verifier
-requires complete flows, identical configured carrier endpoint pairs in both socket snapshots, exactly two inner iperf3
-TCP active opens, nonzero traffic through each selected router qdisc, and no router qdisc drops. Both the combined
-median and every combined flow must retain at least 85 percent of the better standalone median in each profile. This
-rejects a median that conceals a collapse in one repetition. Retransmissions are reported alongside goodput. The summary
-also identifies the weakest combined repetition, its goodput, and its ratio to the best standalone median. Independent
-profiles continue verification after a failure so one failed profile cannot conceal another profile's evidence. Every
-collected repetition is checked, including repetitions after invalid evidence. Incomplete evidence prevents a median
-comparison. When a baseline is supplied, all six baseline comparisons also run and retain their failures.
+Each flow uses fresh endpoints and runs for 20 seconds by default. Path order rotates between repetitions. Result
+directories preserve iperf3 JSON, carrier sockets before and after the flow, router qdisc counters, kernel version, and
+endpoint logs. The verifier requires complete flows, identical configured carrier endpoint pairs in both socket
+snapshots, exactly two inner iperf3 TCP active opens, nonzero traffic through each selected router qdisc, and no router
+qdisc drops. Both the combined median and every combined flow must retain at least 85 percent of the better standalone
+median in each profile. This rejects a median that conceals a collapse in one repetition. Retransmissions are reported
+alongside goodput. The summary also identifies the weakest combined repetition, its goodput, and its ratio to the best
+standalone median. Independent profiles continue verification after a failure so one failed profile cannot conceal
+another profile's evidence. Every collected repetition is checked, including repetitions after invalid evidence.
+Incomplete evidence prevents a median comparison. When a baseline is supplied, all six baseline comparisons also run and
+retain their failures.
 
 Goodput is calculated from receiver bytes and receiver duration rather than the redundant `bits_per_second` field. The
 recorded `start.test_start` must identify one forward TCP stream without omitted startup, byte or block limits, or rate
 caps. Both sender and receiver durations must reach the requested duration, with a one-second completion allowance.
-Receiver drain time remains part of the denominator. Requested durations and block sizes must match across paths and
-repetitions within each profile and across each candidate/baseline comparison. This prevents a truncated long flow or a
-comparison with different startup amortization from producing a valid ratio. Environment equivalence still requires
-reviewing runner and observation settings.
+Receiver drain time remains part of the denominator. Requested durations, block sizes, and the use of concurrent UDP
+probes must match across paths and repetitions within each profile and across each candidate/baseline comparison. Review
+runner and observation settings separately to confirm that the environments match.
+
+## Results and failure diagnostics
 
 Early endpoint, observation, and counter-collection failures retain Docker logs, state, process lists, and available
 socket and router counters before cleanup. A `harness-error.txt` marker prevents otherwise complete flow totals from
-passing verification after a collection failure. Client process exit status is saved separately. Capture errors retain
-the original failure status and do not prevent container and network removal. Additional snapshots use separate
-`failure` filenames, preserving evidence already saved before a later collection error.
+passing verification after a collection failure. The verifier requires a zero exit status in `client-exit.txt` for each
+candidate and baseline flow. Capture errors retain the original failure status and do not prevent container and network
+removal. Additional snapshots use separate `failure` filenames, preserving evidence already saved before a later
+collection error.
 
 The root `runner.txt` records host and Go versions, executable build metadata and SHA-256, GitHub run and image
 identifiers, Docker engine resources, the tool image identity, and the host CPU description when available. It is
@@ -64,6 +71,8 @@ collected before creating the test network, so early setup failures retain their
 Each created container has a Docker-written `.cid` file. Diagnostics and removal use its recorded ID. The root
 `network.id` identifies the owned bridge. A name collision preserves the existing resource, and a container created
 before a failed start remains eligible for cleanup.
+
+## Baseline comparison
 
 Also compare all six path medians against an untouched baseline to reject regressions shared by every candidate path:
 
@@ -92,6 +101,8 @@ offloads differ from native UDP packetization. A control with queue drops cannot
 Retain all predefined repetitions, including slow native controls. Do not discard outliers or rerun a failed candidate
 until it passes. The 85 percent gates remain strict measurements, rather than a calibrated probability of regression.
 
+## Observation and latency probes
+
 For longer runs with outer TCP, queue, CPU, and inner UDP latency observations:
 
 ```sh
@@ -101,21 +112,28 @@ WIREHOP_TEST_DURATION=60 WIREHOP_TEST_OBSERVE=true \
   sh test/performance/run.sh /tmp/wirehop-linux /tmp/wirehop-observed-results 3
 ```
 
-`WIREHOP_TEST_DURATION` accepts an integer from 20 through 86400 seconds, matching iperf3's maximum duration. The router
-stays alive until harness cleanup, including for matrices lasting more than two hours. `WIREHOP_TEST_OBSERVE=true`
-records established socket details, socket memory, interface counters, container and VM CPU counters, and available CPU
-pressure data every 250 milliseconds on both endpoints and the router. Sampling includes endpoint startup. Environment
-files preserve kernel TCP buffer limits, congestion control, CPU quotas, interface details, and qdisc settings. These
-observations consume CPU and must be enabled for both candidates in a comparison.
+`WIREHOP_TEST_DURATION` accepts an integer from 20 through 86400 seconds. Enabling latency probes limits the duration to
+10000 seconds because the collector stores at most 1,000,000 probes at the harness's 10 ms interval. The router stays
+alive until harness cleanup, including for matrices lasting more than two hours. `WIREHOP_TEST_OBSERVE=true` records
+established socket details, socket memory, interface counters, container and VM CPU counters, and available CPU pressure
+data on both endpoints and the router. Each observer waits 250 milliseconds between samples. Router observation starts
+after the path rates and delays are configured and before endpoint startup. Environment files preserve kernel TCP buffer
+limits, congestion control, CPU quotas, interface details, and qdisc settings. These observations consume CPU and must
+be enabled for both candidates in a comparison.
 
 `WIREHOP_TEST_LATENCY_BINARY` enables a separate 64-byte UDP echo flow inside WireGuard. Its sender runs independently
 of replies at a requested 10-millisecond cadence, so missing or delayed replies do not reduce the offered probe rate.
 `latency.json` preserves sent, unique received, lost, duplicate, and unexpected counts, RTT p50/p95/p99/maximum,
-requested and actual cadence and duration, datagram size, and the two-second reply drain timeout. The verifier requires
-at least one reply and checks accounting and ordered quantiles. It reports loss and latency without imposing a latency
-threshold. Quantiles describe replies received before the drain deadline. The `lost` count includes dropped packets and
-replies that arrive too late. Evaluate quantiles with reply counts, since missing slow replies can reduce the reported
-tail. Compare repeated results with the same offered load, and account for timer scheduling and the extra probe traffic.
+requested and actual cadence and duration, datagram size, and the two-second reply drain timeout.
+
+The verifier requires `latency.json` if either endpoint has a probe log. It checks the requested settings against the
+TCP duration and the harness defaults, allowing one second of completion tolerance. The send count cannot exceed the
+requested schedule. The measured mean interval must fit the sending window. Results require at least two sends, one
+reply, consistent loss accounting and all four RTT quantiles in order within the observation window.
+
+The drain deadline falls two seconds after the last successful send. Earlier probes can have longer RTTs. The `lost`
+count includes dropped packets and late replies. Evaluate quantiles with reply counts, since missing slow replies can
+reduce the reported tail. The verifier imposes no latency threshold.
 
 The latency tool also supports standalone `-listen ADDRESS` and `-target ADDRESS` modes, including IPv6 addresses in
 brackets. `-size`, `-interval`, `-duration`, and `-drain` select the probe parameters. It uses local monotonic send and
@@ -142,10 +160,10 @@ Compare queued admission, batch commitment, and cumulative feedback with a persi
 go test ./internal/relay -run '^$' -bench '^BenchmarkTransmissionStoreBacklogCycle$' -benchmem -count=6 -cpu=1
 ```
 
-The cases cover small transport packets, MTU-sized packets, jumbo packets, and handshake controls. Each operation commits
-the reported number of packets, acknowledges that prefix, and replaces it. The store runs entirely in memory, and packet
-buffers are shared without pool ownership. These measurements isolate metadata processing and exclude carrier writes,
-UDP I/O, and payload copying. Use the kernel WireGuard harness to evaluate delivered goodput and latency.
+The cases cover small transport packets, MTU-sized packets, jumbo packets, and handshake controls. Each operation
+commits the reported number of packets, acknowledges that prefix, and replaces it. The store runs entirely in memory,
+and packet buffers are shared without pool ownership. These measurements isolate metadata processing and exclude carrier
+writes, UDP I/O, and payload copying. Use the kernel WireGuard harness to evaluate delivered goodput and latency.
 
 ## Receiver CPU benchmark
 

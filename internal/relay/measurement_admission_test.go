@@ -220,11 +220,14 @@ func TestSchedulerMeasurementAdmissionCleanup(t *testing.T) {
 		name        string
 		queued      bool
 		cancel      bool
+		join        bool
 		replacement bool
 	}{
 		{name: "DrainingCancellation", queued: true, cancel: true},
 		{name: "DrainingDeadline", queued: true},
 		{name: "QuietDeadline"},
+		{name: "DrainingJoin", queued: true, join: true},
+		{name: "QuietJoin", join: true},
 		{name: "DrainingReplacement", queued: true, replacement: true},
 		{name: "QuietReplacement", replacement: true},
 	} {
@@ -247,20 +250,33 @@ func TestSchedulerMeasurementAdmissionCleanup(t *testing.T) {
 				if scheduler.input.pauseOwner != scheduler.measurementDrain || scheduler.measurementQuiet == tt.queued {
 					t.Fatal("fixture did not establish the intended admission cut")
 				}
-				if tt.replacement {
-					replacement := schedulerLane(t, 1, 1, 10_000, 1_000_000)
-					replacement.registration.Generation = 2
-					defer func() { releaseTransmissions(replacement.registration.Store.drain()) }()
+				if tt.join || tt.replacement {
+					next := schedulerLane(t, 2, 1, 10_000, 1_000_000).registration
+					if tt.replacement {
+						next.LaneID = 1
+						next.Generation = 2
+					}
+					defer func() { releaseTransmissions(next.Store.drain()) }()
 					result := make(chan error, 1)
 					scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-						kind: schedulerRegister, registration: replacement.registration, result: result,
+						kind: schedulerRegister, registration: next, result: result,
 					}, queue.Now(), false)
 					if err := <-result; err != nil {
 						t.Fatal(err)
 					}
-					store := replacement.registration.Store
-					if measurementDrainValid(proof) || !store.measurementSupplyPaused || store.measurementDrain.Load() == tt.queued {
-						t.Fatal("replacement retained a valid proof or bypassed the active cut")
+					if !next.Store.measurementSupplyPaused || next.Store.measurementDrain.Load() == tt.queued {
+						t.Fatal("new generation bypassed the active cut")
+					}
+					if tt.queued {
+						var item packetqueue.Item[Packet]
+						if err := queue.TryPop(&item, queue.Now()); err != nil {
+							t.Fatal(err)
+						}
+						item.Release()
+						scheduler.updateMeasurementDrain(lanes, false)
+					}
+					if measurementDrainValid(proof) != tt.join {
+						t.Fatal("only replacing an existing generation should revoke prefix proof")
 					}
 				}
 				if tt.cancel {

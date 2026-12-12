@@ -30,6 +30,12 @@ func newTestStore(t testing.TB, limits packetqueue.Limits, now func() time.Time)
 	return store
 }
 
+func releaseTransmissions(transmissions []retainedTransmission) {
+	for index := range transmissions {
+		transmissions[index].release()
+	}
+}
+
 func (s *TransmissionStore) acknowledge(packets, receiveMicros uint64) (deliverySample, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1131,6 +1137,85 @@ func TestTransmissionStoreTakeBatchCounterBoundaries(t *testing.T) {
 				if wgpacket.Classify(ownership[index].Payload) != ownership[index].Kind || batch[index].Payload[4] != byte(index+1) {
 					t.Fatalf("writer ownership %d changed during acknowledgement and drain", index)
 				}
+			}
+		})
+	}
+}
+
+func TestTransmissionStoreDiscard(t *testing.T) {
+	now := time.Unix(100, 0)
+	budget, err := retention.NewBudget(retention.Limits{Packets: 4, Bytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !budget.Reserve(1, 100) {
+		t.Fatal("failed to reserve unrelated capacity")
+	}
+	defer budget.Release(1, 100)
+	store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 3, Bytes: 4096}, budget, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, kind := range []wgpacket.Kind{wgpacket.TransportData, wgpacket.TransportData, wgpacket.HandshakeInitiation} {
+		if err := store.push(schedulerTransmission(uint64(index+1), kind, now.Add(time.Second))); err != nil {
+			t.Fatal(err)
+		}
+		if index == 0 {
+			takeOneTransmission(t, store)
+		}
+	}
+	sent, control, normal := &store.sent.items[0], &store.control.items[0], &store.normal.items[0]
+	store.discard()
+	store.discard()
+	if sent.packet.Payload != nil || control.packet.Payload != nil || normal.packet.Payload != nil {
+		t.Fatal("discarded store retained packet payloads")
+	}
+	if packets, bytes := store.backlog(); packets != 0 || bytes != 0 || len(store.drain()) != 0 {
+		t.Fatal("discarded store retained work")
+	}
+	if got := budget.Usage(); got != (retention.Usage{Packets: 1, Bytes: 100}) {
+		t.Fatalf("budget usage after discard = %+v", got)
+	}
+}
+
+func TestTransmissionStoreDrain(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		capacity int
+		reuse    bool
+	}{
+		{name: "FullSentArray", capacity: 2},
+		{name: "SpareSentCapacity", capacity: 4, reuse: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			store := newTestStore(t, packetqueue.Limits{Packets: 4, Bytes: 4096}, func() time.Time { return now })
+			defer func() { releaseTransmissions(store.drain()) }()
+			store.sent.items = make([]retainedTransmission, 0, tt.capacity)
+			for index, kind := range []wgpacket.Kind{
+				wgpacket.TransportData, wgpacket.TransportData, wgpacket.TransportData, wgpacket.HandshakeInitiation,
+			} {
+				if err := store.push(schedulerTransmission(uint64(index+1), kind, now.Add(time.Second))); err != nil {
+					t.Fatal(err)
+				}
+				if index < 2 {
+					takeOneTransmission(t, store)
+				}
+			}
+			if _, stale, err := store.acknowledge(1, uint64(now.UnixMicro())); err != nil || stale {
+				t.Fatalf("acknowledge() = stale %t, %v", stale, err)
+			}
+			first := &store.sent.items[store.sent.head]
+			retained := store.drain()
+			defer releaseTransmissions(retained)
+			if len(retained) != 3 || retained[0].packetID != 2 || retained[1].packetID != 4 || retained[2].packetID != 3 {
+				t.Fatalf("drained prefix = %+v, want packets 2, 4, 3", retained)
+			}
+			if (&retained[0] == first) != tt.reuse {
+				t.Fatalf("sent array reuse = %t, want %t", &retained[0] == first, tt.reuse)
+			}
+			if store.sent.items != nil || store.control.items != nil || store.normal.items != nil || len(store.drain()) != 0 {
+				t.Fatal("drained store retained ownership")
 			}
 		})
 	}

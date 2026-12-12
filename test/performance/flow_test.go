@@ -157,6 +157,7 @@ func TestVerifyWorkload(t *testing.T) {
 	}{
 		{name: "Duration", old: `"duration":20`, replacement: `"duration":21`},
 		{name: "BlockSize", old: `"blksize":131072`, replacement: `"blksize":16384`},
+		{name: "Latency"},
 	} {
 		for _, comparison := range []string{"WithinProfile", "AcrossRepetitions", "AgainstBaseline"} {
 			t.Run(tt.name+comparison, func(t *testing.T) {
@@ -173,7 +174,11 @@ func TestVerifyWorkload(t *testing.T) {
 							if root == candidate && (comparison == "AgainstBaseline" ||
 								comparison == "WithinProfile" && path == "Both" ||
 								comparison == "AcrossRepetitions" && repetition == 2) {
-								replaceFlowFixture(t, directory, tt.old, tt.replacement)
+								if tt.name == "Latency" {
+									writeFixture(t, directory, "latency.json", latencyFixture)
+								} else {
+									replaceFlowFixture(t, directory, tt.old, tt.replacement)
+								}
 							}
 						}
 					}

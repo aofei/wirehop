@@ -175,14 +175,6 @@ func (d *transmissionDeque) len() int {
 	return len(d.items) - d.head
 }
 
-// clear releases all retained transmission references.
-func (d *transmissionDeque) clear() {
-	clear(d.items)
-	d.items = nil
-	d.head = 0
-	d.earliestDeadline = 0
-}
-
 // removeExpired removes queued transmissions at or beyond their local deadlines.
 func (d *transmissionDeque) removeExpired(now time.Time) (int, int) {
 	nowMicros := uint64(now.UnixMicro())
@@ -249,11 +241,6 @@ func (d *transmissionDeque) each(visit func(retainedTransmission) bool) {
 			return
 		}
 	}
-}
-
-// appendTo appends every unconsumed transmission to destination.
-func (d *transmissionDeque) appendTo(destination []retainedTransmission) []retainedTransmission {
-	return append(destination, d.items[d.head:]...)
 }
 
 // TransmissionStore owns queued and sent-unreported work for one lane generation.
@@ -356,11 +343,11 @@ func (s *TransmissionStore) pushAt(transmission retainedTransmission, now time.T
 	} else if !transmission.packet.Kind.Accepted() || wgpacket.Classify(transmission.packet.Payload) != transmission.packet.Kind {
 		return ErrInvalidTransmission
 	}
-	return s.pushValidatedAt(transmission, size, now)
+	return s.pushValidatedAt(transmission, size, 0, now)
 }
 
 // pushValidatedAt admits a transmission whose packet metadata and encoded size have already been validated.
-func (s *TransmissionStore) pushValidatedAt(transmission retainedTransmission, size int, now time.Time) error {
+func (s *TransmissionStore) pushValidatedAt(transmission retainedTransmission, size, headroom int, now time.Time) error {
 	transmission.size = uint32(size)
 	transmission.payloadBytes = uint16(len(transmission.packet.Payload))
 	if transmission.budget != nil && transmission.budget != s.budget {
@@ -384,11 +371,11 @@ func (s *TransmissionStore) pushValidatedAt(transmission retainedTransmission, s
 		return packetqueue.ErrFull
 	}
 	if transmission.budget == nil && s.budget != nil {
-		if !s.budget.Reserve(1, size) {
+		if !s.budget.ReserveWithHeadroom(1, size, headroom) {
 			if !reclaimedExpired {
 				s.removeExpiredQueuedLocked(now)
 			}
-			if !s.budget.Reserve(1, size) {
+			if !s.budget.ReserveWithHeadroom(1, size, headroom) {
 				return packetqueue.ErrFull
 			}
 		}
@@ -775,27 +762,59 @@ func (s *TransmissionStore) transferQueuedTo(destination *TransmissionStore, now
 	return moved
 }
 
-// drain closes the generation and returns every queued or sent-unreported transmission.
-func (s *TransmissionStore) drain() []retainedTransmission {
+// detach closes the generation and transfers its live queues and retention charges to the caller.
+func (s *TransmissionStore) detach() (queues [3][]retainedTransmission, packets, bytes int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil
+		return queues, 0, 0
 	}
 	s.closed = true
 	close(s.done)
-	retained := make([]retainedTransmission, 0, s.packets)
-	retained = s.sent.appendTo(retained)
-	retained = s.control.appendTo(retained)
-	retained = s.normal.appendTo(retained)
-	s.sent.clear()
+	for index, queue := range [...]*transmissionDeque{&s.sent, &s.control, &s.normal} {
+		queues[index] = queue.items[queue.head:]
+		*queue = transmissionDeque{}
+	}
+	packets, bytes = s.packets, s.bytes
 	s.unreportedSince = time.Time{}
-	s.control.clear()
-	s.normal.clear()
 	s.packets = 0
 	s.bytes = 0
 	s.backlogPackets.Store(0)
 	s.backlogBytes.Store(0)
+	return queues, packets, bytes
+}
+
+// discard releases a generation without copying its queues and returns its aggregate charge once.
+func (s *TransmissionStore) discard() {
+	queues, packets, bytes := s.detach()
+	for _, items := range queues {
+		for index := range items {
+			items[index].releasePacket()
+		}
+	}
+	if s.budget != nil && packets > 0 {
+		s.budget.Release(packets, bytes)
+	}
+}
+
+// drain returns sent, control, and normal transmissions in order for migration.
+func (s *TransmissionStore) drain() []retainedTransmission {
+	queues, packets, _ := s.detach()
+	var retained []retainedTransmission
+	for _, items := range queues {
+		if len(items) == 0 {
+			continue
+		}
+		// Transfer the first live backing array when it can hold the whole generation.
+		if retained == nil {
+			if cap(items) >= packets {
+				retained = items
+				continue
+			}
+			retained = make([]retainedTransmission, 0, packets)
+		}
+		retained = append(retained, items...)
+	}
 	return retained
 }
 

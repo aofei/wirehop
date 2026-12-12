@@ -617,9 +617,28 @@ func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, f
 	}
 }
 
+// proxyDeadlineConn exposes the CONNECT deadline to the proxy and target handlers.
+type proxyDeadlineConn struct {
+	net.Conn
+	active *atomic.Bool
+}
+
+func (c proxyDeadlineConn) SetDeadline(deadline time.Time) error {
+	if err := c.Conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	c.active.Store(!deadline.IsZero())
+	return nil
+}
+
 func TestDialWebSocketThroughHTTPSProxy(t *testing.T) {
+	var connectDeadline atomic.Bool
+	clock := &preparationClock{}
 	target := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		time.Sleep(600 * time.Millisecond)
+		if connectDeadline.Load() {
+			t.Error("WebSocket upgrade inherited the CONNECT deadline")
+		}
+		clock.now.Store(2)
 		connection, err := websocket.Accept(writer, request, &websocket.AcceptOptions{
 			Subprotocols: []string{wsheader.Subprotocol},
 		})
@@ -637,7 +656,10 @@ func TestDialWebSocketThroughHTTPSProxy(t *testing.T) {
 			return
 		}
 		proxyResumptions <- request.TLS.DidResume
-		time.Sleep(600 * time.Millisecond)
+		if !connectDeadline.Load() {
+			t.Error("CONNECT request had no deadline")
+		}
+		clock.now.Store(1)
 		upstream, err := net.Dial("tcp", request.Host)
 		if err != nil {
 			http.Error(writer, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
@@ -679,19 +701,21 @@ func TestDialWebSocketThroughHTTPSProxy(t *testing.T) {
 	roots.AddCert(proxy.Certificate())
 	spec := testLaneSpec(t, "wss"+strings.TrimPrefix(target.URL, "https")+"/_wirehop")
 	url := spec.URL()
-	instance := &Client{config: Config{Clock: monotime.New(),
+	instance := &Client{config: Config{Clock: clock,
 		Dialer: &net.Dialer{}, Proxy: http.ProxyURL(proxyURL), TLSConfig: &tls.Config{
 			RootCAs: roots, MaxVersion: tls.VersionTLS12,
 			ClientSessionCache: tls.NewLRUClientSessionCache(4),
 		},
-		HandshakeTimeout: time.Second,
+		HandshakeTimeout: 3 * time.Second,
 	}}
 	for attempt := range 2 {
+		clock.now.Store(0)
 		prepared, err := instance.prepareLane(context.Background(), spec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		startedMicros := instance.config.Clock.NowMicros()
+		socket := prepared.(*preparedWebSocketConnection)
+		socket.Conn = proxyDeadlineConn{Conn: socket.Conn, active: &connectDeadline}
 		connection, response, _, cancel, sentMicros, err := instance.dialWebSocket(
 			context.Background(), url, make(http.Header), prepared, instance.config.HandshakeTimeout,
 		)
@@ -702,8 +726,8 @@ func TestDialWebSocketThroughHTTPSProxy(t *testing.T) {
 		if response == nil || response.StatusCode != http.StatusSwitchingProtocols {
 			t.Fatalf("WebSocket response = %v", response)
 		}
-		if sentMicros-startedMicros < uint64(600*time.Millisecond/time.Microsecond) {
-			t.Fatalf("HTTP send timestamp included proxy preparation: elapsed %d microseconds", sentMicros-startedMicros)
+		if sentMicros != 1 {
+			t.Fatalf("HTTP send timestamp = %d, want the interval between CONNECT and the upgrade response", sentMicros)
 		}
 		if err := connection.Close(); err != nil {
 			t.Fatal(err)
@@ -930,6 +954,9 @@ func TestWebSocketFirstHopNormalizesProxyScheme(t *testing.T) {
 		{proxy: "HTTPS://proxy.example:8443", want: "proxy.example:8443"},
 		{proxy: "//proxy.example", want: "proxy.example:80"},
 		{proxy: "https://[2001:db8::1]", want: "[2001:db8::1]:443"},
+		{proxy: "http://[2001:db8::1]:8443", want: "[2001:db8::1]:8443"},
+		{proxy: "socks5://[fe80::1%25en0]", want: "[fe80::1%en0]:1080"},
+		{proxy: "http://[::ffff:169.254.1.2]:8888", want: "[::ffff:169.254.1.2]:8888"},
 		{proxy: "http://proxy.example:00080", want: "proxy.example:80"},
 		{proxy: "socks5://proxy.example", want: "proxy.example:1080"},
 		{proxy: "socks5h://proxy.example", want: "proxy.example:1080"},
@@ -969,6 +996,12 @@ func TestValidateConfigRejectsInvalidProxy(t *testing.T) {
 		{Scheme: "https", Host: "proxy.example:service"},
 		{Scheme: "https", Host: "proxy.example:"},
 		{Scheme: "https", Host: "]"},
+		{Scheme: "http", Host: "2001:db8::1:443"},
+		{Scheme: "https", Host: "[fe80::1]:443"},
+		{Scheme: "https", Host: "[::%en0]:443"},
+		{Scheme: "socks5", Host: "0.0.0.0:1080"},
+		{Scheme: "socks5h", Host: "[::ffff:224.0.0.1]:1080"},
+		{Scheme: "http", Host: "[::ffff:255.255.255.255]:80"},
 		{Scheme: "socks5", Host: "proxy.example", User: neturl.UserPassword("", "test-proxy-secret")},
 		{Scheme: "socks5h", Host: "proxy.example", User: neturl.UserPassword("", "test-proxy-secret")},
 		{Scheme: "socks5", Host: "proxy.example", User: neturl.UserPassword(strings.Repeat("u", 256), "test-proxy-secret")},

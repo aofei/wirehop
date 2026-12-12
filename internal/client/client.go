@@ -402,13 +402,10 @@ func (c *Client) run() error {
 		return err
 	}
 	ctx, cancel := context.WithCancelCause(c.ctx)
-	ingressResult := make(chan error, 1)
 	ingressDone := make(chan struct{})
 	go func() {
 		defer close(ingressDone)
-		err := ingress.Run(ctx)
-		ingressResult <- err
-		cancel(err)
+		cancel(ingress.Run(ctx))
 	}()
 	defer func() {
 		cancel(context.Canceled)
@@ -417,7 +414,7 @@ func (c *Client) run() error {
 	retryAttempt := 0
 	notice := netsetup.NewRetryNotice(c.config.Logger, "relay session")
 	for {
-		activeFor, err := c.runSession(ctx, ingressResult, notice, ingress)
+		activeFor, err := c.runSession(ctx, notice, ingress)
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
@@ -435,8 +432,8 @@ func (c *Client) run() error {
 }
 
 // runSession creates one session, supervises its lanes, and reports established uptime.
-func (c *Client) runSession(ctx context.Context, ingressResult <-chan error,
-	notice *netsetup.RetryNotice, input *relay.Ingress) (time.Duration, error) {
+func (c *Client) runSession(ctx context.Context, notice *netsetup.RetryNotice,
+	input *relay.Ingress) (time.Duration, error) {
 	scheduler, err := relay.NewScheduler(input)
 	if err != nil {
 		return 0, err
@@ -483,11 +480,6 @@ func (c *Client) runSession(ctx context.Context, ingressResult <-chan error,
 	creatorIndex := -1
 	var creationError error
 	remainingCandidates := len(c.lanes)
-	candidatesDone := make(chan struct{})
-	defer func() {
-		creationCancel()
-		<-candidatesDone
-	}()
 	for remainingCandidates > 0 {
 		var candidate candidateResult
 		select {
@@ -507,17 +499,20 @@ func (c *Client) runSession(ctx context.Context, ingressResult <-chan error,
 		creationError = c.configuredLaneError(candidate.index, candidate.err)
 	}
 	creationCancel()
-	go func() {
-		defer close(candidatesDone)
-		for range remainingCandidates {
-			candidate := <-candidates
-			if candidate.err == nil {
-				candidate.accepted.connection.Close()
-			}
-		}
-	}()
 	if creatorIndex < 0 {
 		return 0, creationError
+	}
+	if remainingCandidates > 0 {
+		var cleanup sync.WaitGroup
+		cleanup.Go(func() {
+			for range remainingCandidates {
+				candidate := <-candidates
+				if candidate.err == nil {
+					candidate.accepted.connection.Close()
+				}
+			}
+		})
+		defer cleanup.Wait()
 	}
 	c.mu.Lock()
 	cancellationErr := sessionContext.Err()
@@ -555,6 +550,8 @@ func (c *Client) runSession(ctx context.Context, ingressResult <-chan error,
 	remainingLanes := len(c.lanes)
 	for resultError == nil {
 		select {
+		case <-ctx.Done():
+			resultError = context.Cause(ctx)
 		case resultError = <-schedulerResult:
 			schedulerConsumed = true
 		case ended := <-laneResults:
@@ -564,9 +561,6 @@ func (c *Client) runSession(ctx context.Context, ingressResult <-chan error,
 			} else if sessionContext.Err() == nil {
 				c.logDisabledLane(ended.index, ended.err)
 			}
-		case resultError = <-ingressResult:
-		case <-ctx.Done():
-			resultError = context.Cause(ctx)
 		}
 	}
 	if ctx.Err() != nil {
@@ -1036,17 +1030,13 @@ func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attemp
 		return acceptedLane{}, err
 	}
 	if err := protocol.VerifyServerHello(response, session.sessionSecret[:]); err != nil {
-		if response.Result == protocol.ServerRejected &&
-			protocol.VerifyServerHello(response, c.config.Token) == nil &&
-			response.ErrorCode == protocol.ErrorSessionNotFound &&
-			response.ErrorClass == protocol.ErrorSessionGone &&
-			response.ErrorScope == protocol.ErrorScopeSession {
-			if observeErr := observeServerHello(attempt, response); observeErr != nil {
-				return acceptedLane{}, observeErr
-			}
-			return acceptedLane{}, ErrSessionGone
+		if response.Result != protocol.ServerRejected ||
+			response.ErrorCode != protocol.ErrorSessionNotFound ||
+			response.ErrorClass != protocol.ErrorSessionGone ||
+			response.ErrorScope != protocol.ErrorScopeSession ||
+			protocol.VerifyServerHello(response, c.config.Token) != nil {
+			return acceptedLane{}, err
 		}
-		return acceptedLane{}, err
 	}
 	if err := observeServerHello(attempt, response); err != nil {
 		return acceptedLane{}, err
@@ -1380,8 +1370,17 @@ func webSocketProxyAddress(proxy *neturl.URL) (string, error) {
 	if hostname == "" {
 		return "", errors.New("WebSocket proxy has no host")
 	}
-	if _, err := netip.ParseAddr(hostname); err != nil &&
-		(strings.ContainsAny(hostname, "[]:") || strings.HasPrefix(proxy.Host, "[")) {
+	if address, err := netip.ParseAddr(hostname); err == nil {
+		if address.Is6() && !strings.HasPrefix(proxy.Host, "[") {
+			return "", errors.New("WebSocket proxy IPv6 host must be enclosed in brackets")
+		}
+		if !laneurl.ValidDialIP(address) {
+			if address.IsLinkLocalUnicast() {
+				return "", errors.New("WebSocket proxy IPv6 link-local address requires a zone identifier")
+			}
+			return "", errors.New("WebSocket proxy requires a unicast IP address")
+		}
+	} else if strings.ContainsAny(hostname, "[]:") || strings.HasPrefix(proxy.Host, "[") {
 		return "", fmt.Errorf("WebSocket proxy has invalid host %q", hostname)
 	}
 	port := proxy.Port()

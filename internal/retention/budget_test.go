@@ -46,6 +46,28 @@ func TestBudgetReserve(t *testing.T) {
 	}
 }
 
+func TestBudgetReserveWithHeadroom(t *testing.T) {
+	budget, err := NewBudget(Limits{Packets: 2, Bytes: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !budget.Reserve(1, 3) {
+		t.Fatal("initial reservation failed")
+	}
+	for _, headroom := range []int{-1, 4, 11} {
+		if budget.ReserveWithHeadroom(1, 4, headroom) {
+			t.Fatalf("admitted reservation with %d bytes of headroom", headroom)
+		}
+		if got := budget.Usage(); got != (Usage{Packets: 1, Bytes: 3}) {
+			t.Fatalf("failed reservation left usage %+v", got)
+		}
+	}
+	if !budget.ReserveWithHeadroom(1, 4, 3) || !budget.ResizeBytes(3, 6) {
+		t.Fatal("the pending packet could not use its exact framing headroom")
+	}
+	budget.Release(2, 10)
+}
+
 func TestBudgetConcurrentReserve(t *testing.T) {
 	const limit = 100
 	budget, err := NewBudget(Limits{Packets: limit, Bytes: limit})

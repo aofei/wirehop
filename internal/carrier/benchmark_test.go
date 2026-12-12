@@ -52,6 +52,63 @@ func BenchmarkStreamConnWriteDataBatch(b *testing.B) {
 	}
 }
 
+func BenchmarkStreamConnWriteJumboBatch(b *testing.B) {
+	stream := NewStreamConn(benchmarkConn{})
+	var batch [8]protocol.Data
+	for index := range batch {
+		batch[index] = protocol.Data{
+			PacketID:       123456 + uint64(index),
+			DeadlineMicros: 12345600,
+			Payload:        make([]byte, 8952),
+		}
+		batch[index].Payload[0] = 4
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(batch) * len(batch[0].Payload)))
+	for b.Loop() {
+		if err := stream.WriteDataBatch(context.Background(), batch[:]); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStreamConnWriteMixedBatch(b *testing.B) {
+	for _, tt := range []struct {
+		name       string
+		count      int
+		size       int
+		shortIndex int
+	}{
+		{name: "ShortTail", count: MaximumBatchFrames, size: 1452, shortIndex: MaximumBatchFrames - 1},
+		{name: "ShortHead", count: MaximumBatchFrames, size: 1452},
+		{name: "JumboAfterKeepalive", count: 8, size: 8952},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			stream := NewStreamConn(benchmarkConn{})
+			batch := make([]protocol.Data, tt.count)
+			for index := range batch {
+				batch[index] = protocol.Data{
+					PacketID:       1_000_000_000 + uint64(index),
+					DeadlineMicros: 864_005_000_000,
+					Payload:        make([]byte, tt.size),
+				}
+				batch[index].Payload[0] = 4
+			}
+			if err := stream.WriteDataBatch(context.Background(), batch[:1]); err != nil {
+				b.Fatal(err)
+			}
+			batch[tt.shortIndex].Payload = batch[tt.shortIndex].Payload[:32]
+			b.ReportAllocs()
+			b.SetBytes(int64(len(batch[tt.shortIndex].Payload) + (len(batch)-1)*tt.size))
+			for b.Loop() {
+				if err := stream.WriteDataBatch(context.Background(), batch); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkStreamConnWriteProbeBatch(b *testing.B) {
 	for _, count := range []int{1, 4, 8, 16} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {

@@ -72,6 +72,81 @@ func TestSchedulerPrioritizesRealTrafficOverProbeBudget(t *testing.T) {
 	})
 }
 
+func TestSchedulerRunPendingFrameHeadroom(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		extraBytes int
+		probes     int
+	}{
+		{name: "OnlyProbeFits"},
+		{name: "ProbeAndFramingFit", extraBytes: protocol.MaxEncodedFrameSize - protocol.MaxPacketSize, probes: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				deadline := time.Now().Add(time.Second)
+				// A large first frame fills the primary's unsent allowance until its writer commits.
+				first := ingressProbeItem(wgpacket.TransportData, 50016, deadline)
+				pending := ingressProbeItem(wgpacket.TransportData, 1452, deadline)
+				firstSize := dataFrameSize(protocol.Data{
+					PacketID:       1,
+					DeadlineMicros: uint64(deadline.UnixMicro()),
+					Payload:        first.Value.Payload,
+				})
+				budget, err := retention.NewBudget(retention.Limits{
+					Packets: 3,
+					Bytes:   firstSize + pending.Size + protocol.ProbeFrameSize + tt.extraBytes,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				limits := packetqueue.Limits{Packets: 4, Bytes: 65536}
+				ingress, err := packetqueue.NewWithBudget[Packet](limits, budget, time.Now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ingress.Close()
+				if _, err := ingress.PushBatch([]packetqueue.Item[Packet]{first, pending}); err != nil {
+					t.Fatal(err)
+				}
+				scheduler, err := NewScheduler(&Ingress{queue: ingress})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- scheduler.Run(ctx) }()
+				defer func() {
+					cancel()
+					if err := <-done; !errors.Is(err, context.Canceled) {
+						t.Errorf("scheduler exit = %v", err)
+					}
+				}()
+				var stores [2]*TransmissionStore
+				for index := range stores {
+					store, err := NewTransmissionStoreWithBudget(limits, budget, time.Now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stores[index] = store
+					id := byte(index + 1)
+					if err := scheduler.Register(ctx, schedulerRegistration(id, id, store)); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				probes, _ := stores[1].backlog()
+				if data := takeOneTransmission(t, stores[0]); data.PacketID != 1 {
+					t.Fatal("primary did not commit the first real packet")
+				}
+				synctest.Wait()
+				if packets, _ := stores[0].backlog(); packets != 2 || probes != tt.probes {
+					t.Fatalf("after local commit: %d real packets, %d probes, want 2 and %d", packets, probes, tt.probes)
+				}
+			})
+		})
+	}
+}
+
 func TestSchedulerRunRetriesSharedBudgetAfterRelease(t *testing.T) {
 	for _, tt := range []struct {
 		name      string

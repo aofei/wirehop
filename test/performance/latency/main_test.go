@@ -213,7 +213,7 @@ func TestReplyTrackerRecord(t *testing.T) {
 		t.Fatalf("local RTT samples = %v", tracker.rtts)
 	}
 	config := options{size: 24, duration: 40 * time.Millisecond, interval: 10 * time.Millisecond, drain: time.Second}
-	measured := tracker.summarize(3, config, 42*time.Millisecond)
+	measured := tracker.summarize(3, config, 42*time.Millisecond, 1030*time.Millisecond)
 	if measured.Sent != 3 || measured.Received != 2 || measured.Lost != 1 || measured.Duplicates != 1 || measured.Unexpected != 5 {
 		t.Fatalf("result accounting = %+v", measured)
 	}
@@ -235,24 +235,43 @@ func TestReplyTrackerSummarize(t *testing.T) {
 			t.Fatal("reply received before its local send timestamp became a latency sample")
 		}
 		tracker.record(testProbe(16, 1), 20*time.Millisecond)
-		measured := tracker.summarize(1, options{}, 0)
+		measured := tracker.summarize(1, options{}, 0, time.Second)
 		if measured.Received != 1 || measured.Lost != 0 || measured.Duplicates != 0 || measured.Unexpected != 1 || measured.P50RTTMillis != 10 {
 			t.Fatalf("measurement after the real reply = %+v", measured)
 		}
 	})
+
+	t.Run("DrainEndsBeforeSendTimer", func(t *testing.T) {
+		tracker := replyTracker{
+			size:   16,
+			sentAt: make([]atomic.Int64, 4),
+			seen:   make([]bool, 4),
+			rtts:   make([]time.Duration, 4),
+		}
+		for i := 1; i <= 3; i++ {
+			tracker.sentAt[i].Store(int64(i)*int64(time.Millisecond) + 1)
+			tracker.record(testProbe(16, uint64(i)), time.Duration(i+2)*time.Millisecond)
+		}
+		measured := tracker.summarize(3, options{}, 10*time.Millisecond, 4*time.Millisecond)
+		if measured.Received != 1 || measured.Lost != 2 || measured.Unexpected != 0 || measured.MaxRTTMillis != 2 {
+			t.Fatalf("measurement including replies at or beyond the drain deadline = %+v", measured)
+		}
+	})
+
 	t.Run("NoReplies", func(t *testing.T) {
 		tracker := replyTracker{sentAt: make([]atomic.Int64, 2), seen: make([]bool, 2), rtts: make([]time.Duration, 2)}
-		measured := tracker.summarize(1, options{}, 0)
+		measured := tracker.summarize(1, options{}, 0, time.Second)
 		if measured.Sent != 1 || measured.Received != 0 || measured.Lost != 1 || measured.P99RTTMillis != 0 {
 			t.Fatalf("empty measurement = %+v", measured)
 		}
 	})
+
 	t.Run("UncommittedSend", func(t *testing.T) {
 		tracker := replyTracker{size: 16, sentAt: make([]atomic.Int64, 3),
 			seen: make([]bool, 3), rtts: make([]time.Duration, 3)}
 		tracker.sentAt[2].Store(1)
 		tracker.record(testProbe(16, 2), time.Millisecond)
-		measured := tracker.summarize(1, options{}, 0)
+		measured := tracker.summarize(1, options{}, 0, time.Second)
 		if measured.Received != 0 || measured.Lost != 1 || measured.Unexpected != 1 {
 			t.Fatalf("uncommitted send measurement = %+v", measured)
 		}

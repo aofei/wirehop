@@ -39,6 +39,8 @@ const (
 	maximumScheduleBatchPackets = datagram.MaximumBatchSize
 	// maximumScheduleBatchDuration ends a batch when its next clock sample observes extended work.
 	maximumScheduleBatchDuration = time.Millisecond
+	// maximumFrameOverhead bounds the extra charge when an ingress payload becomes an encoded frame.
+	maximumFrameOverhead = protocol.MaxEncodedFrameSize - protocol.MaxPacketSize
 	// abandonmentCheckInterval bounds reaction time to a stale retained packet.
 	abandonmentCheckInterval = 25 * time.Millisecond
 	// minimumInitialRateSampleBytes qualifies the first capacity estimate independently of recovery proof.
@@ -392,7 +394,7 @@ func (s *Scheduler) Run(ctx context.Context) (result error) {
 		}
 		for _, lane := range lanes {
 			lane.registration.Store.endMeasurementPause()
-			releaseTransmissions(lane.registration.Store.drain())
+			lane.registration.Store.discard()
 		}
 	}()
 	ticker := time.NewTicker(abandonmentCheckInterval)
@@ -515,7 +517,7 @@ func (s *Scheduler) Run(ctx context.Context) (result error) {
 		}
 		reserveBytes := uint64(0)
 		if hasPending {
-			reserveBytes = uint64(len(pending.Value.Payload) + protocol.MaxEncodedFrameSize - protocol.MaxPacketSize)
+			reserveBytes = uint64(len(pending.Value.Payload) + maximumFrameOverhead)
 		}
 		if hasPending || !hasPreempted && s.ingress.Len() == 0 {
 			progressed = s.fillTransportProbe(lanes, preferred, now, reserveBytes) || progressed
@@ -607,8 +609,10 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		replacement.registration.Store.mu.Lock()
 		replacement.registration.Store.admissionReady = s.transportReady
 		replacement.registration.Store.mu.Unlock()
-		if !s.measurementStarted.IsZero() {
+		if current != nil {
 			s.invalidateMeasurementDrain()
+		}
+		if !s.measurementStarted.IsZero() {
 			replacement.registration.Store.beginMeasurementSupplyPause(replacement.drainWindowBytes())
 			if s.measurementQuiet {
 				replacement.registration.Store.beginMeasurementPause()
@@ -1134,7 +1138,7 @@ func (l *scheduledLane) enqueue(item *packetqueue.Item[Packet], packetID uint64,
 		budget:         budget,
 		packet:         packet.Packet,
 	}
-	if err := l.registration.Store.pushValidatedAt(transmission, size, now); err != nil {
+	if err := l.registration.Store.pushValidatedAt(transmission, size, 0, now); err != nil {
 		item.RestoreRetention(budget, size)
 		if keepPacket {
 			packet.Release()
@@ -1491,12 +1495,16 @@ func (s *Scheduler) routeControl(lanes map[protocol.LaneID]*scheduledLane, frame
 
 // migrateTransmissions moves each still-fresh transport packet at most once after generation removal.
 func (s *Scheduler) migrateTransmissions(lanes map[protocol.LaneID]*scheduledLane, removed *scheduledLane) {
-	now := s.ingress.Now()
-	nowMicros := uint64(now.UnixMicro())
+	if len(lanes) == 0 {
+		removed.registration.Store.discard()
+		return
+	}
 	retained := removed.registration.Store.drain()
 	sort.SliceStable(retained, func(left, right int) bool {
 		return retained[left].deadlineMicros < retained[right].deadlineMicros
 	})
+	now := s.ingress.Now()
+	nowMicros := uint64(now.UnixMicro())
 	for index := range retained {
 		transmission := &retained[index]
 		if transmission.packet.Kind != wgpacket.TransportData || transmission.migrated ||
@@ -1519,13 +1527,6 @@ func (s *Scheduler) migrateTransmissions(lanes map[protocol.LaneID]*scheduledLan
 			transmission.packet = datagram.Packet{}
 		}
 		transmission.release()
-	}
-}
-
-// releaseTransmissions returns aggregate capacity for discarded drained work.
-func releaseTransmissions(transmissions []retainedTransmission) {
-	for index := range transmissions {
-		transmissions[index].release()
 	}
 }
 

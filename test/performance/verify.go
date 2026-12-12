@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// flowWorkload identifies the single-stream, forward TCP workload used by the harness.
+// flowWorkload identifies the forward TCP stream and any concurrent UDP probe traffic.
 type flowWorkload struct {
 	Protocol  string
 	Streams   int `json:"num_streams"`
@@ -27,6 +27,7 @@ type flowWorkload struct {
 	Blocks    uint64
 	Bitrate   uint64 `json:"target_bitrate"`
 	Pacing    uint64 `json:"fqrate"`
+	Latency   bool   `json:"-"` // Derived from the separate UDP probe result.
 }
 
 // flowResult contains the completed receiver counters and inner TCP retransmissions.
@@ -50,17 +51,20 @@ type flowResult struct {
 
 // latencyResult contains the optional independent UDP probe's accounting and RTT summary.
 type latencyResult struct {
-	Sent             uint64  `json:"sent"`
-	Received         uint64  `json:"received"`
-	Lost             uint64  `json:"lost"`
-	P50              float64 `json:"p50_rtt_ms"`
-	P95              float64 `json:"p95_rtt_ms"`
-	P99              float64 `json:"p99_rtt_ms"`
-	Maximum          float64 `json:"max_rtt_ms"`
-	RequestedSeconds float64 `json:"requested_duration_seconds"`
-	ActualSeconds    float64 `json:"actual_duration_seconds"`
-	ActualInterval   float64 `json:"actual_interval_seconds"`
-	Size             int     `json:"actual_size_bytes"`
+	Sent              uint64   `json:"sent"`
+	Received          uint64   `json:"received"`
+	Lost              *uint64  `json:"lost"`
+	P50               *float64 `json:"p50_rtt_ms"`
+	P95               *float64 `json:"p95_rtt_ms"`
+	P99               *float64 `json:"p99_rtt_ms"`
+	Maximum           *float64 `json:"max_rtt_ms"`
+	RequestedSeconds  float64  `json:"requested_duration_seconds"`
+	ActualSeconds     float64  `json:"actual_duration_seconds"`
+	RequestedInterval float64  `json:"requested_interval_seconds"`
+	ActualInterval    float64  `json:"actual_interval_seconds"`
+	RequestedSize     int      `json:"requested_size_bytes"`
+	Size              int      `json:"actual_size_bytes"`
+	DrainSeconds      float64  `json:"drain_timeout_seconds"`
 }
 
 // droppedPattern extracts each qdisc's recorded packet drops.
@@ -163,6 +167,13 @@ func verifyEvidence(directory, path string, minimumBytes uint64, allowDrops bool
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	status, err := os.ReadFile(filepath.Join(directory, "client-exit.txt"))
+	if err != nil {
+		return err
+	}
+	if code := strings.TrimSpace(string(status)); code != "0" {
+		return fmt.Errorf("client-exit.txt: expected exit status 0, got %q", code)
+	}
 	var sockets [2][]string
 	for index, name := range []string{"client-tcp-sockets.txt", "client-tcp-sockets-after.txt"} {
 		encoded, err := os.ReadFile(filepath.Join(directory, name))
@@ -237,37 +248,51 @@ func verifyEvidence(directory, path string, minimumBytes uint64, allowDrops bool
 	if after < before || after-before != 2 {
 		return fmt.Errorf("unexpected TCP active opens during flow: before %d, after %d", before, after)
 	}
-	return verifyLatency(directory)
+	return nil
 }
 
-// verifyLatency checks optional probe accounting without treating packet loss as malformed evidence.
-func verifyLatency(directory string) error {
+// verifyLatency reports whether a concurrent probe ran and checks its accounting against the TCP flow.
+func verifyLatency(directory string, duration int) (bool, error) {
 	encoded, err := os.ReadFile(filepath.Join(directory, "latency.json"))
 	if os.IsNotExist(err) {
-		return nil
+		// Either endpoint's log establishes that a probe result was expected.
+		for _, name := range []string{"latency-client.log", "latency-server.log"} {
+			if _, logErr := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(logErr) {
+				return false, err
+			}
+		}
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	var measured latencyResult
 	if err := json.Unmarshal(encoded, &measured); err != nil {
-		return fmt.Errorf("invalid latency result: %w", err)
+		return false, fmt.Errorf("invalid latency result: %w", err)
 	}
-	if measured.Sent == 0 || measured.Received == 0 || measured.Received > measured.Sent ||
-		measured.Lost != measured.Sent-measured.Received || measured.RequestedSeconds < 19 ||
-		measured.ActualSeconds <= 0 || measured.ActualInterval <= 0 || measured.Size < 16 || measured.Size > 65507 {
-		return fmt.Errorf("incomplete latency accounting")
+	const probesPerSecond = 100
+	if duration > 10000 || measured.RequestedSeconds != float64(duration) || measured.RequestedInterval != 1.0/probesPerSecond ||
+		measured.RequestedSize != 64 || measured.Size != measured.RequestedSize || measured.DrainSeconds != 2 {
+		return false, fmt.Errorf("latency workload does not match the %d-second flow and probe settings", duration)
+	}
+	// Timer delays can reduce the number sent. The mean interval spans the first through the last send.
+	if measured.Sent < 2 || measured.Sent > uint64(duration)*probesPerSecond ||
+		measured.Received == 0 || measured.Received > measured.Sent ||
+		measured.Lost == nil || *measured.Lost != measured.Sent-measured.Received ||
+		measured.ActualSeconds < measured.RequestedSeconds-1 || measured.ActualInterval <= 0 ||
+		measured.ActualInterval*float64(measured.Sent-1) > measured.ActualSeconds {
+		return false, fmt.Errorf("incomplete latency accounting")
 	}
 	previous := 0.0
-	for _, value := range []float64{measured.P50, measured.P95, measured.P99, measured.Maximum} {
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < previous {
-			return fmt.Errorf("invalid latency quantiles")
+	for _, value := range []*float64{measured.P50, measured.P95, measured.P99, measured.Maximum} {
+		if value == nil || *value < previous || *value > (measured.ActualSeconds+measured.DrainSeconds)*1000 {
+			return false, fmt.Errorf("invalid latency quantiles")
 		}
-		previous = value
+		previous = *value
 	}
 	fmt.Printf("%s latency sent=%d received=%d lost=%d p50=%.3f p95=%.3f p99=%.3f max=%.3f ms\n",
-		directory, measured.Sent, measured.Received, measured.Lost, measured.P50, measured.P95, measured.P99, measured.Maximum)
-	return nil
+		directory, measured.Sent, measured.Received, *measured.Lost, *measured.P50, *measured.P95, *measured.P99, *measured.Maximum)
+	return true, nil
 }
 
 // readFlow checks the requested workload and completion before deriving receiver goodput.
@@ -296,6 +321,10 @@ func readFlow(directory string) (flowResult, error) {
 		return flow, fmt.Errorf("%s: incomplete flow", directory)
 	}
 	flow.End.Received.BitsPerSecond = float64(flow.End.Received.Bytes) * 8 / flow.End.Received.Seconds
+	flow.Start.Workload.Latency, err = verifyLatency(directory, workload.Duration)
+	if err != nil {
+		return flow, fmt.Errorf("%s: %w", directory, err)
+	}
 	return flow, nil
 }
 

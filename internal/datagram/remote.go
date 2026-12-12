@@ -224,55 +224,40 @@ func (e *Remote) WriteBatch(ctx context.Context, payloads [][]byte, deadline tim
 	var destinationBuffer [target.MaxCandidates]netip.AddrPort
 	written := 0
 	for written < len(payloads) {
-		now := time.Now()
 		header := wgpacket.Inspect(payloads[written])
-		destinations, err := e.prepareDestinations(header, destinationBuffer[:0], now)
-		if err != nil {
-			return written, err
+		if !header.Kind.Accepted() {
+			return written, errors.New("write target UDP datagram: unsupported WireGuard packet")
 		}
+		if header.Kind == wgpacket.HandshakeInitiation {
+			e.triggerRefresh()
+		}
+		e.mu.Lock()
+		destinations := e.destinationsLocked(header, destinationBuffer[:0], time.Now())
 		if len(destinations) != 1 {
+			e.mu.Unlock()
+			if len(destinations) == 0 {
+				return written, fmt.Errorf("%w: no target candidate", ErrDatagramDropped)
+			}
 			if err := e.writeDestinationsLocked(ctx, payloads[written], destinations, deadline); err != nil {
 				return written, err
 			}
 			written++
 			continue
 		}
-		peer := destinations[0]
-		connection, batchConnection := e.socketPair(peer.Addr())
+		messages, connection, batchConnection := e.prepareMessagesLocked(payloads[written:], header, destinations[0])
+		e.mu.Unlock()
 		if connection == nil {
 			e.triggerRefresh()
 			return written, fmt.Errorf("%w: no UDP socket for %s target candidate", ErrDatagramDropped,
-				addressFamily(peer.Addr()))
-		}
-		messages := e.writeMessages[:]
-		messages[0] = udpMessage{payload: payloads[written], peer: peer}
-		count := 1
-		for count < len(messages) && written+count < len(payloads) {
-			payload := payloads[written+count]
-			nextHeader := wgpacket.Inspect(payload)
-			// Adjacent transport packets for one receiver share the vector's route and socket.
-			if nextHeader.Kind != wgpacket.TransportData || nextHeader != header {
-				next, err := e.prepareDestinations(nextHeader, destinationBuffer[:0], now)
-				if err != nil || len(next) != 1 {
-					break
-				}
-				nextConnection, _ := e.socketPair(next[0].Addr())
-				if nextConnection != connection {
-					break
-				}
-				header = nextHeader
-				peer = next[0]
-			}
-			messages[count] = udpMessage{payload: payload, peer: peer}
-			count++
+				addressFamily(destinations[0].Addr()))
 		}
 		if err := connection.SetWriteDeadline(earlierDeadline(ctx, deadline)); err != nil {
-			clear(messages[:count])
+			clear(messages)
 			e.triggerRefresh()
 			return written, fmt.Errorf("write target UDP datagram batch: %w", err)
 		}
-		countWritten, err := writeUDPMessageBatch(connection, batchConnection, messages[:count])
-		clear(messages[:count])
+		countWritten, err := writeUDPMessageBatch(connection, batchConnection, messages)
+		clear(messages)
 		written += countWritten
 		if err != nil {
 			e.triggerRefresh()
@@ -286,20 +271,34 @@ func (e *Remote) WriteBatch(ctx context.Context, payloads [][]byte, deadline tim
 	return written, nil
 }
 
-// prepareDestinations validates one packet and returns its current target candidates.
-func (e *Remote) prepareDestinations(header wgpacket.Header, buffer []netip.AddrPort,
-	now time.Time) ([]netip.AddrPort, error) {
-	if !header.Kind.Accepted() {
-		return nil, fmt.Errorf("write target UDP datagram: unsupported WireGuard packet")
+// prepareMessagesLocked appends packets that can use the first packet's socket without changing routing state.
+// If the write fails, the caller may retry the unsent suffix in its original order.
+func (e *Remote) prepareMessagesLocked(payloads [][]byte, header wgpacket.Header,
+	peer netip.AddrPort) ([]udpMessage, *net.UDPConn, udpBatchConn) {
+	family := familyIndex(peer.Addr())
+	connection := e.sockets[family]
+	if connection == nil {
+		return nil, nil, nil
 	}
-	if header.Kind == wgpacket.HandshakeInitiation {
-		e.triggerRefresh()
+	messages := e.writeMessages[:]
+	messages[0] = udpMessage{payload: payloads[0], peer: peer}
+	count := 1
+	for count < len(messages) && count < len(payloads) {
+		payload := payloads[count]
+		nextHeader := wgpacket.Inspect(payload)
+		// Adjacent transport packets for one receiver share the vector's route and socket.
+		if nextHeader.Kind != wgpacket.TransportData || nextHeader != header {
+			next := e.packetDestinationLocked(nextHeader, false)
+			if !next.IsValid() || familyIndex(next.Addr()) != family {
+				break
+			}
+			header = nextHeader
+			peer = next
+		}
+		messages[count] = udpMessage{payload: payload, peer: peer}
+		count++
 	}
-	destinations := e.destinations(header, buffer, now)
-	if len(destinations) == 0 {
-		return nil, fmt.Errorf("%w: no target candidate", ErrDatagramDropped)
-	}
-	return destinations, nil
+	return messages[:count], connection, e.batchSockets[family]
 }
 
 // writeDestinationsLocked writes one packet to its fan-out set while e.writeMu is held.
@@ -545,15 +544,10 @@ func (e *Remote) observeSource(peer netip.AddrPort, header wgpacket.Header, now 
 	return true
 }
 
-// destinations appends an established target, handshake discovery candidates, or one index-affine target to buffer.
-func (e *Remote) destinations(header wgpacket.Header, buffer []netip.AddrPort, now time.Time) []netip.AddrPort {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// destinationsLocked appends the selected target, discovery candidates, or an index-affine target to buffer.
+func (e *Remote) destinationsLocked(header wgpacket.Header, buffer []netip.AddrPort, now time.Time) []netip.AddrPort {
 	e.pruneRoutesLocked(now)
-	var route targetRoute
-	var found bool
-	switch header.Kind {
-	case wgpacket.HandshakeInitiation:
+	if header.Kind == wgpacket.HandshakeInitiation {
 		if !e.currentRouteAt.IsZero() {
 			if e.handshakeStarted.IsZero() {
 				e.handshakeStarted = now
@@ -563,21 +557,38 @@ func (e *Remote) destinations(header wgpacket.Header, buffer []netip.AddrPort, n
 			}
 		}
 		return append(buffer, e.candidates...)
+	}
+	if peer := e.packetDestinationLocked(header, true); peer.IsValid() {
+		return append(buffer, peer)
+	}
+	return nil
+}
+
+// packetDestinationLocked returns one index-affine destination. Only the first packet in a write vector can
+// confirm a route. A packet that requires confirmation or handshake discovery starts a new vector.
+func (e *Remote) packetDestinationLocked(header wgpacket.Header, confirm bool) netip.AddrPort {
+	switch header.Kind {
 	case wgpacket.HandshakeResponse:
-		route, found = e.handshakeRoutes[header.ReceiverIndex]
+		return e.handshakeRoutes[header.ReceiverIndex].address
 	case wgpacket.CookieReply:
-		route, found = e.handshakeRoutes[header.ReceiverIndex]
-		if !found {
-			route, found = e.transportRoutes[header.ReceiverIndex]
+		if route, found := e.handshakeRoutes[header.ReceiverIndex]; found {
+			return route.address
 		}
+		return e.transportRoutes[header.ReceiverIndex].address
 	case wgpacket.TransportData:
 		routes := e.transportRoutes
-		route, found = routes[header.ReceiverIndex]
+		route, found := routes[header.ReceiverIndex]
 		if !found {
 			routes = e.handshakeRoutes
 			route, found = routes[header.ReceiverIndex]
 		}
-		if found && !route.confirmed {
+		if !found {
+			return e.current
+		}
+		if !route.confirmed {
+			if !confirm {
+				return netip.AddrPort{}
+			}
 			route.confirmed = true
 			routes[header.ReceiverIndex] = route
 			if !route.created.Before(e.currentRouteAt) {
@@ -586,17 +597,9 @@ func (e *Remote) destinations(header wgpacket.Header, buffer []netip.AddrPort, n
 				e.handshakeStarted = time.Time{}
 			}
 		}
+		return route.address
 	}
-	if found {
-		return append(buffer, route.address)
-	}
-	if header.Kind == wgpacket.HandshakeResponse || header.Kind == wgpacket.CookieReply {
-		return nil
-	}
-	if e.current.IsValid() {
-		return append(buffer, e.current)
-	}
-	return nil
+	return netip.AddrPort{}
 }
 
 // handshakeFailoverLocked reports whether an established target has had a complete unanswered handshake attempt.
@@ -763,14 +766,6 @@ func (e *Remote) socket(address netip.Addr) *net.UDPConn {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.socketLocked(address)
-}
-
-// socketPair returns the scalar and batch connections for address's family.
-func (e *Remote) socketPair(address netip.Addr) (*net.UDPConn, udpBatchConn) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	index := familyIndex(address)
-	return e.sockets[index], e.batchSockets[index]
 }
 
 // socketLocked returns the source socket for address's family while e.mu is held.

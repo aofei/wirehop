@@ -3,6 +3,8 @@ package carrier
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,55 @@ import (
 
 	"github.com/coder/websocket"
 )
+
+// closeDeadlineConn models TLS installing a deadline before it writes its close notification.
+type closeDeadlineConn struct {
+	net.Conn
+	onClose func()
+}
+
+func (c closeDeadlineConn) Close() error {
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	c.onClose()
+	return c.Conn.Close()
+}
+
+func TestWebSocketConnPreservesTLSCloseDeadline(t *testing.T) {
+	for _, role := range []string{"Client", "Server"} {
+		t.Run(role, func(t *testing.T) {
+			local, peer := net.Pipe()
+			defer local.Close()
+			defer peer.Close()
+			deadline := new(webSocketDeadline)
+			connection := WebSocketConn{networkConnection: local, deadline: deadline}
+			if err := connection.setWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			transport := closeDeadlineConn{Conn: local, onClose: func() {
+				called = true
+				// An application write can finish just as the library closes the upgraded transport.
+				if err := connection.setWriteDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
+					t.Errorf("deadline reset during close = %v, want net.ErrClosed", err)
+				}
+			}}
+			var upgraded io.Closer
+			if role == "Client" {
+				upgraded = webSocketResponseBody{ReadWriteCloser: transport, deadline: deadline}
+			} else {
+				upgraded = webSocketNetworkConn{Conn: transport, deadline: deadline}
+			}
+			if err := upgraded.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !called {
+				t.Fatal("upgraded transport was not closed")
+			}
+		})
+	}
+}
 
 func testTLSAbortWithFullSendBuffer(t *testing.T, useWebSocket bool) {
 	t.Helper()

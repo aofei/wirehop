@@ -366,7 +366,13 @@ func TestWebSocketRuntimeClockSkewRecovery(t *testing.T) {
 			target, stopTarget := startEchoTarget(t)
 			defer stopTarget()
 			token := []byte("a-sufficiently-long-test-authentication-token")
-			serverInstance := newServer(t, token, []netip.AddrPort{target})
+			// Keep the detached session alive across both the rejected join and the corrected retry.
+			settings := serverConfig(t, token, []netip.AddrPort{target})
+			settings.ReconnectGrace = time.Minute
+			serverInstance, err := server.New(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
 			serverContext, stopServer := context.WithCancel(context.Background())
 			httpServer := httptest.NewUnstartedServer(serverInstance.WebSocketHandler(serverContext))
 			listener := &recordingListener{
@@ -605,8 +611,8 @@ func TestRejectedLaneDoesNotEndHealthySession(t *testing.T) {
 	defer stopTLS()
 	config := clientConfig(t, "tcp://"+rawAddress, target, token, nil)
 	config.Lanes = parseLaneSpecs(t, "tcp://"+rawAddress, "tls://"+tlsAddress)
-	warnings := make(chan string, 1)
-	config.Logger = slog.New(slog.NewTextHandler(clientChannelWriter{values: warnings}, nil))
+	warnings := make(disabledLaneWarnings, 1)
+	config.Logger = slog.New(slog.NewTextHandler(warnings, nil))
 	clientInstance, err := client.Start(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -678,6 +684,8 @@ func TestRejectedCreatorCandidateFallsThrough(t *testing.T) {
 	defer stopAccepted()
 	config := clientConfig(t, "tcp://"+rejectedAddress, target, token, clientTLS)
 	config.Lanes = parseLaneSpecs(t, "tcp://"+rejectedAddress, "tls://"+acceptedAddress)
+	warnings := make(disabledLaneWarnings, 1)
+	config.Logger = slog.New(slog.NewTextHandler(warnings, nil))
 	instance, err := client.Start(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -699,6 +707,16 @@ func TestRejectedCreatorCandidateFallsThrough(t *testing.T) {
 	length, _, err := peer.ReadFromUDPAddrPort(buffer)
 	if err != nil || string(buffer[:length]) != string(payload) {
 		t.Fatalf("fallback creator response length = %d, error = %v", length, err)
+	}
+	select {
+	case warning := <-warnings:
+		for _, value := range []string{`msg="relay lane disabled"`, "lane=1", "code=6", "class=3", "scope=2"} {
+			if !strings.Contains(warning, value) {
+				t.Fatalf("missing session rejection detail %q in %q", value, warning)
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("rejected join did not report the absent session")
 	}
 }
 
@@ -820,12 +838,16 @@ func TestInitialSessionRecoversAcrossAttempts(t *testing.T) {
 	}
 }
 
-type clientChannelWriter struct {
-	values chan<- string
-}
+type disabledLaneWarnings chan string
 
-func (w clientChannelWriter) Write(value []byte) (int, error) {
-	w.values <- strings.TrimSpace(string(value))
+func (w disabledLaneWarnings) Write(value []byte) (int, error) {
+	line := strings.TrimSpace(string(value))
+	if strings.Contains(line, `msg="relay lane disabled"`) {
+		select {
+		case w <- line:
+		default:
+		}
+	}
 	return len(value), nil
 }
 

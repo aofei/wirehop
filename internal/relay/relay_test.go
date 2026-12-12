@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -1938,12 +1939,19 @@ func TestLaneAbandonUsesAbortiveClose(t *testing.T) {
 		wantAbort bool
 	}{
 		{name: "SessionCancellation", cause: context.Canceled},
+		{name: "SessionDeadline", cause: context.DeadlineExceeded},
 		{name: "LaneAbandonment", cause: ErrLaneAbandoned, wantAbort: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			carrier := newTestCarrier()
 			lane := newTestLane(t, carrier, newTestEndpoint())
-			ctx, cancel := context.WithCancelCause(context.Background())
+			parent := t.Context()
+			if test.cause == context.DeadlineExceeded {
+				var stop context.CancelFunc
+				parent, stop = context.WithTimeout(parent, 0)
+				defer stop()
+			}
+			ctx, cancel := context.WithCancelCause(parent)
 			result := make(chan error, 1)
 			go func() { result <- lane.Run(ctx) }()
 			cancel(test.cause)
@@ -2168,6 +2176,9 @@ func TestLanePingTimeout(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for ping failure")
 	}
+	if len(carrier.aborts) != 1 {
+		t.Fatal("ping timeout did not abort the stalled carrier")
+	}
 }
 
 func TestLanePingTimeoutPreemptsIdleBackoff(t *testing.T) {
@@ -2364,6 +2375,24 @@ func TestLaneWriteTimeout(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for carrier write failure")
+	}
+	if len(carrier.aborts) != 1 {
+		t.Fatal("write timeout did not abort the stalled carrier")
+	}
+}
+
+func TestLaneDataWriteTimeout(t *testing.T) {
+	connection := newTestCarrier()
+	connection.dataWriteErr = &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	lane := newTestLane(t, connection, newTestEndpoint())
+	pushFlightCreditPacket(t, lane.store, 1, 1452, time.Now().Add(time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := lane.Run(ctx); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Run() error = %v, want socket write timeout", err)
+	}
+	if len(connection.aborts) != 1 {
+		t.Fatal("socket write timeout did not abort the stalled carrier")
 	}
 }
 

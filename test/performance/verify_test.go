@@ -15,6 +15,8 @@ func TestVerifyEvidence(t *testing.T) {
 		name, file, content, wantError string
 	}{
 		{name: "Healthy"},
+		{name: "ClientFailed", file: "client-exit.txt", content: "124\n", wantError: "client-exit.txt"},
+		{name: "MissingExitStatus", file: "client-exit.txt", content: "", wantError: "client-exit.txt"},
 		{name: "Reconnected", file: "client-after.txt", content: "TcpActiveOpens 6 0\n", wantError: "unexpected TCP active opens"},
 		{name: "MissingCounter", file: "client-after.txt", content: "TcpPassiveOpens 2 0\n", wantError: "missing TCP active-open"},
 		{name: "MissingCarrier", file: "client-tcp-sockets-after.txt", content: "", wantError: "carrier counts"},
@@ -229,45 +231,65 @@ func TestVerifyCollectsEvidenceFailures(t *testing.T) {
 	}
 }
 
+const latencyFixture = `{"sent":2000,"received":2000,"lost":0,"p50_rtt_ms":10,"p95_rtt_ms":20,` +
+	`"p99_rtt_ms":30,"max_rtt_ms":40,"requested_duration_seconds":20,"actual_duration_seconds":20,` +
+	`"requested_interval_seconds":0.01,"actual_interval_seconds":0.01,"requested_size_bytes":64,` +
+	`"actual_size_bytes":64,"drain_timeout_seconds":2}`
+
 func TestVerifyLatency(t *testing.T) {
+	for _, role := range []string{"Client", "Server"} {
+		t.Run("MissingResults/"+role, func(t *testing.T) {
+			directory := t.TempDir()
+			writeFixture(t, directory, "latency-"+strings.ToLower(role)+".log", "")
+			if _, err := verifyLatency(directory, 20); err == nil || !strings.Contains(err.Error(), "latency.json") {
+				t.Fatalf("verification = %v, want missing latency result", err)
+			}
+		})
+	}
+
 	for _, tt := range []struct {
-		name, replacement string
-		wantError         string
+		name, old, replacement string
+		wantError              string
 	}{
 		{name: "Healthy"},
-		{name: "LossIsReported", replacement: `"received":90,"lost":10`},
-		{name: "MissingReplies", replacement: `"received":0,"lost":100`, wantError: "incomplete latency"},
-		{name: "InconsistentLoss", replacement: `"received":90,"lost":0`, wantError: "incomplete latency"},
-		{name: "TooManyReplies", replacement: `"received":101,"lost":0`, wantError: "incomplete latency"},
+		{name: "LossIsReported", old: `"received":2000,"lost":0`, replacement: `"received":1990,"lost":10`},
+		{name: "DelayedTimer", old: `"sent":2000,"received":2000`, replacement: `"sent":1999,"received":1999`},
+		{name: "MoreThanDrain", old: `"max_rtt_ms":40`, replacement: `"max_rtt_ms":2500`},
+		{name: "ExcessSends", old: `"sent":2000,"received":2000`, replacement: `"sent":2001,"received":2001`, wantError: "incomplete latency"},
+		{name: "MissingReplies", old: `"received":2000,"lost":0`, replacement: `"received":0,"lost":2000`, wantError: "incomplete latency"},
+		{name: "MissingLoss", old: `"lost":0,`, wantError: "incomplete latency"},
+		{name: "InconsistentLoss", old: `"lost":0`, replacement: `"lost":10`, wantError: "incomplete latency"},
+		{name: "TooManyReplies", old: `"received":2000`, replacement: `"received":2001`, wantError: "incomplete latency"},
+		{name: "DifferentDuration", old: `requested_duration_seconds":20`, replacement: `requested_duration_seconds":60`, wantError: "latency workload"},
+		{name: "ShortMeasurement", old: `actual_duration_seconds":20`, replacement: `actual_duration_seconds":1`, wantError: "incomplete latency"},
+		{name: "DifferentInterval", old: `requested_interval_seconds":0.01`, replacement: `requested_interval_seconds":1`, wantError: "latency workload"},
+		{name: "ImpossibleInterval", old: `actual_interval_seconds":0.01`, replacement: `actual_interval_seconds":1`, wantError: "incomplete latency"},
+		{name: "DifferentSize", old: `actual_size_bytes":64`, replacement: `actual_size_bytes":128`, wantError: "latency workload"},
+		{name: "DifferentDrain", old: `drain_timeout_seconds":2`, replacement: `drain_timeout_seconds":0`, wantError: "latency workload"},
+		{name: "ReorderedQuantiles", old: `"p50_rtt_ms":10`, replacement: `"p50_rtt_ms":30`, wantError: "invalid latency quantiles"},
+		{name: "MissingQuantile", old: `"p50_rtt_ms":10,`, wantError: "invalid latency quantiles"},
+		{name: "AfterDrain", old: `"max_rtt_ms":40`, replacement: `"max_rtt_ms":22001`, wantError: "invalid latency quantiles"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
-			encoded := `{"sent":100,"received":100,"lost":0,"p50_rtt_ms":10,"p95_rtt_ms":20,` +
-				`"p99_rtt_ms":30,"max_rtt_ms":40,"requested_duration_seconds":20,"actual_duration_seconds":20,` +
-				`"actual_interval_seconds":0.01,"actual_size_bytes":64}`
-			if tt.replacement != "" {
-				encoded = strings.Replace(encoded, `"received":100,"lost":0`, tt.replacement, 1)
+			encoded := latencyFixture
+			if tt.old != "" {
+				if strings.Count(encoded, tt.old) != 1 {
+					t.Fatalf("latency fixture must contain exactly one %q", tt.old)
+				}
+				encoded = strings.Replace(encoded, tt.old, tt.replacement, 1)
 			}
 			writeFixture(t, directory, "latency.json", encoded+"\n")
-			err := verifyLatency(directory)
+			enabled, err := verifyLatency(directory, 20)
 			if tt.wantError == "" {
-				if err != nil {
-					t.Fatal(err)
+				if !enabled || err != nil {
+					t.Fatalf("verifyLatency() = %t, %v, want true, nil", enabled, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 				t.Fatalf("verification = %v, want %q", err, tt.wantError)
 			}
 		})
 	}
-	t.Run("ReorderedQuantiles", func(t *testing.T) {
-		directory := t.TempDir()
-		writeFixture(t, directory, "latency.json", `{"sent":100,"received":100,"lost":0,"p50_rtt_ms":20,`+
-			`"p95_rtt_ms":10,"p99_rtt_ms":30,"max_rtt_ms":40,"requested_duration_seconds":20,`+
-			`"actual_duration_seconds":20,"actual_interval_seconds":0.01,"actual_size_bytes":64}`+"\n")
-		if err := verifyLatency(directory); err == nil || !strings.Contains(err.Error(), "invalid latency quantiles") {
-			t.Fatalf("verification = %v, want invalid quantiles", err)
-		}
-	})
 }
 
 // writeEvidence creates complete healthy carrier and router evidence for a comparison case.
@@ -284,6 +306,7 @@ func writeEvidence(t *testing.T, directory, path string) {
 		highBytes = 1000000000
 	}
 	writeFixture(t, directory, "client-tcp-sockets.txt", sockets)
+	writeFixture(t, directory, "client-exit.txt", "0\n")
 	writeFixture(t, directory, "client-tcp-sockets-after.txt", sockets)
 	writeFixture(t, directory, "client-before.txt", "TcpActiveOpens 3 0\n")
 	writeFixture(t, directory, "client-after.txt", "TcpActiveOpens 5 0\n")

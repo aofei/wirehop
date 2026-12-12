@@ -55,6 +55,7 @@ type measurementCoordinator struct {
 	probesStarted bool
 	nextID        uint64
 	lastPeerID    uint64
+	declined      map[protocol.LaneID]bool // Targets already declined for lastPeerID.
 	nextAt        time.Time
 	nextRequestAt time.Time
 	closed        bool
@@ -368,14 +369,21 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 			return nil
 		}
 		if value.ID <= m.lastPeerID {
+			// Each enrolled carrier needs its own Ready, even if cooldown ended between Begins.
+			if value.ID == m.lastPeerID && len(m.declined) != 0 && !m.declined[peer.LaneID] {
+				m.rejectBeginLocked(peer, value.ID)
+			}
 			return nil
 		}
 		m.lastPeerID = value.ID
-		if m.active != nil || time.Now().Before(m.nextAt) {
-			m.rejectBeginLocked(peer, value.ID)
-			return nil
+		clear(m.declined)
+		if m.active == nil && !time.Now().Before(m.nextAt) {
+			m.startLocked(peer, value.ID, false)
+			if m.active != nil {
+				return nil
+			}
 		}
-		m.startLocked(peer, value.ID, false)
+		m.rejectBeginLocked(peer, value.ID)
 		return nil
 	}
 	a := m.attempts[source.LaneID]
@@ -460,6 +468,10 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 
 // rejectBeginLocked declines preparation without acquiring a pause or failing a healthy lane.
 func (m *measurementCoordinator) rejectBeginLocked(peer LaneRegistration, id uint64) {
+	if m.declined == nil {
+		m.declined = make(map[protocol.LaneID]bool)
+	}
+	m.declined[peer.LaneID] = true
 	if peer.SendMeasurement != nil {
 		peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
 			return protocol.Measurement{Kind: protocol.MeasurementReady, ID: id}, true

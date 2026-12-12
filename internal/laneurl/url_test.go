@@ -62,6 +62,7 @@ func TestParseDialErrors(t *testing.T) {
 		{value: "ws://]", reason: `invalid host "]"`},
 		{value: "tcp://0.0.0.0:80", reason: "client lane URL requires a unicast IP address"},
 		{value: "tls://[::]:443", reason: "client lane URL requires a unicast IP address"},
+		{value: "wss://[::%25en0]/", reason: "client lane URL requires a unicast IP address"},
 		{value: "tls://[fe80::1]:443", reason: "client lane IPv6 link-local address requires a zone identifier"},
 		{value: "ws://224.0.0.1:80", reason: "client lane URL requires a unicast IP address"},
 		{value: "wss://255.255.255.255:443", reason: "client lane URL requires a unicast IP address"},

@@ -31,6 +31,11 @@ observe=${WIREHOP_TEST_OBSERVE:-false}
 latency=false
 set --
 if [ -n "${WIREHOP_TEST_LATENCY_BINARY:-}" ]; then
+  # At 10 ms per probe the latency collector reaches its million-probe limit in 10000 seconds.
+  if [ "$duration" -gt 10000 ]; then
+    echo "duration with latency probes must not exceed 10000 seconds" >&2
+    exit 2
+  fi
   latency_binary=$(cd "$(dirname "$WIREHOP_TEST_LATENCY_BINARY")" && pwd)/$(basename "$WIREHOP_TEST_LATENCY_BINARY")
   if [ ! -f "$latency_binary" ] || [ ! -x "$latency_binary" ]; then
     echo "latency binary must be an executable regular file" >&2
@@ -141,7 +146,8 @@ for profile in HighCapacity LowCapacity; do
     HighCapacity) low_rate=10mbit; high_rate=100mbit ;;
     LowCapacity) low_rate=100mbit; high_rate=10mbit ;;
   esac
-  for repetition in $(seq 1 "$repetitions"); do
+  repetition=1
+  while :; do
     case "$((repetition % 3))" in
       1) path_order='Low High Both' ;;
       2) path_order='Both High Low' ;;
@@ -153,9 +159,6 @@ for profile in HighCapacity LowCapacity; do
       client_cid=$case_results/client.cid
       server_cid=$case_results/server.cid
       echo "$profile repetition=$repetition path=$path"
-      if [ "$observe" = true ]; then
-        docker exec -d "$router_id" sh /test/observe.sh router "/results/$profile-$repetition-$path"
-      fi
       docker exec -i "$router_id" sh -s -- "$low_rate" "$high_rate" <<'SH'
 set -eu
 tc qdisc del dev eth0 root 2>/dev/null || true
@@ -168,6 +171,9 @@ for field in sport dport; do
   tc filter add dev eth0 protocol ip parent 1: prio 1 u32 match ip "$field" 51823 0xffff flowid 1:2
 done
 SH
+      if [ "$observe" = true ]; then
+        docker exec -d "$router_id" sh /test/observe.sh router "/results/$profile-$repetition-$path"
+      fi
       docker run -d --cidfile "$server_cid" --name "$server" --network "$network_id" --read-only --cap-add NET_ADMIN --tmpfs /tmp \
         "$@" \
         -v "$binary:/wirehop:ro" -v "$scripts:/test:ro" -v "$case_results:/results" \
@@ -223,6 +229,8 @@ exec sh /test/node.sh client tcp-asymmetric' > /dev/null
       client_cid=
       server_cid=
     done
+    if [ "$repetition" -eq "$repetitions" ]; then break; fi
+    repetition=$((repetition + 1))
   done
 done
 go run "$(dirname "$scripts")/performance/verify.go" "$results" "$repetitions"

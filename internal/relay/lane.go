@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -232,28 +233,41 @@ func (l *Lane) Run(ctx context.Context) error {
 	parent := ctx
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	errorsChannel := make(chan error, 4)
+	type result struct {
+		err    error
+		writer bool
+	}
+	results := make(chan result, 4)
 	var workers sync.WaitGroup
-	start := func(run func() error) {
+	start := func(run func(context.Context) error, writer bool) {
 		workers.Go(func() {
-			l.runPart(errorsChannel, run)
+			results <- result{err: run(ctx), writer: writer}
 		})
 	}
-	start(func() error { return l.write(ctx) })
-	start(func() error { return l.read(ctx) })
-	start(func() error { return l.report(ctx) })
-	start(func() error { return l.ping(ctx) })
-	err := <-errorsChannel
+	start(l.write, true)
+	start(l.read, false)
+	start(l.report, false)
+	start(l.ping, false)
+	first := <-results
+	err := first.err
+	if err == nil {
+		err = ErrRemoteClosed
+	}
 	if IsProtocolViolation(err) {
 		l.reportProtocolViolation(parent, err)
 	}
 	cancel()
-	if errors.Is(context.Cause(parent), ErrLaneAbandoned) || errors.Is(err, monotime.ErrResumed) {
-		if aborter, ok := l.carrier.(carrierAborter); ok {
-			aborter.Abort()
-		} else {
-			l.carrier.Close()
+	// A stalled carrier cannot reliably drain queued bytes or a TLS close notification.
+	// Neither a clock-sync read deadline nor an idle writer waking on parent expiry is a write timeout.
+	abort := errors.Is(context.Cause(parent), ErrLaneAbandoned) || errors.Is(err, monotime.ErrResumed) ||
+		errors.Is(err, ErrPingTimeout)
+	if first.writer && parent.Err() == nil {
+		if networkErr, ok := errors.AsType[net.Error](err); ok && networkErr.Timeout() {
+			abort = true
 		}
+	}
+	if aborter, ok := l.carrier.(carrierAborter); ok && abort {
+		aborter.Abort()
 	} else {
 		l.carrier.Close()
 	}
@@ -283,15 +297,6 @@ func (l *Lane) reportProtocolViolation(parent context.Context, violation error) 
 	case <-ctx.Done():
 	case <-written:
 	}
-}
-
-// runPart reports the result of one lane worker.
-func (l *Lane) runPart(results chan<- error, run func() error) {
-	err := run()
-	if err == nil {
-		err = ErrRemoteClosed
-	}
-	results <- err
 }
 
 // ping periodically queues one lane-local timing request.

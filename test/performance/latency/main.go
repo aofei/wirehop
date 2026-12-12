@@ -239,7 +239,7 @@ func probe(parent context.Context, config options) (result, error) {
 	if err := <-replies; err != nil {
 		return result{}, context.Cause(ctx)
 	}
-	return tracker.summarize(window.count, config, actualDuration), nil
+	return tracker.summarize(window.count, config, actualDuration, drainDeadline.Sub(start)), nil
 }
 
 // send uses its own ticker so reply loss and delayed replies cannot slow probe scheduling.
@@ -326,19 +326,28 @@ func (t *replyTracker) record(payload []byte, receivedAt time.Duration) {
 }
 
 // summarize compacts completed send samples after the receiver exits and computes nearest-rank quantiles.
-func (t *replyTracker) summarize(sent int, config options, actualDuration time.Duration) result {
+func (t *replyTracker) summarize(sent int, config options, actualDuration, drainEnd time.Duration) result {
 	count := 0
+	unexpected := t.unexpected + t.received
 	for sequence := 1; sequence <= sent; sequence++ {
-		if t.seen[sequence] {
-			t.rtts[count] = t.rtts[sequence]
-			count++
+		if !t.seen[sequence] {
+			continue
 		}
+		unexpected--
+		// The last send can precede the end timer by more than the drain timeout.
+		// Exclude late replies already read before the socket deadline was installed.
+		receivedAt := time.Duration(t.sentAt[sequence].Load()-1) + t.rtts[sequence]
+		if receivedAt >= drainEnd {
+			continue
+		}
+		t.rtts[count] = t.rtts[sequence]
+		count++
 	}
 	samples := t.rtts[:count]
 	slices.Sort(samples)
 	measured := result{
 		Sent: uint64(sent), Received: uint64(count), Lost: uint64(sent - count), Duplicates: t.duplicates,
-		Unexpected:               t.unexpected + t.received - uint64(count),
+		Unexpected:               unexpected,
 		RequestedDurationSeconds: config.duration.Seconds(), ActualDurationSeconds: actualDuration.Seconds(),
 		RequestedIntervalSeconds: config.interval.Seconds(),
 		RequestedSizeBytes:       config.size, ActualSizeBytes: config.size, DrainTimeoutSeconds: config.drain.Seconds(),

@@ -9,6 +9,7 @@ import (
 	"github.com/aofei/wirehop/internal/datagram"
 	"github.com/aofei/wirehop/internal/packetqueue"
 	"github.com/aofei/wirehop/internal/protocol"
+	"github.com/aofei/wirehop/internal/retention"
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
@@ -182,6 +183,45 @@ func BenchmarkExpiredSentAssessment(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				store.assessDeadlines(now, func(uint64) uint64 { return 0 })
+			}
+		})
+	}
+}
+
+func BenchmarkSchedulerRemoveLastLane(b *testing.B) {
+	for _, packets := range []int{4096, 65536} {
+		b.Run(strconv.Itoa(packets), func(b *testing.B) {
+			transmission := schedulerTransmission(1, wgpacket.TransportData, time.Unix(100, 0))
+			bytes := packets * int(transmission.size)
+			budget, err := retention.NewBudget(retention.Limits{Packets: packets, Bytes: bytes})
+			if err != nil {
+				b.Fatal(err)
+			}
+			transmission.budget = budget
+			items := make([]retainedTransmission, packets)
+			var scheduler Scheduler
+			var lane scheduledLane
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				if !budget.Reserve(packets, bytes) {
+					b.Fatal("retention budget still in use")
+				}
+				for index := range items {
+					items[index] = transmission
+					items[index].packetID = uint64(index + 1)
+				}
+				// A short sent prefix cannot absorb the queued backlog in place.
+				lane.registration.Store = &TransmissionStore{
+					normal:  transmissionDeque{items: items[1:]},
+					sent:    transmissionDeque{items: items[:1:1]},
+					packets: packets,
+					bytes:   bytes,
+					budget:  budget,
+					done:    make(chan struct{}),
+				}
+				b.StartTimer()
+				scheduler.migrateTransmissions(nil, &lane)
 			}
 		})
 	}

@@ -18,10 +18,14 @@ func SocketErrno(err error) (syscall.Errno, bool) {
 		return syscall.EMFILE, true
 	case windows.ERROR_NOT_ENOUGH_MEMORY, windows.ERROR_OUTOFMEMORY:
 		return syscall.ENOMEM, true
+	case windows.WSAEADDRINUSE:
+		return syscall.EADDRINUSE, true
 	case windows.WSAECONNREFUSED, windows.ERROR_PORT_UNREACHABLE:
 		return syscall.ECONNREFUSED, true
 	case windows.WSAECONNRESET, windows.WSAENETRESET, windows.ERROR_NETNAME_DELETED:
 		return syscall.ECONNRESET, true
+	case windows.WSAECONNABORTED, windows.ERROR_CONNECTION_ABORTED:
+		return syscall.ECONNABORTED, true
 	case windows.WSAEHOSTUNREACH, windows.ERROR_HOST_UNREACHABLE:
 		return syscall.EHOSTUNREACH, true
 	case windows.WSAENETUNREACH, windows.ERROR_NETWORK_UNREACHABLE, windows.ERROR_PROTOCOL_UNREACHABLE:

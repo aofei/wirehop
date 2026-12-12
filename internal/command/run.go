@@ -899,6 +899,11 @@ func listenWithRetry(parent context.Context, address string, deadline time.Time,
 		listener, err = listen(ctx, "tcp", address)
 		return err
 	})
+	// ListenConfig.Listen uses the context for name resolution. The bind can finish after cancellation.
+	if err == nil && ctx.Err() != nil {
+		listener.Close()
+		return nil, ctx.Err()
+	}
 	return listener, err
 }
 

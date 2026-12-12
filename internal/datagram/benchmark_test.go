@@ -186,7 +186,9 @@ func BenchmarkRemoteDestination(b *testing.B) {
 	var buffer [target.MaxCandidates]netip.AddrPort
 	b.ReportAllocs()
 	for b.Loop() {
-		destinations := remote.destinations(header, buffer[:0], time.Now())
+		remote.mu.Lock()
+		destinations := remote.destinationsLocked(header, buffer[:0], time.Now())
+		remote.mu.Unlock()
 		benchmarkAddressSink = destinations[0]
 	}
 }
