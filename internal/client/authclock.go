@@ -10,7 +10,7 @@ import (
 type authenticationClock struct {
 	mu         sync.Mutex
 	now        func() time.Time
-	sampledAt  int64
+	localUnix  int64
 	serverUnix int64
 	sampled    bool
 }
@@ -28,18 +28,19 @@ func (c *authenticationClock) Unix() int64 {
 	if !c.sampled {
 		return now
 	}
-	if now <= c.sampledAt {
-		return c.serverUnix
+	// Advance both clocks together so a local rollback freezes the last estimate until the clock catches up.
+	if now > c.localUnix {
+		c.serverUnix = addUnixElapsed(c.serverUnix, uint64(now)-uint64(c.localUnix))
+		c.localUnix = now
 	}
-	elapsed := uint64(now) - uint64(c.sampledAt)
-	return addUnixElapsed(c.serverUnix, elapsed)
+	return c.serverUnix
 }
 
 // Observe replaces the estimate with one authenticated server timestamp.
 func (c *authenticationClock) Observe(serverUnix int64) {
 	now := c.now().Unix()
 	c.mu.Lock()
-	c.sampledAt = now
+	c.localUnix = now
 	c.serverUnix = serverUnix
 	c.sampled = true
 	c.mu.Unlock()

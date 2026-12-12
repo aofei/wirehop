@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +16,21 @@ import (
 	"strings"
 )
 
+// flowWorkload identifies the iperf3 workload requested by a kernel test.
+type flowWorkload struct {
+	Protocol  string
+	Streams   int `json:"num_streams"`
+	BlockSize int `json:"blksize"`
+	Duration  int
+	Omit      int
+	Reverse   int
+	Bidir     int
+	Bytes     uint64
+	Blocks    uint64
+	Bitrate   uint64 `json:"target_bitrate"`
+	Pacing    uint64 `json:"fqrate"`
+}
+
 // flowResult contains the iperf3 fields needed to distinguish completed transfers from nominal test completion.
 type flowResult struct {
 	Error        string
@@ -23,23 +39,23 @@ type flowResult struct {
 	ServerOutput *flowResult    `json:"-"`
 	Receiver     *receiverTrace `json:"-"`
 	Start        struct {
-		Started float64 `json:"started_boottime"`
+		Started  float64      `json:"started_boottime"`
+		Workload flowWorkload `json:"test_start"`
 	}
 	End struct {
-		Received struct {
-			Bytes         uint64
-			BitsPerSecond float64 `json:"bits_per_second"`
-			Sender        *bool
-		} `json:"sum_received"`
-		Sent struct {
-			Bytes       uint64
-			Retransmits uint64
-		} `json:"sum_sent"`
-		ReverseReceived struct {
-			Bytes  uint64
-			Sender *bool
-		} `json:"sum_received_bidir_reverse"`
+		Received        flowSummary `json:"sum_received"`
+		Sent            flowSummary `json:"sum_sent"`
+		ReverseReceived flowSummary `json:"sum_received_bidir_reverse"`
+		ReverseSent     flowSummary `json:"sum_sent_bidir_reverse"`
 	}
+}
+
+// flowSummary contains the final counters and duration for one endpoint and direction.
+type flowSummary struct {
+	Bytes       uint64
+	Seconds     float64
+	Sender      *bool
+	Retransmits uint64
 }
 
 // flowIntervalResult contains the directions reported for one measurement period.
@@ -153,12 +169,13 @@ func main() {
 			failed = true
 			continue
 		}
+		goodput := float64(flow.End.Received.Bytes) * 8 / flow.End.Received.Seconds / 1e6
 		if udp {
 			fmt.Printf("%s: %.3f Mbit/s, %d of %d UDP bytes received\n",
-				scenario, flow.End.Received.BitsPerSecond/1e6, flow.End.Received.Bytes, flow.End.Sent.Bytes)
+				scenario, goodput, flow.End.Received.Bytes, flow.End.Sent.Bytes)
 		} else {
 			fmt.Printf("%s: %.3f Mbit/s, %d TCP retransmissions\n",
-				scenario, flow.End.Received.BitsPerSecond/1e6, flow.End.Sent.Retransmits)
+				scenario, goodput, flow.End.Sent.Retransmits)
 		}
 	}
 	if failed {
@@ -202,6 +219,18 @@ func verifyResult(directory, scenario string) (flowResult, []throughputMeasureme
 	}
 	var measurements []throughputMeasurement
 	if readError == nil {
+		if flow.Error == "" {
+			want := scenarioWorkload(scenario)
+			if flow.Start.Workload != want {
+				failures = append(failures, fmt.Errorf("flow.json: workload %+v, want %+v", flow.Start.Workload, want))
+			}
+			// Allow one second for completion timing, as in the routed comparison.
+			minimum := float64(want.Duration - 1)
+			if flow.End.Sent.Seconds < minimum || flow.End.Received.Seconds < minimum ||
+				want.Bidir != 0 && (flow.End.ReverseSent.Seconds < minimum || flow.End.ReverseReceived.Seconds < minimum) {
+				failures = append(failures, fmt.Errorf("flow.json: incomplete transfer duration, require at least %.0f seconds", minimum))
+			}
+		}
 		var err error
 		measurements, err = verifyScenario(directory, scenario, flow)
 		failures = append(failures, err)
@@ -253,10 +282,42 @@ func loadFlow(path string) (flowResult, error) {
 	return flow, nil
 }
 
+// scenarioWorkload describes the client workload independently of the saved result.
+func scenarioWorkload(scenario string) flowWorkload {
+	workload := flowWorkload{
+		Protocol:  "TCP",
+		Streams:   1,
+		BlockSize: 128 * 1024,
+		Duration:  20,
+	}
+	switch {
+	case strings.HasSuffix(scenario, "-bidir"):
+		workload.Bidir = 1
+	case strings.HasSuffix(scenario, "-reverse"):
+		workload.Reverse = 1
+	}
+	switch {
+	case strings.HasSuffix(scenario, "-rekey"):
+		workload.Duration = 140
+	case strings.HasSuffix(scenario, "-outage"), strings.HasSuffix(scenario, "-roam"):
+		workload.Duration = 40
+	case strings.Contains(scenario, "-capacity-change"):
+		workload.Duration, workload.BlockSize, workload.Bitrate = 40, 16*1024, 20e6
+	case strings.Contains(scenario, "-rtt-step"):
+		workload.Duration = 60
+	case strings.HasSuffix(scenario, "-udp"):
+		workload.Protocol, workload.BlockSize, workload.Bitrate = "UDP", 1200, 20e6
+	case strings.Contains(scenario, "-slow"):
+		workload.BlockSize = 16 * 1024
+	}
+	return workload
+}
+
 // verifyScenario checks independent assertions even when another assertion has already failed.
 func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMeasurement, error) {
 	var failures []error
 	var measurements []throughputMeasurement
+	duration := float64(scenarioWorkload(scenario).Duration)
 	if !validTimestamp(flow.Started) {
 		failures = append(failures, fmt.Errorf("missing valid client data-start timestamp"))
 	}
@@ -267,25 +328,25 @@ func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMe
 		failures = append(failures, fmt.Errorf("reverse TCP flow made no progress"))
 	}
 	if strings.HasSuffix(scenario, "-rekey") {
-		failures = append(failures, verifyRekey(directory))
+		failures = append(failures, verifyRekey(directory, int64(duration)))
 	}
 	if strings.HasSuffix(scenario, "-udp") &&
 		(flow.End.Sent.Bytes == 0 || flow.End.Received.Bytes < flow.End.Sent.Bytes-flow.End.Sent.Bytes/20) {
 		failures = append(failures, fmt.Errorf("UDP delivery lost more than five percent of the controlled offered load"))
 	}
 	if strings.HasPrefix(scenario, "tcp-asymmetric-stall") {
-		measured, err := verifyRecovery(scenario, flow, 20, 0)
+		measured, err := verifyRecovery(scenario, flow, duration, 0)
 		measurements = append(measurements, measured...)
 		failures = append(failures, err)
 		failures = append(failures, verifyFaultTimes(directory, flow.Started, "path", 5, 9))
 	} else if hasPathFault(scenario) {
-		prefix, recovered, duration := "path", 9.0, 20.0
+		prefix, recovered := "path", 9.0
 		if strings.HasSuffix(scenario, "-prohibit") || strings.HasSuffix(scenario, "-blackhole") {
 			prefix, recovered = "route", 6
 		} else if strings.HasSuffix(scenario, "-outage") {
-			recovered, duration = 17, 40
+			recovered = 17
 		} else if strings.HasSuffix(scenario, "-roam") {
-			recovered, duration = 5, 40
+			recovered = 5
 		}
 		failures = append(failures, verifyFaultTimes(directory, flow.Started, prefix, 5, recovered))
 		measured, err := verifyProgress(scenario, flow, duration)
@@ -294,7 +355,7 @@ func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMe
 	}
 	if strings.Contains(scenario, "-capacity-change") {
 		failures = append(failures, verifyCapacityChangeFault(directory, flow.Started))
-		measured, err := verifyRecovery(scenario, flow, 40, 5e6)
+		measured, err := verifyRecovery(scenario, flow, duration, 5e6)
 		measurements = append(measurements, measured...)
 		failures = append(failures, err)
 	}
@@ -384,14 +445,14 @@ func verifyRTTStepDirection(directory string, receiver *flowResult, origin float
 // loadReceiverTrace rejects incomplete evidence and checks conservation against the local receiver, including
 // bidirectional sums.
 func loadReceiverTrace(directory, role string, receiver *flowResult) (*receiverTrace, error) {
-	paths, err := filepath.Glob(filepath.Join(directory, role+"-receiver-*.jsonl"))
+	paths, err := fs.Glob(os.DirFS(directory), role+"-receiver-*.jsonl")
 	if err != nil {
 		return nil, err
 	}
 	if len(paths) != 1 {
 		return nil, fmt.Errorf("%s: require exactly one receiver counter trace, found %d", role, len(paths))
 	}
-	file, err := os.Open(paths[0])
+	file, err := os.Open(filepath.Join(directory, paths[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -408,9 +469,10 @@ func loadReceiverTrace(directory, role string, receiver *flowResult) (*receiverT
 	}
 	var total uint64
 	previous := trace.Started
-	for range trace.Count {
-		var event receiverEvent
-		if err := decoder.Decode(&event); err != nil {
+	trace.Events = make([]receiverEvent, trace.Count)
+	for index := range trace.Events {
+		event := &trace.Events[index]
+		if err := decoder.Decode(event); err != nil {
 			return nil, fmt.Errorf("%s receiver event: %w", role, err)
 		}
 		if event.Began < previous || event.Ended < event.Began || event.Ended > trace.Ended ||
@@ -419,22 +481,15 @@ func loadReceiverTrace(directory, role string, receiver *flowResult) (*receiverT
 		}
 		previous = event.Ended
 		total += event.Bytes
-		trace.Events = append(trace.Events, event)
 	}
 	var extra json.RawMessage
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("%s: receiver counter trace has trailing or malformed records", role)
 	}
 	var localTotals []uint64
-	for _, sum := range []struct {
-		bytes  uint64
-		sender *bool
-	}{
-		{receiver.End.Received.Bytes, receiver.End.Received.Sender},
-		{receiver.End.ReverseReceived.Bytes, receiver.End.ReverseReceived.Sender},
-	} {
-		if sum.sender != nil && !*sum.sender {
-			localTotals = append(localTotals, sum.bytes)
+	for _, sum := range []flowSummary{receiver.End.Received, receiver.End.ReverseReceived} {
+		if sum.Sender != nil && !*sum.Sender {
+			localTotals = append(localTotals, sum.Bytes)
 		}
 	}
 	var intervalTotal uint64
@@ -926,8 +981,8 @@ func verifyRouteExclusion(directory string) error {
 	return nil
 }
 
-// verifyRekey requires a fresh kernel handshake after the initial establishment of a long-lived flow.
-func verifyRekey(directory string) error {
+// verifyRekey requires a fresh kernel handshake within the prescribed flow, excluding result collection.
+func verifyRekey(directory string, duration int64) error {
 	start, err := os.ReadFile(filepath.Join(directory, "flow-start.txt"))
 	if err != nil {
 		return err
@@ -948,7 +1003,7 @@ func verifyRekey(directory string) error {
 	if err != nil {
 		return err
 	}
-	if handshake < started+110 {
+	if started <= 0 || handshake < started || handshake-started < 110 || handshake-started > duration {
 		return fmt.Errorf("no kernel rekey during the long-lived flow")
 	}
 	return nil

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/aofei/wirehop/internal/datagram"
-	"github.com/aofei/wirehop/internal/monotime"
 	"github.com/aofei/wirehop/internal/packetqueue"
 	"github.com/aofei/wirehop/internal/protocol"
 	"github.com/aofei/wirehop/internal/retention"
@@ -68,13 +67,16 @@ type deliverySample struct {
 
 // deadlineAssessment summarizes retained deadline state in carrier order.
 type deadlineAssessment struct {
-	usefulDeadline time.Time
-	usefulBytes    uint64
-	// queuedDeadline and queuedBytes are independent optimistic bounds, not one packet's identity.
-	queuedDeadline time.Time
-	queuedBytes    uint64
-	retained       bool
-	atRisk         bool
+	// usefulRemainingMicros and usefulBytes describe the earliest live migration candidate.
+	usefulRemainingMicros uint64
+	usefulBytes           uint64
+
+	// queuedRemainingMicros and queuedBytes are independent optimistic bounds for unsent work.
+	queuedRemainingMicros uint64
+	queuedBytes           uint64
+
+	retained bool
+	atRisk   bool
 }
 
 // release returns a drained transmission's packet and aggregate retention ownership.
@@ -665,24 +667,26 @@ func (s *TransmissionStore) assessDeadlines(now time.Time, delay func(uint64) ui
 			return true
 		}
 		assessment.retained = true
-		if queued && transmission.packet.Kind == wgpacket.TransportData && !transmission.migrated {
-			if assessment.queuedDeadline.IsZero() || transmission.deadlineMicros > uint64(assessment.queuedDeadline.UnixMicro()) {
-				assessment.queuedDeadline = monotime.Time(transmission.deadlineMicros)
-			}
+		if nowMicros >= transmission.deadlineMicros {
+			assessment.atRisk = true
+			return true
+		}
+		remaining := transmission.deadlineMicros - nowMicros
+		if !assessment.atRisk && delay(prefixBytes) >= remaining {
+			assessment.atRisk = true
+		}
+		if transmission.packet.Kind != wgpacket.TransportData || transmission.migrated {
+			return true
+		}
+		if assessment.usefulRemainingMicros == 0 || remaining < assessment.usefulRemainingMicros {
+			assessment.usefulRemainingMicros = remaining
+			assessment.usefulBytes = uint64(transmission.size)
+		}
+		if queued {
+			assessment.queuedRemainingMicros = max(assessment.queuedRemainingMicros, remaining)
 			if assessment.queuedBytes == 0 || uint64(transmission.size) < assessment.queuedBytes {
 				assessment.queuedBytes = uint64(transmission.size)
 			}
-		}
-		if transmission.packet.Kind == wgpacket.TransportData && !transmission.migrated && nowMicros < transmission.deadlineMicros &&
-			(assessment.usefulDeadline.IsZero() || transmission.deadlineMicros < uint64(assessment.usefulDeadline.UnixMicro())) {
-			assessment.usefulDeadline = monotime.Time(transmission.deadlineMicros)
-			assessment.usefulBytes = uint64(transmission.size)
-		}
-		if assessment.atRisk {
-			return true
-		}
-		if nowMicros >= transmission.deadlineMicros || delay(prefixBytes) >= transmission.deadlineMicros-nowMicros {
-			assessment.atRisk = true
 		}
 		return true
 	}

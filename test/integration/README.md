@@ -48,12 +48,13 @@ passes. Three runs provide regression evidence, not an estimate of the runner's 
 
 The default matrix includes native WireGuard, forward, all four carrier schemes, two TCP lanes, 1.2-second RTT, 0.5%
 loss with delay and jitter, four-second and twelve-second one-way outages, client address replacement, 32, 64, and 128
-kbit/s carrier links, bidirectional TCP, an idle interval followed by a new burst, and 140-second TCP flows spanning an
-actual kernel WireGuard rekey. Each scenario uses fresh endpoints.
+kbit/s carrier links, bidirectional TCP, an idle interval followed by a new burst, and TCP flows spanning a kernel
+WireGuard rekey. Each scenario uses fresh endpoints.
 
 Ordinary cases run for 20 seconds. Capacity-change, twelve-second outage, and address-replacement cases run for 40
 seconds and require transfer progress after recovery. Address replacement changes the container's carrier-facing
-address, forcing recovery from an obsolete TCP connection.
+address, forcing recovery from an obsolete TCP connection. RTT changes use 60-second flows, and rekey cases run for 140
+seconds.
 
 Ordinary interruption, address-change, and route-failure checks require positive receiver delivery during the complete
 final second of the prescribed flow. They use the same receiver counter evidence and coverage validation as recovery
@@ -174,21 +175,22 @@ Iperf3's control protocol is another constraint at very low rates. Stock
 whereas [3.12 control reads](https://github.com/esnet/iperf/blob/3.12/src/net.c#L349) did not impose this timeout. A
 result-exchange failure is still a failed experiment even if some payload arrived. The test build uses 60 seconds for
 both control-read budgets, matching the harness's result-collection allowance. The outer flow timeout bounds the whole
-experiment. A delayed-cookie regression fails with the stock ten-second budget and passes with this build. It observes
-consumption of the partial cookie and the server's wait state before withholding the final byte. A separate test pauses
-either collector for three seconds while iperf3 continues, then checks that the producer origin and event deadline
-remain correct. A final-interval regression checks that JSON streaming retains short zero-delivery intervals through the
-local measurement end. The test build keeps these positive-duration intervals even when they are shorter than ten
-percent of the reporting period. The test build also takes each direction's sum timing from a stream in that direction.
-Stock 3.18 instead uses the first stream for both bidirectional sums, despite collecting each stream's statistics at
-different times. A regression compares sums with their corresponding stream in forward, reverse, and bidirectional
-transfers at both endpoints. CI runs these tool regressions before the kernel matrix. Comparing streamed and plain
-output at the same version does not isolate the effect of upgrading iperf3. Retain the version and control errors when
-assessing low-rate failures. A receive-accounting regression delays reporter `TCP_INFO` calls while data workers
-continue, then checks interval, final, and event totals in forward, reverse, and bidirectional flows. The delay
-interposer is enabled only by this fixture and is not loaded during the kernel matrix or performance measurements. The
-requested direction determines which endpoints must supply local receiver totals and traces. Endpoints that only send
-must have neither local receiver totals nor receiver traces.
+experiment. Retain the version and control errors when assessing low-rate failures.
+
+The test build retains every positive-duration interval in the JSON stream, including short final intervals with zero
+delivery. It also takes each direction's sum timing from a stream in that direction. Stock 3.18 uses the first stream
+for both bidirectional sums, despite collecting each stream's statistics at different times.
+
+The kernel matrix starts only after these tool checks pass in CI.
+
+- A delayed-cookie test observes the server waiting for the final byte after consuming a partial cookie. It exercises
+  the extended control-read budget
+- Pausing either collector for three seconds must leave the producer origin and fault deadline intact
+- Interval checks require coverage through the local measurement end and compare each direction's sum with its stream at
+  both endpoints in forward, reverse, and bidirectional transfers
+- A receive-accounting test delays reporter `TCP_INFO` calls while data workers continue, then checks interval, final,
+  and event totals in all three transfer modes. Only receiving endpoints may produce local receiver totals and traces.
+  The delay interposer runs only in this fixture
 
 ## Receiver accounting
 
@@ -239,14 +241,21 @@ incorrect fault durations. Reverse-only checks still require a completed server 
 hide independent carrier assertions. The collector rejects missing event payloads and preserves subprocess failures even
 when the producer emitted an otherwise complete result.
 
-The verifier rejects incomplete transfers and zero-byte results. Ordinary single-lane cases also check the client's TCP
-active-open count to detect unexpected reconnect attempts. Server passive-open counts can include discarded child
-sockets during concurrent handshake processing and are retained only as supporting evidence. Outage and address-change
-cases permit reconnection. Healthy parallel-lane cases permit concurrent admission attempts but require both configured
-carrier endpoint pairs to remain identical before and after the flow, with no additional carrier connection attempts
-during the flow. The asymmetric stall case requires both carriers before fault injection and permits recovery through a
-new connection. Rekey cases require a later kernel handshake while the same iperf3 TCP flow remains active. Results
-preserve iperf3 JSON, kernel counters, endpoint qdisc settings and counters, socket receive limits, handshake
+The verifier checks the client's `start.test_start` against the prescribed protocol, direction, stream count, block
+size, duration, and rate settings. Each direction must deliver data to the receiver. The sender and receiver durations
+must each reach the requested duration with a one-second completion allowance. The summary derives goodput from receiver
+bytes and elapsed time.
+
+Ordinary single-lane cases check the client's TCP active-open count to detect unexpected reconnect attempts. Server
+passive-open counts can include discarded child sockets during concurrent handshake processing and are retained only as
+supporting evidence. Stall, outage, and address-change cases permit reconnection.
+
+Healthy parallel-lane cases permit concurrent admission attempts but require both configured carrier endpoint pairs to
+remain identical before and after the flow, with no additional carrier connection attempts during the flow. The
+asymmetric stall case requires both carriers before fault injection and permits recovery through a new connection. Rekey
+cases require a later kernel handshake while the same iperf3 TCP flow remains active.
+
+Results preserve iperf3 JSON, kernel counters, endpoint qdisc settings and counters, socket receive limits, handshake
 timestamps, software versions, and WireHop diagnostics. Compare goodput, retransmissions, and `UdpRcvbufErrors` across
 repeated runs on the same engine. Kernel counters are namespace totals, so `TcpOutRsts` alone cannot identify an outer
 carrier reset. The tests use MTU 1420 and fixed public test keys exclusively inside the isolated network.

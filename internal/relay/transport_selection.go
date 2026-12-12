@@ -280,7 +280,7 @@ func (l *scheduledLane) transportProbeByteBudget(primary *scheduledLane) uint64 
 	return min(maximum, max(uint64(baseTransportProbeBytes), rate*horizon/1_000_000))
 }
 
-// probeRepresentatives selects one healthy lane per group in reusable scratch storage.
+// probeRepresentatives selects one lane per group to govern fresh discovery.
 // The caller must clear the returned map after use.
 func (s *Scheduler) probeRepresentatives(lanes map[protocol.LaneID]*scheduledLane, preferred protocol.LaneID,
 	now time.Time) map[protocol.PathGroupID]*scheduledLane {
@@ -289,7 +289,9 @@ func (s *Scheduler) probeRepresentatives(lanes map[protocol.LaneID]*scheduledLan
 	}
 	groups := s.probeGroups
 	for _, lane := range lanes {
-		if lane.degraded || lane.abandoning {
+		// A stalled representative can resume its original period on feedback. Do not let
+		// a sibling start a second period on the same path while the first can recover.
+		if lane.abandoning || lane.degraded && !now.Before(lane.probeUntil) {
 			continue
 		}
 		group := lane.registration.PathGroupID

@@ -179,7 +179,7 @@ func BenchmarkRemoteDestination(b *testing.B) {
 	remote := &Remote{
 		current: address,
 		transportRoutes: map[uint32]targetRoute{
-			1: {address: address, expires: time.Now().Add(targetRouteLifetime)},
+			1: {address: address, expires: time.Now().Add(targetRouteLifetime), sequence: 1},
 		},
 	}
 	header := wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 1}

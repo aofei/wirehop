@@ -41,6 +41,8 @@ func TestPerformanceRunnerRetainsFailureEvidence(t *testing.T) {
 		{name: "ExcessiveLatencyDuration", exit: 2, duration: "10001", latency: true},
 		{name: "StartupWithLatency", exit: 1, latency: true},
 		{name: "StartupWithObservation", exit: 1},
+		{name: "ServerRouteFailure", exit: 23},
+		{name: "ClientRouteFailure", exit: 23},
 		{name: "CounterCollection", exit: 17},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,11 +76,21 @@ case "$1:$2" in
       if [ "$previous" = --cidfile ]; then printf 'fixture-container\n' > "$argument"; fi
       previous=$argument
     done
+    case "$WIREHOP_MOCK_FAILURE_STAGE:$*" in
+      ServerRouteFailure:*'/test/node.sh server tcp-asymmetric'|ClientRouteFailure:*'/test/node.sh client tcp-asymmetric')
+        # Run the endpoint's route setup with a failing stand-in and a successful node startup.
+        while [ "$1" != --entrypoint ]; do shift; done
+        shift 3
+        sh "$1" "ip() { return 23; }
+${2%%exec sh /test/node.sh *}exit 0"
+        exit $?
+        ;;
+    esac
     case "$*" in
       *'/test/node.sh server tcp-asymmetric'*)
-        if [ "$WIREHOP_MOCK_FAILURE_STAGE" = CounterCollection ]; then
-          touch "$WIREHOP_MOCK_RESULTS/HighCapacity-1-Low/ready"
-        fi
+        case "$WIREHOP_MOCK_FAILURE_STAGE" in
+          ClientRouteFailure|CounterCollection) touch "$WIREHOP_MOCK_RESULTS/HighCapacity-1-Low/ready" ;;
+        esac
         ;;
     esac
     ;;

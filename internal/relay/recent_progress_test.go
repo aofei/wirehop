@@ -12,24 +12,24 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
-func TestLaneProgressStalledRecentRTT(t *testing.T) {
+func TestLaneProgressStallMicrosRecentRTT(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		latest  uint64
 		elapsed time.Duration
-		want    bool
+		want    uint64
 	}{
 		{name: "RecentRTTStep", latest: 1_200_000, elapsed: 1200 * time.Millisecond},
-		{name: "ActualStall", latest: 1_200_000, elapsed: 3 * time.Second, want: true},
-		{name: "FreshRTTRestored", latest: 10_000, elapsed: 1200 * time.Millisecond, want: true},
+		{name: "ActualStall", latest: 1_200_000, elapsed: 3 * time.Second, want: 3_000_000},
+		{name: "FreshRTTRestored", latest: 10_000, elapsed: 1200 * time.Millisecond, want: 1_200_000},
 		{name: "Overflow", latest: math.MaxUint64, elapsed: time.Hour},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			lane := &scheduledLane{rttMicros: 150_000, latestRTTMicros: tt.latest,
 				deliveryRate: 1_000_000, lastProgressAt: now}
-			if got := laneProgressStalled(lane, now.Add(tt.elapsed), now, 1200); got != tt.want {
-				t.Fatalf("laneProgressStalled() = %t, want %t with latest RTT %d", got, tt.want, tt.latest)
+			if got := laneProgressStallMicros(lane, now.Add(tt.elapsed), now, 1200); got != tt.want {
+				t.Fatalf("laneProgressStallMicros() = %d, want %d with latest RTT %d", got, tt.want, tt.latest)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -223,6 +224,73 @@ func TestStart(t *testing.T) {
 			t.Fatalf("Start() = %v, %v after %d DNS calls", instance, err, resolver.calls.Load())
 		}
 	})
+
+	t.Run("ListenerTarget", func(t *testing.T) {
+		for _, tt := range []struct {
+			name   string
+			listen string
+		}{
+			{name: "Exact", listen: "127.0.0.1"},
+			{name: "Wildcard", listen: "0.0.0.0"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				address := listenUDP(t).LocalAddr().(*net.UDPAddr).AddrPort()
+				instance, err := Start(t.Context(), Config{
+					Listen: netip.AddrPortFrom(netip.MustParseAddr(tt.listen), address.Port()),
+					Target: target.MustParse(address.String()),
+				})
+				if instance != nil {
+					instance.Close()
+				}
+				if !errors.Is(err, ErrInvalidConfig) {
+					t.Fatalf("Start() error = %v, want invalid configuration", err)
+				}
+			})
+		}
+	})
+
+	t.Run("ListenerOnlyDNSAnswer", func(t *testing.T) {
+		address := unusedUDPAddress(t)
+		first := true
+		instance, err := Start(t.Context(), Config{
+			Listen: address,
+			Target: target.MustParse("wg.example.com:" + strconv.Itoa(int(address.Port()))),
+			Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+				if first {
+					first = false
+					return []netip.Addr{address.Addr()}, nil
+				}
+				return nil, errTestEndpoint
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer instance.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if err := instance.WaitReady(ctx); !errors.Is(err, errTestEndpoint) {
+			t.Fatalf("WaitReady() = %v, want the second lookup error", err)
+		}
+	})
+}
+
+func TestForwardResolverLookupNetIP(t *testing.T) {
+	listener := netip.MustParseAddr("127.0.0.1")
+	other := netip.IPv6Loopback()
+	answers := []netip.Addr{netip.MustParseAddr("::ffff:127.0.0.1"), other, listener}
+	resolver := forwardResolver{
+		resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) { return answers, nil }),
+		listener: listener,
+	}
+	original := slices.Clone(answers)
+	got, err := resolver.LookupNetIP(t.Context(), "ip", "wg.example.com.")
+	if err != nil || !slices.Equal(got, []netip.Addr{other}) {
+		t.Fatalf("LookupNetIP() = %v, %v, want only %s", got, err, other)
+	}
+	if !slices.Equal(answers, original) {
+		t.Fatal("LookupNetIP modified the resolver's result")
+	}
 }
 
 func TestStartDropsReservedMismatch(t *testing.T) {

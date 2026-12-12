@@ -201,9 +201,9 @@ func TestRemoteWriteBatch(t *testing.T) {
 			1: {address: secondAddress},
 		},
 		transportRoutes: map[uint32]targetRoute{
-			1: {address: firstAddress},
-			2: {address: secondAddress},
-			3: {address: thirdAddress},
+			1: {address: firstAddress, sequence: 1},
+			2: {address: secondAddress, sequence: 2},
+			3: {address: thirdAddress, sequence: 3},
 		},
 	}
 	payloads := [][]byte{
@@ -250,12 +250,12 @@ func TestRemoteWriteBatchRetryPreservesAffinity(t *testing.T) {
 			secondAddress := second.LocalAddr().(*net.UDPAddr).AddrPort()
 			now := time.Now()
 			remote := &Remote{
-				sockets:        [2]*net.UDPConn{listenUDP(t)},
-				candidates:     []netip.AddrPort{firstAddress, secondAddress},
-				current:        firstAddress,
-				currentRouteAt: now.Add(-time.Second),
+				sockets:          [2]*net.UDPConn{listenUDP(t)},
+				candidates:       []netip.AddrPort{firstAddress, secondAddress},
+				current:          firstAddress,
+				selectedSequence: 1,
 				transportRoutes: map[uint32]targetRoute{
-					2: {address: secondAddress, created: now, expires: now.Add(targetRouteLifetime)},
+					2: {address: secondAddress, expires: now.Add(targetRouteLifetime), sequence: 2},
 				},
 			}
 			remote.batchSockets[0] = newUDPBatchConn(remote.sockets[0])
@@ -793,6 +793,50 @@ func TestRemoteDestinationsPreservesConfirmedTarget(t *testing.T) {
 	}
 }
 
+func TestRemoteDestinationsSameBatch(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.1:51820")
+	second := netip.MustParseAddrPort("192.0.2.2:51820")
+	remote := &Remote{
+		candidates:      []netip.AddrPort{first, second},
+		retained:        make(map[netip.AddrPort]int),
+		handshakeRoutes: make(map[uint32]targetRoute),
+		transportRoutes: make(map[uint32]targetRoute),
+	}
+	// A single receive vector shares one timestamp. Confirm its second route before the first.
+	now := time.Now()
+	remote.observeSource(first, wgpacket.Header{Kind: wgpacket.HandshakeInitiation, SenderIndex: 11}, now)
+	remote.observeSource(second, wgpacket.Header{Kind: wgpacket.HandshakeResponse, SenderIndex: 12}, now)
+	remote.destinationsLocked(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 12}, nil, now)
+	initiation := wgpacket.Header{Kind: wgpacket.HandshakeInitiation}
+	remote.destinationsLocked(initiation, nil, now)
+	got := remote.destinationsLocked(wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}, nil, now)
+	if len(got) != 1 || got[0] != first {
+		t.Fatalf("old transport destinations = %v, want %s", got, first)
+	}
+	if remote.current != second || remote.handshakeStarted.IsZero() {
+		t.Fatal("an older index from the same batch changed the selection or canceled failover")
+	}
+}
+
+func TestRemoteReplaceCandidatesBeforeConfirmation(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.1:51820")
+	second := netip.MustParseAddrPort("192.0.2.2:51820")
+	remote := &Remote{
+		sockets: [2]*net.UDPConn{listenUDP(t)},
+		recent:  make(map[netip.AddrPort]time.Time),
+	}
+	remote.replaceCandidates([]netip.AddrPort{first})
+	remote.replaceCandidates([]netip.AddrPort{second})
+	now := time.Now()
+	got := remote.destinationsLocked(wgpacket.Header{Kind: wgpacket.TransportData}, nil, now)
+	if len(got) != 1 || got[0] != second {
+		t.Errorf("unindexed transport destinations = %v, want %s", got, second)
+	}
+	if !remote.acceptsSourceLocked(first, now) || remote.acceptsSourceLocked(first, now.Add(targetCandidateGrace)) {
+		t.Fatal("a removed unconfirmed candidate must be accepted only during the reply grace period")
+	}
+}
+
 func TestRemoteDestinationsRoutesCookies(t *testing.T) {
 	for _, kind := range []wgpacket.Kind{wgpacket.HandshakeInitiation, wgpacket.HandshakeResponse} {
 		name := "Initiation"
@@ -811,7 +855,7 @@ func TestRemoteDestinationsRoutesCookies(t *testing.T) {
 			if len(got) != 1 || got[0] != peer {
 				t.Fatalf("cookie reply destinations = %v, want %s", got, peer)
 			}
-			if !remote.currentRouteAt.IsZero() {
+			if remote.selectedSequence != 0 {
 				t.Fatal("an unauthenticated cookie challenge confirmed a target")
 			}
 		})

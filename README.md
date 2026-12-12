@@ -29,6 +29,8 @@ go test -race ./...
 ```
 
 The examples below assume `wirehop` is on your `PATH`. To run the local build from the repository root, use `./wirehop`.
+Run `wirehop help client`, `wirehop help server`, or `wirehop help forward` for the complete options and environment
+variables for each command.
 
 Ordinary Go tests require neither a kernel WireGuard interface nor administrator privileges. The optional
 [kernel WireGuard integration tests](test/integration/README.md) use isolated Docker containers to check TCP and UDP
@@ -73,8 +75,9 @@ wirehop client \
   --lane wss://relay.example.com/_wirehop
 ```
 
-The server resolves and reaches `wg.example.com:51820` from its own network. The client connects to the relay directly
-or through a configured WebSocket proxy.
+The server resolves and reaches `wg.example.com:51820` from its own network. If the WireGuard peer listens in the same
+network namespace as the server, you can use `127.0.0.1:51820` for both `--allow-target` and `--target`. The client
+connects to the relay directly or through a configured WebSocket proxy.
 
 ### Direct UDP forwarding
 
@@ -86,15 +89,19 @@ wirehop forward \
   --target wg.example.com:51820
 ```
 
-The forwarder resolves the target locally and needs no WireHop server or `WIREHOP_TOKEN`.
+The forwarder resolves the target locally and needs no WireHop server or `WIREHOP_TOKEN`. Choose a target outside the
+forwarder's own listener. Returning traffic to the listener creates a [forwarding loop](#route-exclusion).
 
 ### WireGuard configuration
 
-For either example, set `Endpoint = 127.0.0.1:51821` in the local WireGuard peer's `[Peer]` section. Keep the remote
-WireGuard peer's public key and allowed IPs. Before bringing up the interface, set an explicit
-[interface MTU](#wireguard-interface-mtu) and check [route exclusion](#route-exclusion). Even a split tunnel can capture
-the route to the relay, proxy, forwarding target, or DNS resolver. Check the handshake and transfer counters with
-`wg show` after sending traffic through the tunnel.
+For either example, configure WireGuard on the machine running the client or forwarder.
+
+1. Set `Endpoint = 127.0.0.1:51821` in the remote peer's `[Peer]` section. Keep its public key and allowed IPs. Leave
+   WireGuard's own `ListenPort` unset or choose a different port from WireHop's UDP listener
+2. Set an explicit [interface MTU](#wireguard-interface-mtu) and check [route exclusion](#route-exclusion) before
+   bringing up the interface. Even a split tunnel can capture the route to the relay, proxy, target, or DNS resolver
+3. Send traffic to an address covered by the peer's allowed IPs. Check the latest handshake and transfer counters with
+   `wg show`. A listening WireHop socket alone does not establish a WireGuard handshake
 
 ### Startup and diagnostics
 
@@ -129,15 +136,19 @@ graceful shutdown exits with status `0`.
 | `ws://` | WebSocket over TCP | Trusted networks and local reverse-proxy tests |
 | `wss://` | WebSocket over TLS | Restricted networks and production reverse proxies |
 
-WebSocket URLs use port `80` for `ws://` and port `443` for `wss://` when the port is omitted. Raw `tcp://` and `tls://`
-URLs require an explicit port. Set `--allow-insecure` on each client or server configured with a plaintext `tcp://` or
-`ws://` URL. WebSocket compression is disabled because WireGuard ciphertext is not usefully compressible.
+WebSocket URLs default to port `80` for `ws://`, port `443` for `wss://`, and path `/`. Raw `tcp://` and `tls://` URLs
+require an explicit port and cannot include a path. All schemes reject user information, query strings, and fragments.
+Set `--allow-insecure` on each client or server configured with a plaintext `tcp://` or `ws://` URL.
+
+A server can repeat `--listen` for different bind addresses. All secure listeners share one certificate and key. The
+client verifies the certificate against the URL hostname by default. To connect by IP using a certificate issued for a
+DNS name, set `--tls-server-name` to that name. The override applies to every secure lane.
 
 ### WebSocket proxies
 
-`ws://` and `wss://` lanes honor the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables. Secure
-WebSocket lanes use HTTPS proxy selection and a CONNECT tunnel through HTTP or HTTPS proxies. Selected `socks5` and
-`socks5h` proxy URLs use native SOCKS tunneling. SOCKS user info requires a 1-255 byte username and a password of at
+Only `ws://` and `wss://` lanes honor the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables.
+Secure WebSocket lanes use HTTPS proxy selection and a CONNECT tunnel through HTTP or HTTPS proxies. Selected `socks5`
+and `socks5h` proxy URLs use native SOCKS tunneling. SOCKS user info requires a 1-255 byte username and a password of at
 most 255 bytes. Use a hostname or a unicast IP address for the proxy. Enclose IPv6 literals in brackets, as in
 `http://[2001:db8::1]:8080`. IPv6 link-local addresses also require a zone identifier.
 
@@ -145,6 +156,8 @@ A reverse proxy must preserve the exact escaped path, `Authorization` header, We
 subprotocol, and `WireHop-Rejection` response header. It must not cache or intercept WireHop admission responses. For
 nginx, use `proxy_intercept_errors off` in the WireHop location. If the proxy terminates TLS and connects to a plaintext
 upstream, configure a `ws://` server listener with `--allow-insecure` on a trusted network. Clients still use `wss://`.
+Allow binary messages up to 131,108 bytes and keep the connection open across idle Ping intervals of up to 15 seconds.
+WireHop does not follow redirects or negotiate WebSocket compression.
 
 ### Fixed lane addresses
 
@@ -222,10 +235,12 @@ transport packet uses only one candidate.
 
 Handshake Initiation packets and target-side UDP errors request rate-limited DNS refreshes without delaying the current
 packet. A successful refresh replaces the handshake fan-out set, while a lookup failure retains the last successful
-result. Established transport traffic keeps its selected candidate across answer reordering and rotating subsets. A
-routine rekey first uses that confirmed candidate. Only an unanswered handshake retry after five seconds discovers
-alternatives. Delayed old-key traffic cannot move the confirmed selection back to an earlier backend. Backends sharing a
-WireGuard identity still have independent NAT and TCP connection state, so failover cannot preserve that state.
+result. Until WireGuard confirms a candidate, transport packets with no known receiver index use a fallback from the
+current answer. Established transport traffic keeps its selected candidate across answer reordering and rotating
+subsets. A routine rekey first uses that confirmed candidate. Only an unanswered handshake retry after five seconds
+discovers alternatives. Delayed old-key traffic cannot move the confirmed selection back to an earlier backend. Backends
+sharing a WireGuard identity still have independent NAT and TCP connection state, so failover cannot preserve that
+state.
 
 The direct forwarder binds its local listener immediately and discards packets while waiting for initial target
 resolution. Missing records and answers containing no usable target addresses remain retryable. Failure to prepare any
@@ -277,8 +292,10 @@ Runtime Ping inactivity and complete carrier writes have independent 10-second b
 Ping liveness, but partial write progress does not extend the write budget. On either timeout, WireHop discards unsent
 carrier bytes and reconnects without waiting for a TLS shutdown exchange. Packet lifetime remains five seconds, so a
 long outage does not replay a large stale backlog. These limits tolerate multi-second delay without promising
-uninterrupted service across every network transition. WireHop Ping maintains the carrier connection, not an external
-WireGuard UDP NAT mapping. Configure WireGuard's `PersistentKeepalive` separately when that UDP leg needs it.
+uninterrupted service across every network transition. WireHop Ping terminates at the relay. To retain an idle NAT
+mapping on the UDP leg, configure WireGuard's
+[`PersistentKeepalive`](https://www.wireguard.com/quickstart/#nat-and-firewall-traversal-persistence) on the peer behind
+NAT.
 
 Restored connectivity does not guarantee immediate progress in an existing TCP flow inside WireGuard. The inner TCP
 sender can remain in retransmission backoff after delay or loss. Reconnecting a carrier or refreshing its RTT does not
@@ -314,8 +331,9 @@ wirehop forward \
   --fwmark 51820
 ```
 
-Ensure the target never resolves to an address and port covered by the forwarder's own listener. Otherwise, outbound
-datagrams re-enter the listener and form a local UDP feedback loop.
+For same-port forwarding, WireHop rejects a target IP matching the listener and filters matching addresses from each DNS
+answer. A wildcard bind also excludes loopback addresses covered by the socket. Check other local interface addresses,
+routing rules, and address translation yourself. Any route back to the listener can create a UDP loop.
 
 The corresponding policy-routing rule is deployment-specific. On other platforms, deployments require external routes
 that exclude carrier endpoints, direct forwarding targets, forward proxies, and the DNS paths used to resolve them.
@@ -345,16 +363,11 @@ does not determine the WireGuard MTU.
 
 ### Carrier overhead
 
-Each Data frame has a two-byte type and length header, extended by one byte for content of at least 2048 bytes. One
-layout byte gives the widths of the packet ID and absolute millisecond deadline. For standard WireGuard transport
-packets, WireHop omits the fixed `04 00 00 00` prefix and restores it before UDP delivery. Other packets, including
-those with nonzero reserved bytes, travel in full.
-
 WireHop adds 2 to 15 bytes for standard transport packets and 6 to 19 bytes for other datagrams. For example, a
 1452-byte transport packet with a four-byte ID and four-byte deadline adds 7 bytes with zero reserved bytes or 11 with
-nonzero reserved bytes. TCP/IP, TLS records, and WebSocket frames add carrier overhead. Coalescing amortizes TLS and
-WebSocket overhead across ready frames without waiting for more traffic. Control coalescing is bounded by frame count
-and ends at timing and lifecycle frames.
+nonzero reserved bytes. The [Data frame layout](docs/design.md#data) explains how the sender omits the standard
+transport prefix and the receiver restores it. TCP/IP, TLS records, and WebSocket frames add carrier overhead. WireHop
+can combine ready frames in one write without waiting for more traffic.
 
 WireHop framing and TCP, TLS, or WebSocket headers are absent from the datagram delivered to WireGuard, so do not
 subtract them again from that UDP path's MTU. The outer TCP path still obeys its own PMTU and MSS constraints through

@@ -2,11 +2,81 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestVerifyRekey(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		handshake int
+		wantError bool
+	}{
+		{name: "InitialHandshake", handshake: 100, wantError: true},
+		{name: "Rekey", handshake: 220},
+		{name: "FinalSecond", handshake: 240},
+		{name: "ResultCollection", handshake: 260, wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := os.WriteFile(filepath.Join(directory, "flow-start.txt"), []byte("100\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			data := fmt.Appendf(nil, "peer %d\n", tt.handshake)
+			if err := os.WriteFile(filepath.Join(directory, "client-handshake.txt"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyRekey(directory, 140); (err != nil) != tt.wantError {
+				t.Fatalf("verifyRekey() = %v, want error %t", err, tt.wantError)
+			}
+		})
+	}
+}
+
+func TestVerifyResultWorkload(t *testing.T) {
+	for _, tt := range []struct {
+		name, old, replacement, want string
+	}{
+		{name: "Complete"},
+		{name: "MissingWorkload", old: `"test_start"`, replacement: `"ignored"`, want: "workload"},
+		{name: "WrongDuration", old: `"duration":20`, replacement: `"duration":1`, want: "workload"},
+		{name: "WrongProtocol", old: `"protocol":"UDP"`, replacement: `"protocol":"TCP"`, want: "workload"},
+		{name: "WrongDirection", old: `"reverse":0`, replacement: `"reverse":1`, want: "workload"},
+		{name: "WrongRate", old: `"target_bitrate":20000000`, replacement: `"target_bitrate":1000000`, want: "workload"},
+		{name: "WrongBlockSize", old: `"blksize":1200`, replacement: `"blksize":128`, want: "workload"},
+		{name: "ShortSender", old: `"seconds":20`, replacement: `"seconds":1`, want: "duration"},
+		{name: "ShortReceiver", old: `"seconds":21`, replacement: `"seconds":1`, want: "duration"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			directory := t.TempDir()
+			data := `{"started_boottime":100,"start":{"started_boottime":100,"test_start":` +
+				`{"protocol":"UDP","duration":20,"reverse":0,"num_streams":1,"target_bitrate":20000000,"blksize":1200}},` +
+				`"end":{"sum_sent":{"bytes":50000400,"seconds":20},"sum_received":{"bytes":49800000,"seconds":21}}}`
+			if tt.old != "" {
+				if strings.Count(data, tt.old) != 1 {
+					t.Fatalf("fixture must contain exactly one %q", tt.old)
+				}
+				data = strings.Replace(data, tt.old, tt.replacement, 1)
+			}
+			for name, content := range map[string]string{
+				"flow.json":        data,
+				"client-exit.txt":  "0\n",
+				"client-after.txt": "TcpActiveOpens 1\n",
+			} {
+				if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err := verifyResult(directory, "native-udp")
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("verifyResult() = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
 
 func TestVerifyResult(t *testing.T) {
 	for _, tt := range []struct {
@@ -17,6 +87,8 @@ func TestVerifyResult(t *testing.T) {
 		want           []string
 	}{
 		{name: "Complete"},
+		{name: "ShortReverseSender", want: []string{"transfer duration"}},
+		{name: "ShortReverseReceiver", want: []string{"transfer duration"}},
 		{name: "ClientExit", replace: map[string]string{"client-exit.txt": "7"}, want: []string{"client-exit.txt records process exit 7"}},
 		{name: "ServerExit", replace: map[string]string{"server-flow-exit.txt": "7"}, want: []string{"server-flow-exit.txt records process exit 7"}},
 		{name: "MissingClientExit", remove: "client-exit.txt", want: []string{"client-exit.txt"}},
@@ -48,8 +120,25 @@ func TestVerifyResult(t *testing.T) {
 			if scenario == "" {
 				scenario = "tcp-multipath-rtt-step-bidir"
 			}
+			flow.Start.Workload = flowWorkload{
+				Protocol:  "TCP",
+				Streams:   1,
+				BlockSize: 128 * 1024,
+				Duration:  60,
+				Bidir:     1,
+			}
+			flow.End.Sent.Seconds, flow.End.Received.Seconds = 60, 60
+			flow.End.ReverseSent.Seconds, flow.End.ReverseReceived.Seconds = 60, 60
+			if tt.name == "ShortReverseSender" {
+				flow.End.ReverseSent.Seconds = 20
+			}
+			if tt.name == "ShortReverseReceiver" {
+				flow.End.ReverseReceived.Seconds = 20
+			}
 			after := "TcpActiveOpens 6\n"
 			if strings.HasSuffix(scenario, "-reverse") {
+				flow.Start.Workload.Bidir, flow.Start.Workload.Reverse = 0, 1
+				flow.End.ReverseSent.Seconds, flow.End.ReverseReceived.Seconds = 0, 0
 				for index := range flow.Intervals {
 					flow.Intervals[index].Sum = flow.Intervals[index].Reverse
 					flow.Intervals[index].Reverse = flowInterval{}

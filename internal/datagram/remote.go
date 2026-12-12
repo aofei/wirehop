@@ -33,8 +33,8 @@ const (
 // targetRoute binds one public WireGuard index to the DNS candidate that emitted it.
 type targetRoute struct {
 	address   netip.AddrPort
-	created   time.Time
 	expires   time.Time
+	sequence  uint64
 	confirmed bool
 }
 
@@ -82,7 +82,8 @@ type Remote struct {
 	recent           map[netip.AddrPort]time.Time
 	retained         map[netip.AddrPort]int
 	current          netip.AddrPort
-	currentRouteAt   time.Time
+	selectedSequence uint64
+	routeSequence    uint64
 	handshakeStarted time.Time
 	handshakeRoutes  map[uint32]targetRoute
 	transportRoutes  map[uint32]targetRoute
@@ -534,7 +535,7 @@ func (e *Remote) observeSource(peer netip.AddrPort, header wgpacket.Header, now 
 	case wgpacket.HandshakeInitiation:
 		// An alternate backend can still remember a previous handshake. Do not let its unsolicited rekey move
 		// healthy inner connections away from the target selected by the local WireGuard implementation.
-		if peer != e.current && !e.currentRouteAt.IsZero() && !e.handshakeFailoverLocked(now) {
+		if peer != e.current && e.selectedSequence != 0 && !e.handshakeFailoverLocked(now) {
 			return false
 		}
 		e.rememberRouteLocked(e.handshakeRoutes, header.SenderIndex, peer, now)
@@ -548,7 +549,7 @@ func (e *Remote) observeSource(peer netip.AddrPort, header wgpacket.Header, now 
 func (e *Remote) destinationsLocked(header wgpacket.Header, buffer []netip.AddrPort, now time.Time) []netip.AddrPort {
 	e.pruneRoutesLocked(now)
 	if header.Kind == wgpacket.HandshakeInitiation {
-		if !e.currentRouteAt.IsZero() {
+		if e.selectedSequence != 0 {
 			if e.handshakeStarted.IsZero() {
 				e.handshakeStarted = now
 			}
@@ -591,9 +592,9 @@ func (e *Remote) packetDestinationLocked(header wgpacket.Header, confirm bool) n
 			}
 			route.confirmed = true
 			routes[header.ReceiverIndex] = route
-			if !route.created.Before(e.currentRouteAt) {
+			if route.sequence > e.selectedSequence {
 				e.current = route.address
-				e.currentRouteAt = route.created
+				e.selectedSequence = route.sequence
 				e.handshakeStarted = time.Time{}
 			}
 		}
@@ -657,9 +658,10 @@ func (e *Remote) replaceCandidates(addresses []netip.AddrPort) {
 		delete(e.recent, address)
 	}
 	e.candidates = append(e.candidates[:0], addresses...)
-	if !e.current.IsValid() || e.socketLocked(e.current.Addr()) == nil {
+	removedFallback := e.selectedSequence == 0 && !slices.Contains(addresses, e.current)
+	if removedFallback || e.socketLocked(e.current.Addr()) == nil {
 		e.current = netip.AddrPort{}
-		e.currentRouteAt = time.Time{}
+		e.selectedSequence = 0
 		e.handshakeStarted = time.Time{}
 		for _, address := range addresses {
 			if e.socketLocked(address.Addr()) != nil {
@@ -673,7 +675,7 @@ func (e *Remote) replaceCandidates(addresses []netip.AddrPort) {
 // rememberRouteLocked inserts or refreshes one bounded index route.
 func (e *Remote) rememberRouteLocked(routes map[uint32]targetRoute, index uint32, address netip.AddrPort,
 	now time.Time) {
-	previous, exists := routes[index]
+	route, exists := routes[index]
 	if !exists && len(routes) >= maximumTargetRoutes {
 		var oldestIndex uint32
 		var oldestExpiry time.Time
@@ -685,21 +687,19 @@ func (e *Remote) rememberRouteLocked(routes map[uint32]targetRoute, index uint32
 		}
 		e.deleteRouteLocked(routes, oldestIndex)
 	}
-	if !exists || previous.address != address {
+	if !exists || route.address != address {
 		if exists {
-			e.releaseRouteAddressLocked(previous.address)
+			e.releaseRouteAddressLocked(route.address)
 		}
 		e.retained[address]++
+		// All messages in a receive batch share a timestamp. Order new routes by observation instead.
+		e.routeSequence++
+		route = targetRoute{address: address, sequence: e.routeSequence}
 	}
-	expires := now.Add(targetRouteLifetime)
-	route := targetRoute{address: address, created: now, expires: expires}
-	if exists && previous.address == address {
-		route.created = previous.created
-		route.confirmed = previous.confirmed
-	}
+	route.expires = now.Add(targetRouteLifetime)
 	routes[index] = route
-	if e.nextRoutePrune.IsZero() || expires.Before(e.nextRoutePrune) {
-		e.nextRoutePrune = expires
+	if e.nextRoutePrune.IsZero() || route.expires.Before(e.nextRoutePrune) {
+		e.nextRoutePrune = route.expires
 	}
 }
 

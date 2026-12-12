@@ -136,3 +136,39 @@ func TestSchedulerFillTransportProbeReelectsAfterActivePeriod(t *testing.T) {
 		t.Fatalf("new RTT winner retained %d probes, want 1", packets)
 	}
 }
+
+func TestSchedulerFillTransportProbeStalledRepresentative(t *testing.T) {
+	now := time.Unix(100, 0)
+	first := schedulerLane(t, 1, 1, 10_000, defaultInitialRateBytesPerSecond)
+	second := schedulerLane(t, 2, 1, 20_000, defaultInitialRateBytesPerSecond)
+	primary := schedulerLane(t, 3, 2, 10_000, defaultInitialRateBytesPerSecond)
+	lanes := map[protocol.LaneID]*scheduledLane{1: first, 2: second, 3: primary}
+	for _, lane := range lanes {
+		lane.rateObserved = false
+		lane.lastProgressAt = now
+		lane.registration.Store.now = func() time.Time { return now }
+		t.Cleanup(lane.registration.Store.discard)
+	}
+	preferred := primary.registration.LaneID
+	var scheduler Scheduler
+	if !scheduler.fillTransportProbe(lanes, preferred, now, 0) || scheduler.lastProbeLane != first.registration.LaneID {
+		t.Fatal("the lowest-RTT alternative did not start discovery")
+	}
+	takeOneTransmission(t, first.registration.Store)
+	until := first.probeUntil
+	now = now.Add(time.Second)
+	scheduler.checkAbandonment(lanes, &preferred, now)
+	if !first.degraded || !now.Before(until) {
+		t.Fatal("the outstanding probe did not stall within the discovery period")
+	}
+	if scheduler.fillTransportProbe(lanes, preferred, now, 0) || !second.probeUntil.IsZero() {
+		t.Fatal("an idle sibling started overlapping discovery while the representative was stalled")
+	}
+	if progressed, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+		t.Fatalf("probe feedback = %t, %v", progressed, err)
+	}
+	if !scheduler.fillTransportProbe(lanes, preferred, now, 0) || first.probeUntil != until ||
+		first.probeBytes != 2*protocol.ProbeFrameSize || !second.probeUntil.IsZero() {
+		t.Fatal("the recovered representative did not resume its original discovery period alone")
+	}
+}

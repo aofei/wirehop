@@ -142,6 +142,7 @@ func TestLoadReceiverTrace(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "Conserved"},
+		{name: "LiteralDirectory"},
 		{name: "BidirectionalPeerDiffers", mutate: func(_ *receiverTrace, flow *flowResult) {
 			flow.End.Received.Sender = new(true)
 			flow.End.Received.Bytes = 9999
@@ -164,6 +165,12 @@ func TestLoadReceiverTrace(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
+			if tt.name == "LiteralDirectory" {
+				directory = filepath.Join(directory, "results[1]")
+				if err := os.Mkdir(directory, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			trace := &receiverTrace{Started: 100e9, Ended: 104e9, Total: 100, Events: []receiverEvent{
 				{Began: 101e9, Ended: 101e9 + 1, Bytes: 40}, {Began: 102e9, Ended: 102e9 + 1, Bytes: 60},
 			}}

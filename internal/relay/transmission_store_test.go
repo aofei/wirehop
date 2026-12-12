@@ -622,7 +622,7 @@ func testTransmissionStoreSentPayloadExpiryLateFeedbackAtCounterLimits(t *testin
 	}
 	now = now.Add(time.Second)
 	assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 })
-	if !assessment.retained || !assessment.atRisk || !assessment.usefulDeadline.IsZero() || assessment.usefulBytes != 0 {
+	if !assessment.retained || !assessment.atRisk || assessment.usefulRemainingMicros != 0 || assessment.usefulBytes != 0 {
 		t.Fatalf("expired prefix assessment = %+v", assessment)
 	}
 	assertTransmissionStoreInvariants(t, store)
@@ -821,7 +821,7 @@ func TestTransmissionStoreExpiryDistinguishesQueuedAndSent(t *testing.T) {
 
 	now = now.Add(2 * time.Second)
 	assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 })
-	if !assessment.retained || !assessment.atRisk || !assessment.usefulDeadline.IsZero() || assessment.usefulBytes != 0 {
+	if !assessment.retained || !assessment.atRisk || assessment.usefulRemainingMicros != 0 || assessment.usefulBytes != 0 {
 		t.Fatalf("deadline assessment = %+v", assessment)
 	}
 	if packets, backlogBytes := store.backlog(); packets != 1 || backlogBytes != uint64(sent.size) {
@@ -859,7 +859,8 @@ func TestTransmissionStoreAssessDeadlinesAfterSentExpiry(t *testing.T) {
 			}
 			committed := store.sentBytes
 			now = now.Add(2 * time.Second)
-			if assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 }); assessment.retained != realPacket || assessment.atRisk != realPacket || !assessment.usefulDeadline.IsZero() {
+			assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 })
+			if assessment.retained != realPacket || assessment.atRisk != realPacket || assessment.usefulRemainingMicros != 0 {
 				t.Fatalf("expired sent assessment = %+v", assessment)
 			}
 			queued := schedulerTransmission(2, wgpacket.TransportData, now.Add(time.Second))
@@ -867,14 +868,13 @@ func TestTransmissionStoreAssessDeadlinesAfterSentExpiry(t *testing.T) {
 				t.Fatal(err)
 			}
 			var prefixBytes uint64
-			assessment := store.assessDeadlines(now, func(bytes uint64) uint64 {
+			assessment = store.assessDeadlines(now, func(bytes uint64) uint64 {
 				prefixBytes = bytes
 				return 0
 			})
 			if !assessment.retained || assessment.atRisk != realPacket ||
-				uint64(assessment.usefulDeadline.UnixMicro()) != queued.deadlineMicros ||
-				assessment.usefulBytes != uint64(queued.size) || assessment.queuedDeadline != assessment.usefulDeadline ||
-				assessment.queuedBytes != uint64(queued.size) {
+				assessment.usefulRemainingMicros != 1_000_000 || assessment.usefulBytes != uint64(queued.size) ||
+				assessment.queuedRemainingMicros != assessment.usefulRemainingMicros || assessment.queuedBytes != uint64(queued.size) {
 				t.Fatalf("queued assessment after sent expiry = %+v", assessment)
 			}
 			if !realPacket && prefixBytes != committed+uint64(queued.size) {
@@ -998,21 +998,25 @@ func TestTransmissionStoreReclaimsExpiredLocalCapacity(t *testing.T) {
 }
 
 func TestTransmissionStoreAssessDeadlinesUsesCarrierPrefix(t *testing.T) {
-	now := time.Now()
+	now := time.Unix(100, 0)
 	store := newTestStore(t, packetqueue.Limits{Packets: 3, Bytes: 4096}, func() time.Time {
 		return now
 	})
+	t.Cleanup(store.discard)
+	// Use increasing packet ID widths to distinguish all three encoded sizes.
 	first := schedulerTransmission(1, wgpacket.TransportData, now.Add(100*time.Millisecond))
-	second := schedulerTransmission(2, wgpacket.TransportData, now.Add(50*time.Millisecond))
-	if err := store.push(first); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.push(second); err != nil {
-		t.Fatal(err)
+	second := schedulerTransmission(256, wgpacket.TransportData, now.Add(50*time.Millisecond))
+	third := schedulerTransmission(65536, wgpacket.TransportData, now.Add(150*time.Millisecond))
+	for _, transmission := range []retainedTransmission{first, second, third} {
+		if err := store.push(transmission); err != nil {
+			t.Fatal(err)
+		}
 	}
 	takeOneTransmission(t, store)
-	if store.assessDeadlines(now, func(uint64) uint64 { return 40_000 }).atRisk {
-		t.Fatal("40ms prefix delay incorrectly missed either deadline")
+	assessment := store.assessDeadlines(now, func(uint64) uint64 { return 40_000 })
+	if assessment.atRisk || assessment.usefulRemainingMicros != 50_000 || assessment.usefulBytes != uint64(second.size) ||
+		assessment.queuedRemainingMicros != 150_000 || assessment.queuedBytes != uint64(second.size) {
+		t.Fatalf("deadline assessment = %+v, want the second frame's size and deadline and the third frame's queue bound", assessment)
 	}
 	if !store.assessDeadlines(now, func(bytes uint64) uint64 {
 		if bytes > uint64(first.size) {

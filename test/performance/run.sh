@@ -150,8 +150,8 @@ for profile in HighCapacity LowCapacity; do
   while :; do
     case "$((repetition % 3))" in
       1) path_order='Low High Both' ;;
-      2) path_order='Both High Low' ;;
-      0) path_order='High Low Both' ;;
+      2) path_order='Both Low High' ;;
+      0) path_order='High Both Low' ;;
     esac
     for path in $path_order; do
       case_results="$results/$profile-$repetition-$path"
@@ -180,7 +180,7 @@ SH
         -e WIREHOP_TEST_ROUTED=true -e "WIREHOP_TEST_ROUTER=$router_ip" -e "WIREHOP_TEST_SUBNET=$subnet" \
         -e "WIREHOP_TEST_OBSERVE=$observe" \
         -e "WIREHOP_TEST_LATENCY=$latency" \
-        --entrypoint sh "$image" -c \
+        --entrypoint sh "$image" -ec \
         'ip route replace "$WIREHOP_TEST_SUBNET" via "$WIREHOP_TEST_ROUTER" dev eth0
 exec sh /test/node.sh server tcp-asymmetric' > /dev/null
       server_id=$(cat "$server_cid")
@@ -198,7 +198,7 @@ exec sh /test/node.sh server tcp-asymmetric' > /dev/null
         -e WIREHOP_TEST_ROUTED=true -e "WIREHOP_TEST_SERVER=$server_ip" -e "WIREHOP_TEST_PATH=$path" \
         -e "WIREHOP_TEST_OBSERVE=$observe" -e "WIREHOP_TEST_DURATION=$duration" \
         -e "WIREHOP_TEST_LATENCY=$latency" \
-        -e "WIREHOP_TEST_ROUTER=$router_ip" --entrypoint sh "$image" -c \
+        -e "WIREHOP_TEST_ROUTER=$router_ip" --entrypoint sh "$image" -ec \
         'ip route add "$WIREHOP_TEST_SERVER/32" via "$WIREHOP_TEST_ROUTER"
 exec sh /test/node.sh client tcp-asymmetric' > /dev/null
       client_id=$(cat "$client_cid")

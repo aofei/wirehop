@@ -49,15 +49,20 @@ func (c webSocketNetworkConn) Close() error {
 type webSocketResponseBody struct {
 	io.ReadWriteCloser
 	deadline *webSocketDeadline
+	upgraded bool
 }
 
-// Read prevents the WebSocket reader from normalizing a transport EOF into a message boundary.
-func (b webSocketResponseBody) Read(buffer []byte) (int, error) {
+// Read exposes the upgraded stream only after the WebSocket handshake succeeds.
+func (b *webSocketResponseBody) Read(buffer []byte) (int, error) {
+	// On a rejected 101 response, websocket.Dial tries to read a diagnostic body from the live socket.
+	if !b.upgraded {
+		return 0, io.EOF
+	}
 	return readWebSocketTransport(b.ReadWriteCloser, buffer)
 }
 
 // Close hands control of the socket deadline to the client transport.
-func (b webSocketResponseBody) Close() error {
+func (b *webSocketResponseBody) Close() error {
 	return b.deadline.close(b.ReadWriteCloser)
 }
 
@@ -94,18 +99,23 @@ func (w webSocketResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // webSocketRoundTripper preserves transport errors on successful client upgrades.
 type webSocketRoundTripper struct {
 	http.RoundTripper
-	deadline *webSocketDeadline
+	body *webSocketResponseBody
 }
 
-// RoundTrip wraps only upgraded response bodies, after HTTP parsing and any proxy or TLS negotiation.
+// RoundTrip preserves upgrade streams and discards rejection bodies. Admission needs only the status and headers.
 func (t webSocketRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := t.RoundTripper.RoundTrip(request)
-	if err == nil && response.StatusCode == http.StatusSwitchingProtocols {
-		if body, ok := response.Body.(io.ReadWriteCloser); ok {
-			response.Body = webSocketResponseBody{ReadWriteCloser: body, deadline: t.deadline}
-		}
+	if err != nil {
+		return response, err
 	}
-	return response, err
+	if body, ok := response.Body.(io.ReadWriteCloser); ok && response.StatusCode == http.StatusSwitchingProtocols {
+		t.body.ReadWriteCloser = body
+		response.Body = t.body
+	} else {
+		response.Body.Close()
+		response.Body = http.NoBody
+	}
+	return response, nil
 }
 
 // AcceptWebSocket upgrades one request and preserves both message boundaries and transport failures.
@@ -136,12 +146,13 @@ func DialWebSocket(ctx context.Context, url string, options *websocket.DialOptio
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	deadline := new(webSocketDeadline)
-	httpClient.Transport = webSocketRoundTripper{RoundTripper: transport, deadline: deadline}
+	body := &webSocketResponseBody{deadline: new(webSocketDeadline)}
+	httpClient.Transport = webSocketRoundTripper{RoundTripper: transport, body: body}
 	dialOptions.HTTPClient = &httpClient
 	connection, response, err := websocket.Dial(ctx, url, &dialOptions)
 	if err != nil {
 		return nil, response, err
 	}
-	return newWebSocketConn(connection, nil, deadline), response, nil
+	body.upgraded = true
+	return newWebSocketConn(connection, nil, body.deadline), response, nil
 }

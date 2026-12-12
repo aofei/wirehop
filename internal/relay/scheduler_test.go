@@ -1953,27 +1953,28 @@ func TestSchedulerRequiresProgressStallForEarlyAbandonment(t *testing.T) {
 	}
 }
 
-func TestLaneProgressStalled(t *testing.T) {
+func TestLaneProgressStallMicros(t *testing.T) {
 	now := time.Now()
 	for _, tt := range []struct {
 		name           string
 		rttMicros      uint64
 		lastProgressAt time.Time
-		want           bool
+		want           uint64
 	}{
 		{name: "MissingProgress", rttMicros: 1},
 		{name: "FutureProgress", rttMicros: 1, lastProgressAt: now.Add(time.Second)},
 		{name: "MinimumPending", rttMicros: 1, lastProgressAt: now.Add(-minimumProgressStall + time.Microsecond)},
-		{name: "MinimumElapsed", rttMicros: 1, lastProgressAt: now.Add(-minimumProgressStall), want: true},
+		{name: "MinimumElapsed", rttMicros: 1, lastProgressAt: now.Add(-minimumProgressStall), want: 250_000},
 		{name: "RTTPending", rttMicros: 200_000, lastProgressAt: now.Add(-400 * time.Millisecond)},
 		{name: "RTTElapsed", rttMicros: 200_000,
-			lastProgressAt: now.Add(-400*time.Millisecond - progressStallReportMargin), want: true},
+			lastProgressAt: now.Add(-400*time.Millisecond - progressStallReportMargin), want: 450_000},
+		{name: "LaterCommit", rttMicros: 1, lastProgressAt: now.Add(-2 * time.Hour), want: 3_600_000_000},
 		{name: "Overflow", rttMicros: math.MaxUint64, lastProgressAt: now.Add(-time.Hour)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := &scheduledLane{rttMicros: tt.rttMicros, deliveryRate: 1_000_000, lastProgressAt: tt.lastProgressAt}
-			if got := laneProgressStalled(lane, now, now.Add(-time.Hour), 0); got != tt.want {
-				t.Fatalf("laneProgressStalled() = %t, want %t", got, tt.want)
+			if got := laneProgressStallMicros(lane, now, now.Add(-time.Hour), 0); got != tt.want {
+				t.Fatalf("laneProgressStallMicros() = %d, want %d", got, tt.want)
 			}
 		})
 	}

@@ -692,7 +692,9 @@ func TestTransmissionStoreProbeDeadlineAssessment(t *testing.T) {
 		t.Fatal(err)
 	}
 	takeOneTransmission(t, store)
-	if assessment := store.assessDeadlines(now.Add(2*time.Second), func(uint64) uint64 { return math.MaxUint64 }); assessment.retained || assessment.atRisk || !assessment.usefulDeadline.IsZero() {
+	now = now.Add(2 * time.Second)
+	assessment := store.assessDeadlines(now, func(uint64) uint64 { return math.MaxUint64 })
+	if assessment.retained || assessment.atRisk || assessment.usefulRemainingMicros != 0 {
 		t.Fatalf("expired padding justified recovery: %+v", assessment)
 	}
 	transmission := schedulerTransmission(1, wgpacket.TransportData, now.Add(3*time.Second))
@@ -700,8 +702,8 @@ func TestTransmissionStoreProbeDeadlineAssessment(t *testing.T) {
 		t.Fatal(err)
 	}
 	var prefix uint64
-	assessment := store.assessDeadlines(now, func(bytes uint64) uint64 { prefix = bytes; return 0 })
-	if !assessment.retained || assessment.atRisk || uint64(assessment.usefulDeadline.UnixMicro()) != transmission.deadlineMicros ||
+	assessment = store.assessDeadlines(now, func(bytes uint64) uint64 { prefix = bytes; return 0 })
+	if !assessment.retained || assessment.atRisk || assessment.usefulRemainingMicros != 3_000_000 ||
 		prefix != uint64(protocol.ProbeFrameSize+transmission.size) {
 		t.Fatalf("padding did not preserve useful carrier order: %+v, prefix %d", assessment, prefix)
 	}

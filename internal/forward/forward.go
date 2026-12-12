@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,9 @@ func Start(parent context.Context, config Config) (*Forwarder, error) {
 	if !validListenAddress(config.Listen) || !config.Target.Valid() {
 		return nil, ErrInvalidConfig
 	}
+	if err := checkTarget(config.Listen, config.Target); err != nil {
+		return nil, err
+	}
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -57,13 +61,58 @@ func Start(parent context.Context, config Config) (*Forwarder, error) {
 	if err != nil {
 		return nil, err
 	}
+	address := local.LocalAddr()
+	// A dynamic port or dual-stack wildcard can change the endpoint at bind time.
+	if address != config.Listen {
+		if err := checkTarget(address, config.Target); err != nil {
+			local.Close()
+			return nil, err
+		}
+	}
+	if address.Port() == config.Target.Port() && config.Target.IsDomain() {
+		if config.Resolver == nil {
+			config.Resolver = net.DefaultResolver
+		}
+		config.Resolver = forwardResolver{resolver: config.Resolver, listener: address.Addr()}
+	}
 	ctx, cancel := context.WithCancel(parent)
 	forwarder := &Forwarder{
-		local: datagram.WithReservedTranslation(local, config.Reserved), localAddr: local.LocalAddr(),
+		local: datagram.WithReservedTranslation(local, config.Reserved), localAddr: address,
 		cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}),
 	}
 	go forwarder.run(ctx, config)
 	return forwarder, nil
+}
+
+// checkTarget rejects literal targets that would send forwarded packets back into local ingress.
+func checkTarget(listener netip.AddrPort, endpoint target.Endpoint) error {
+	if listener.Port() == endpoint.Port() && matchesListener(listener.Addr(), endpoint.Address()) {
+		return fmt.Errorf("%w: target points to the local UDP listener", ErrInvalidConfig)
+	}
+	return nil
+}
+
+// forwardResolver excludes the forwarder's listener from same-port lookups, including DNS refreshes.
+type forwardResolver struct {
+	resolver target.Resolver
+	listener netip.Addr
+}
+
+// LookupNetIP filters before the target candidate limit without modifying the resolver's answer.
+func (r forwardResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	addresses, err := r.resolver.LookupNetIP(ctx, network, host)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(addresses), func(address netip.Addr) bool {
+		return matchesListener(r.listener, address.Unmap())
+	}), nil
+}
+
+// matchesListener detects exact binds and loopback destinations covered by a wildcard UDP socket.
+func matchesListener(listener, address netip.Addr) bool {
+	return listener.WithZone("") == address ||
+		listener.IsUnspecified() && address.IsLoopback() && (listener.Is6() || address.Is4())
 }
 
 // LocalAddr returns the bound local WireGuard endpoint.

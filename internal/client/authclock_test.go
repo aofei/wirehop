@@ -25,6 +25,14 @@ func TestAuthenticationClock(t *testing.T) {
 	if got := clock.Unix(); got != 5_002 {
 		t.Fatalf("Unix() after elapsed time = %d, want 5002", got)
 	}
+	now = time.Unix(1_001, 0)
+	if got := clock.Unix(); got != 5_002 {
+		t.Fatalf("Unix() during partial rollback = %d, want 5002", got)
+	}
+	now = time.Unix(1_003, 0)
+	if got := clock.Unix(); got != 5_003 {
+		t.Fatalf("Unix() after clock caught up = %d, want 5003", got)
+	}
 	clock.Observe(9_000)
 	if got := clock.Unix(); got != 9_000 {
 		t.Fatalf("Unix() after replacement sample = %d, want 9000", got)
@@ -32,6 +40,10 @@ func TestAuthenticationClock(t *testing.T) {
 	now = time.Unix(500, 0)
 	if got := clock.Unix(); got != 9_000 {
 		t.Fatalf("Unix() after backward wall-clock adjustment = %d, want 9000", got)
+	}
+	clock.Observe(4_000)
+	if got := clock.Unix(); got != 4_000 {
+		t.Fatalf("Unix() after signed correction = %d, want 4000", got)
 	}
 	clock.Observe(math.MaxInt64)
 	now = now.Add(time.Second)

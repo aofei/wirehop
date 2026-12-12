@@ -50,7 +50,7 @@ func TestWebSocketConnPreservesTLSCloseDeadline(t *testing.T) {
 			}}
 			var upgraded io.Closer
 			if role == "Client" {
-				upgraded = webSocketResponseBody{ReadWriteCloser: transport, deadline: deadline}
+				upgraded = &webSocketResponseBody{ReadWriteCloser: transport, deadline: deadline}
 			} else {
 				upgraded = webSocketNetworkConn{Conn: transport, deadline: deadline}
 			}

@@ -1,8 +1,8 @@
 # Routed multipath performance tests
 
 This harness compares actual kernel WireGuard inner TCP goodput with each path alone and both paths together. It uses
-three disposable containers on one internal Docker bridge. Explicit endpoint routes traverse a forwarding router with
-redirects disabled. Impairments apply on the router egress in both directions rather than endpoint egress.
+three disposable containers on one internal Docker bridge. Each endpoint must install its route through the forwarding
+router before it starts the test. The router disables redirects and applies impairments on egress in both directions.
 
 ## Run the comparison
 
@@ -36,26 +36,28 @@ Both directions of one carrier port use the same router egress queue and share i
 models a shared bottleneck. It differs from assigning an independent full-rate queue to each direction. Native controls
 must state which model they use and preserve queue-drop and latency evidence under the same model.
 
-Each flow uses fresh endpoints and runs for 20 seconds by default. Path order rotates between repetitions. Result
-directories preserve iperf3 JSON, carrier sockets before and after the flow, router qdisc counters, kernel version, and
-endpoint logs. The verifier requires complete flows, identical configured carrier endpoint pairs in both socket
-snapshots, exactly two inner iperf3 TCP active opens, nonzero traffic through each selected router qdisc, and no router
-qdisc drops. Both the combined median and every combined flow must retain at least 85 percent of the better standalone
-median in each profile. This rejects a median that conceals a collapse in one repetition. Retransmissions are reported
-alongside goodput. The summary also identifies the weakest combined repetition, its goodput, and its ratio to the best
-standalone median. Independent profiles continue verification after a failure so one failed profile cannot conceal
-another profile's evidence. Every collected repetition is checked, including repetitions after invalid evidence.
-Incomplete evidence prevents a median comparison. When a baseline is supplied, all six baseline comparisons also run and
-retain their failures.
+Each flow uses fresh endpoints and runs for 20 seconds by default. In every three repetitions, each path selection runs
+first, second, and last once. Result directories preserve iperf3 JSON, carrier sockets before and after the flow, router
+qdisc counters, kernel version, and endpoint logs.
 
-Goodput is calculated from receiver bytes and receiver duration rather than the redundant `bits_per_second` field. The
-recorded `start.test_start` must identify one forward TCP stream without omitted startup, byte or block limits, or rate
-caps. Both sender and receiver durations must reach the requested duration, with a one-second completion allowance.
-Receiver drain time remains part of the denominator. Requested durations, block sizes, and the use of concurrent UDP
-probes must match across paths and repetitions within each profile and across each candidate/baseline comparison. Review
-runner and observation settings separately to confirm that the environments match.
+The verifier requires a complete flow with identical carrier endpoint pairs in both socket snapshots, exactly two inner
+iperf3 TCP active opens, nonzero traffic through each selected router qdisc, and no router drops. Each profile's
+combined median and every combined flow must retain at least 85 percent of the better standalone median. This prevents a
+median from concealing a collapse in one repetition. The summary reports goodput, retransmissions, and the weakest
+combined repetition's ratio to the best standalone median.
+
+Goodput is calculated from receiver bytes and receiver duration. The recorded `start.test_start` must identify one
+forward TCP stream without omitted startup, byte or block limits, or rate caps. Both sender and receiver durations must
+reach the requested duration, with a one-second completion allowance. Receiver drain time remains part of the
+denominator. Requested durations, block sizes, and the use of concurrent UDP probes must match across paths and
+repetitions within each profile and across each candidate/baseline comparison. Review runner and observation settings
+separately to confirm that the environments match.
 
 ## Results and failure diagnostics
+
+The verifier checks every collected repetition in both profiles, including repetitions after a failure. Incomplete
+evidence prevents a median comparison. When a baseline is supplied, all six baseline comparisons run and retain their
+failures.
 
 Early endpoint, observation, and counter-collection failures retain Docker logs, state, process lists, and available
 socket and router counters before cleanup. A `harness-error.txt` marker prevents otherwise complete flow totals from
@@ -99,7 +101,8 @@ the control separately from the candidate verdict. Check that netem has enough p
 and its bursts. An identical packet-count limit does not imply an identical byte allowance when TCP segmentation
 offloads differ from native UDP packetization. A control with queue drops cannot establish loss-free startup behavior.
 Retain all predefined repetitions, including slow native controls. Do not discard outliers or rerun a failed candidate
-until it passes. The 85 percent gates remain strict measurements, rather than a calibrated probability of regression.
+until it passes. The 85 percent gates measure the shortfall directly. They do not estimate the probability of a
+regression.
 
 ## Observation and latency probes
 

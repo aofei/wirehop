@@ -1338,7 +1338,8 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 			lane.degraded = false
 			continue
 		}
-		if !laneProgressStalled(lane, now, unreportedSince, firstBytes) {
+		stallMicros := laneProgressStallMicros(lane, now, unreportedSince, firstBytes)
+		if stallMicros == 0 {
 			lane.degraded = false
 			continue
 		}
@@ -1347,19 +1348,11 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 			lane.degraded = true
 			continue
 		}
-		// Stalled progress makes the previous capacity prediction optimistic. A healthy alternative that can
-		// deliver useful work within another progress guard justifies recovery before the salvage window closes.
-		remaining := assessment.usefulDeadline.Sub(now)
-		recoveryMicros := progressGuardMicros(lane, firstBytes)
-		progressSince := lane.lastProgressAt
-		if unreportedSince.After(progressSince) {
-			progressSince = unreportedSince
-		}
-		recoveryMicros = max(recoveryMicros, uint64(now.Sub(progressSince)/time.Microsecond))
+		// A healthy alternative must beat both the observed stall and the earliest useful deadline.
 		var alternative, proven bool
-		if remaining > 0 {
+		if assessment.usefulRemainingMicros > 0 {
 			alternative, proven = hasTimelyAlternative(lanes, lane, now, assessment.usefulBytes,
-				min(uint64(remaining/time.Microsecond), recoveryMicros))
+				min(assessment.usefulRemainingMicros, stallMicros))
 		}
 		lane.degraded = assessment.atRisk || alternative
 		if proven {
@@ -1372,7 +1365,7 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 			lane.registration.Abandon()
 			continue
 		}
-		if !lane.degraded || assessment.queuedDeadline.IsZero() || !s.measurementStarted.IsZero() {
+		if !lane.degraded || assessment.queuedRemainingMicros == 0 || !s.measurementStarted.IsZero() {
 			continue
 		}
 		var candidates []scoredLane
@@ -1380,8 +1373,7 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 			if alternate == lane {
 				continue
 			}
-			candidate, eligible := recoveryCandidate(alternate, now, assessment.queuedBytes,
-				uint64(assessment.queuedDeadline.Sub(now)/time.Microsecond))
+			candidate, eligible := recoveryCandidate(alternate, now, assessment.queuedBytes, assessment.queuedRemainingMicros)
 			if eligible {
 				candidates = append(candidates, candidate)
 			}
@@ -1400,21 +1392,20 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 	}
 }
 
-// laneProgressStalled reports whether outstanding work has waited beyond a path-aware progress guard.
-func laneProgressStalled(lane *scheduledLane, now, unreportedSince time.Time, firstBytes uint64) bool {
+// laneProgressStallMicros returns the elapsed stall, or zero until outstanding work reaches the progress guard.
+func laneProgressStallMicros(lane *scheduledLane, now, unreportedSince time.Time, firstBytes uint64) uint64 {
 	if lane.lastProgressAt.IsZero() || unreportedSince.IsZero() {
-		return false
+		return 0
 	}
 	progressSince := lane.lastProgressAt
 	if unreportedSince.After(progressSince) {
 		progressSince = unreportedSince
 	}
-	thresholdMicros := progressGuardMicros(lane, firstBytes)
-	if thresholdMicros > uint64(math.MaxInt64/time.Microsecond) {
-		return false
+	elapsed := now.Sub(progressSince).Microseconds()
+	if elapsed <= 0 || uint64(elapsed) < progressGuardMicros(lane, firstBytes) {
+		return 0
 	}
-	threshold := time.Duration(thresholdMicros) * time.Microsecond
-	return now.Sub(progressSince) >= threshold
+	return uint64(elapsed)
 }
 
 // progressGuardMicros allows the longer of two feedback cycles or a startup flight, plus the first frame's serialization.
@@ -1460,7 +1451,7 @@ func recoveryCandidate(lane *scheduledLane, now time.Time, frameBytes, remaining
 		return scoredLane{}, false
 	}
 	since, firstBytes := lane.registration.Store.expire(now)
-	if laneProgressStalled(lane, now, since, firstBytes) || !lane.canAccept(frameBytes) {
+	if laneProgressStallMicros(lane, now, since, firstBytes) != 0 || !lane.canAccept(frameBytes) {
 		return scoredLane{}, false
 	}
 	candidate := scoredLane{lane: lane, score: lane.score(frameBytes)}
