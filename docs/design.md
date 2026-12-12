@@ -15,10 +15,12 @@ WireHop combines WireGuard-aware packet handling with independently measured car
 
 For setup examples, see the [README](../README.md#basic-usage). This document covers the
 [session topology](#basic-architecture), [startup and recovery](#client-startup-and-availability-policy),
-[scheduling](#multipath-scheduling), [resource limits](#default-resource-and-timing-limits),
-[target selection](#target-policy), [admission](#authentication-model), [data path](#data-path-io),
-[wire format](#frame-protocol), [design tradeoffs](#protocol-design-tradeoffs), [CLI](#cli-model),
-[diagnostics](#observability), and [deployment](#deployment-guidance).
+[scheduling](#multipath-scheduling), [packet delivery](#packet-delivery-policy), [queueing](#queue-and-deadline-policy),
+[migration](#connection-abandonment-and-packet-migration), [UDP endpoints](#udp-endpoints-and-targets),
+[admission](#authentication-model), [data path](#data-path-io), [wire format](#frame-protocol),
+[design tradeoffs](#protocol-design-tradeoffs), [CLI](#cli-model),
+[resource limits](#default-resource-and-timing-limits), [diagnostics](#observability), and
+[deployment](#deployment-guidance).
 
 ## Design boundary
 
@@ -582,13 +584,14 @@ feedback_delay = report_delay + feedback_carrier_minimum_rtt / 2
 predicted_delay = max(smoothed_rtt / 2 + queued_time, max(0, retained_time - feedback_delay))
 ```
 
-An initial or failed primary is selected by RTT and stable lane identity, including temporarily full paths. A measured
-alternative can replace a healthy primary when its delivery rate exceeds the primary estimate by more than 25 percent,
-its store admits ordinary transport, and it can meet the current packet deadline. If the gap since the previous
-successful useful assignment exceeds this frame's serialization time at the primary's estimated rate, promotion
-additionally requires strictly earlier predicted completion. The same applies before any useful assignment. Otherwise
-capacity promotion can proceed immediately, preserving bulk startup without waiting for a large incumbent queue. Each
-prediction uses that lane's actual backlog, without moving the old primary's retained work into the alternative's score.
+At startup or after a primary fails, the scheduler selects the healthy lane with the lowest RTT and breaks ties by
+stable lane ID. Temporarily full lanes remain eligible for this choice. A measured alternative can replace a healthy
+primary when its delivery rate exceeds the primary estimate by more than 25 percent, its store admits ordinary
+transport, and it can meet the current packet deadline. If the gap since the previous successful useful assignment
+exceeds this frame's serialization time at the primary's estimated rate, promotion additionally requires strictly
+earlier predicted completion. The same applies before any useful assignment. Otherwise capacity promotion can proceed
+immediately, preserving bulk startup without waiting for a large incumbent queue. Each prediction uses that lane's
+actual backlog, without moving the old primary's retained work into the alternative's score.
 
 The assignment-gap signal is direction-local and can classify finite bursts and mixed packet sizes as continuous
 offering. A change from an existing primary holds that choice for at least two seconds and four estimated RTTs, capped
@@ -660,12 +663,15 @@ Each discovery period lasts four seconds or eight estimated RTTs, capped at eigh
 baseline allowance. At most one active period per session direction can instead receive enough encoded padding to sample
 four feedback cycles at the incumbent's promotion threshold, bounded by the greater of 2 MiB or that lane's hard store
 byte limit. The allowance is captured only after its first frame enters the store and cannot change during that period,
-even when the incumbent or its rate changes. Round-robin admission rotates the larger allowance across eligible periods.
-Unknown capacity retains at most one unreported 4096-byte sample frame within the 16 KiB startup window. A measured path
-with less than half a probe frame per unloaded feedback cycle also keeps at most one unreported probe. With no useful
-packet pending, measured padding credit fits at least one complete encoded probe, subject to the hard byte limit. This
-prevents a small initial estimate from disabling further discovery. Other measured paths use eight feedback cycles plus
-one real-data sampling allowance while no real packet is pending.
+even when the incumbent or its rate changes. The scheduler rotates this larger allowance among eligible lanes
+independently of the order in which it sends padding batches. Equal-sized bursts ending on the same lane therefore
+cannot give one lane the larger allowance every period.
+
+A lane with unknown capacity retains at most one unreported 4096-byte sample frame within the 16 KiB startup window. A
+measured path with less than half a probe frame per unloaded feedback cycle also keeps at most one unreported probe.
+With no useful packet pending, measured padding credit fits at least one complete encoded probe, subject to the hard
+byte limit. This prevents a small initial estimate from disabling further discovery. Other measured paths use eight
+feedback cycles plus one real-data sampling allowance while no real packet is pending.
 
 When a transport packet is waiting, each new probe must fit the lane's normal window while leaving one slot and room for
 the packet's maximum encoded size. Ingress already accounts for the packet and its payload in the shared retention
@@ -697,7 +703,9 @@ interactive latency, or fairness between independent kernel TCP connections. A c
 estimate, and a primary change can still reorder in-flight packets. Different path groups can share a physical
 bottleneck. WireHop cannot infer inner flow semantics from encrypted WireGuard transport packets.
 
-## Packet duplication policy
+## Packet delivery policy
+
+### Packet duplication policy
 
 WireHop duplicates selected handshake and cookie packets rather than every packet. Proactively duplicating transport
 data would waste bandwidth, compete at a shared bottleneck, and make congestion worse.
@@ -735,6 +743,32 @@ submission cannot prevent WireGuard from rejecting a packet that arrives too far
 even when the relay deadline remains valid. A larger relay retention or deduplication budget therefore does not widen
 WireGuard's tolerance for cross-path reordering. The kernel receiver enforces this in its
 [counter validation](https://git.zx2c4.com/wireguard-linux/tree/drivers/net/wireguard/receive.c).
+
+### Reordering policy
+
+WireHop deduplicates packet IDs and forwards packets through a shared UDP write serializer without a global reorder
+buffer. Enforcing packet ID order would let one slow lane delay fresher packets from faster lanes and recreate
+head-of-line blocking.
+
+Transport data may therefore reach the WireGuard endpoint out of order. Capacity-based primary selection and its bounded
+hold interval limit unnecessary reordering, especially when WireGuard carries TCP, without changing UDP delivery
+semantics. Control duplication and deadline-risk recovery can still use other lanes.
+
+### Reliability policy
+
+Each carrier provides reliable, ordered delivery within one TCP connection. WireHop preserves WireGuard's datagram
+semantics across connections. A second retransmission loop at the relay could delay fresh packets behind stale data and
+compete with recovery in both the carrier and any inner TCP streams.
+
+Carrier recovery and inner TCP recovery have independent state. Restoring an outer stream cannot reset an inner TCP
+sender's retransmission timer. Severe delay or loss can leave that sender waiting in retransmission backoff after the
+carrier is usable again. Packet expiry bounds retained encrypted work without promising immediate inner-flow recovery.
+
+Delivery reports acknowledge parsing at the peer. A changed delivery snapshot remains eligible for later report
+intervals until a carrier write completes. Carrier admission and failed lanes follow their own retry and reconnect
+policies. Other individual in-session control frames are best-effort and are not covered by a general control-message
+retransmission service. An unexpired transport packet may [migrate once](#connection-abandonment-and-packet-migration)
+to another lane. Delivery remains best effort.
 
 ## Queue and deadline policy
 
@@ -890,95 +924,6 @@ control packet may evict the oldest unassigned transport packet to obtain local 
 not-yet-assigned transport packet held by the scheduler. A lane transmission store never evicts admitted work for a
 newer packet.
 
-### Default resource and timing limits
-
-The command uses these packet and resource limits:
-
-| Resource | Default |
-| --- | ---: |
-| Configured lanes per client session | 16 |
-| Stable lane IDs per server session | 16 |
-| Retained plus in-progress server sessions | 1024 |
-| Pending unauthenticated admissions across all listeners | 512 |
-| Creation replay nonces | 65,536 |
-| Session ingress queue per direction | 4096 packets and 4 MiB |
-| Combined transmission store per lane direction | 65,536 packets and 32 MiB |
-| Ordinary unsent admission per lane direction | 50 ms of estimated parsing-delivery rate, with a 16 KiB floor and one empty-queue large-frame allowance |
-| Aggregate retained relay work per client process | 131,072 packets and 256 MiB |
-| Aggregate retained relay work per server process | 262,144 packets and 256 MiB |
-| Deduplication window per session direction | 1,048,576 packet IDs, up to 128 KiB allocated on demand |
-| Ordinary internal-control queue per lane direction | 64 pending frames |
-| Scheduler events per session direction | 256 pending events |
-| Client TLS session cache | 64 entries scoped by carrier role, scheme, and socket endpoint |
-
-The command uses these time and traffic limits:
-
-| Policy | Default |
-| --- | ---: |
-| Authentication timestamp skew | 2 minutes |
-| First-hop DNS and TCP connection establishment | 30 seconds |
-| TLS handshake, HTTP CONNECT, and SOCKS tunnel preparation | 10 seconds per stage |
-| Raw request writing, raw joins, and HTTP request writing | 10 seconds |
-| HTTP header reading and first clock-sync frame | 10 seconds |
-| Authenticated creation response including target preparation | 30-second target lookup plus 10-second response budget |
-| WebSocket first admission frame after Upgrade | 10 seconds |
-| Session creation attempt per candidate lane | 2 minutes, covering dial, target lookup, and six handshake budgets |
-| Server listener preparation, shared across all listeners | 30 seconds |
-| Initial and runtime target DNS lookup | 30 seconds |
-| Initial DNS backoff for server listeners and forward targets | 1 second initial ceiling, 5 seconds maximum ceiling, full jitter |
-| Preparation failure reporting | 30-second quiet window, then at most one warning per minute on failed attempts |
-| Detached-session reconnect grace | 2 minutes, subject to capacity eviction |
-| WireGuard handshake and cookie packet lifetime | 5 seconds |
-| WireGuard transport packet lifetime | 5 seconds |
-| UDP delivery operation | 1 second |
-| Delivery-report trigger | 256 Data frames, 256 KiB, or RTT/4 clamped to 1 to 25 milliseconds |
-| Deadline-risk abandonment check while work exists | 25 milliseconds |
-| Ping interval and timeout | 1 second active, idle backoff to 15 seconds, and 10-second receive inactivity timeout |
-| Complete carrier write operation | 10 seconds |
-| WebSocket control-frame read or write | 5 seconds per operation, enforced by the WebSocket library |
-| Maximum clock-sample uncertainty | 5 seconds |
-| Resume clock-gap tolerance | 1 second |
-| Pending preparation resume check | 1 second, only while dialing or admitting |
-| Initial lane RTT and delivery rate | 100 milliseconds and 1,000,000 bytes per second |
-| Reconnect backoff and stability reset | 100 milliseconds initial, 5 seconds maximum, reset after 30 seconds healthy |
-| Graceful client session-close attempt | 200 milliseconds |
-| TCP keepalive | Disabled on carrier sockets. WireHop owns lane liveness |
-
-The ping timeout starts after the request is written. Valid data and control frames extend its receive inactivity budget
-while the matching Pong waits behind earlier TCP data or retransmissions. A delayed Pong still has to match the
-outstanding identifier before its locally retained send timestamp can update the clock mapping. Once receive progress
-stops, the pending ping expires within ten seconds. The write budget bounds the complete operation, and partial byte
-progress does not renew it. This permits multi-second retransmission and slow batches while keeping failure detection
-bounded. Packet freshness remains independent of connection tolerance. These defaults are operating policies, not
-guarantees that every recoverable network outage completes within ten seconds.
-
-WireHop Ping and Pong are binary application frames. WebSocket protocol Ping, Pong, and Close frames are handled by the
-WebSocket library, which bounds each control-frame read and write to five seconds. A reverse proxy's WebSocket Ping can
-therefore encounter a shorter failure budget than WireHop's application liveness policy. A control timeout remains a
-recoverable carrier failure. Reverse-proxy idle and read/write limits are independent deployment policies.
-
-Raw TLS handshakes finish before the server starts a fresh request-reading budget. Client WebSocket preparation has
-separate limits for proxy TLS, CONNECT or SOCKS tunneling, origin TLS, HTTP request writing, response headers, and the
-first admission frame. Response-header timing starts after the request is written. Creation permits 40 seconds for
-response headers or a raw creation response, while joins permit 10 seconds. A WebSocket attempt also has a combined cap
-covering its actual stages. The slowest supported creation route, WSS through an HTTPS proxy, fits the 2-minute
-candidate cap including the first-hop dial. Faster routes retain their smaller phase-derived cap. Successful request
-write deadlines are cleared before handing the upgraded connection to the relay.
-
-DNS and TCP dialing use the standard resolver and dialer, preserving configured nameserver fallback and dual-stack
-connection racing. Their budgets are independent of the short protocol-handshake limit. A five-second total lookup
-deadline could expire just as a resolver begins trying its second nameserver. The lookup budget permits common fallback
-sequences, but does not guarantee completion for arbitrary resolver configurations. Server listener lookups are bounded
-by their shared preparation deadline instead of receiving a fresh budget for each listener.
-
-Unauthenticated raw requests, HTTP headers, and TLS handshakes retain their short limits. Only after authentication,
-replay checks, and target authorization does the server extend the raw connection or HTTP response deadline for target
-preparation. The client likewise allows this longer creation response. Joins do not resolve a target and retain the
-ordinary admission budget. An abandoned HTTP request cancels its target preparation. During raw-stream preparation, a
-dedicated reader detects creator disconnection or premature data before the creation response. The reader is stopped and
-joined before normal frame reading begins. Attempt contexts bound preparation work without becoming the lifetime of a
-successful connection, listener, or retained target endpoint.
-
 ## Connection abandonment and packet migration
 
 TCP cannot remove one stale application frame after its bytes have entered the stream. When a lost TCP segment blocks
@@ -993,10 +938,14 @@ time protects healthy low-rate carriers even when their first unreported frame i
 already be at their destination, so their age alone cannot establish a stall. A valid advancing report immediately
 restores scheduling.
 
-Once progress stalls, a lane becomes `degraded` when retained work is at deadline risk or a useful recovery alternative
-exists. Prediction follows the sent FIFO, queued WireGuard control packets, and queued WireGuard transport packets in
-transmission-store order. Bytes ordered after a frame cannot make that earlier frame appear late. Risk is recomputed
-during periodic scans and queued expiry.
+When progress stalls on an unreported prefix containing only padding, the lane becomes `degraded`. Queued transport
+packets can move to a healthy lane even if neither lane has a measured delivery rate. Padding alone cannot justify
+abandoning the generation.
+
+When the unreported prefix includes a WireGuard packet, a stalled lane becomes `degraded` if retained work is at
+deadline risk or a useful recovery alternative exists. Prediction follows the sent FIFO, queued WireGuard control
+packets, and queued WireGuard transport packets in transmission-store order. Bytes ordered after a frame cannot make
+that earlier frame appear late. Risk is recomputed during periodic scans and queued expiry.
 
 Maintenance also transfers useful unsent transport from a degraded lane to one eligible alternative without waiting for
 new ingress. An unmeasured alternative may receive this work, as it may receive ordinary failover traffic. Transfer
@@ -1013,12 +962,13 @@ after successfully transferring work from that preferred lane.
 The progress guard starts no earlier than the first outstanding carrier write. Fully reporting that sent prefix resets
 the outstanding interval. Time spent idle or holding only queued work cannot make the next fresh burst appear stalled.
 
-WireHop considers abandoning a stalled generation when an eligible alternative predicts delivery within both the
-remaining lifetime of the earliest unexpired, unmigrated transport packet and the observed stall duration. A stall
-already spans at least one progress guard. The alternative must not itself have stalled outstanding progress. Its
-prediction uses a frame of the same encoded size as the earliest future-deadline unmigrated transport frame. Recovery
-checks every healthy lane with capacity. Stalled higher-ranked members cannot exclude a healthy third or fourth lane in
-the same path group. Expired sent entries retain their accounting and no longer block recovery of later useful entries.
+WireHop considers abandoning a stalled generation only when its unreported prefix includes a WireGuard packet and an
+eligible alternative predicts delivery within both the remaining lifetime of the earliest unexpired, unmigrated
+transport packet and the observed stall duration. A stall already spans at least one progress guard. The alternative
+must not itself have stalled outstanding progress. Its prediction uses a frame of the same encoded size as the earliest
+future-deadline unmigrated transport frame. Recovery checks every healthy lane with capacity. Stalled higher-ranked
+members cannot exclude a healthy third or fourth lane in the same path group. Expired sent entries retain their
+accounting and no longer block recovery of later useful entries.
 
 Both the source and alternative must have measured delivery rates before this prediction can justify abandonment. A
 provisional rate does not establish that either path can deliver faster. A padding-only estimate can divert new work but
@@ -1059,40 +1009,9 @@ migration destination. They reclaim queued expiry before checking destination ca
 outstanding work. A removal processed before the next maintenance tick cannot spend a packet's single migration attempt
 on a generation already stalled beyond its progress guard.
 
-## Reordering policy
+## UDP endpoints and targets
 
-WireHop deduplicates packet IDs and forwards packets through a shared UDP write serializer without a global reorder
-buffer. Enforcing packet ID order would let one slow lane delay fresher packets from faster lanes and recreate
-head-of-line blocking.
-
-Transport data may therefore reach the WireGuard endpoint out of order. Capacity-based primary selection and its bounded
-hold interval limit unnecessary reordering, especially when WireGuard carries TCP, without changing UDP delivery
-semantics. Control duplication and deadline-risk recovery can still use other lanes.
-
-## Reliability policy
-
-WireHop does not implement reliable retransmission for WireGuard transport data packets.
-
-Reasons:
-
-- WireGuard is UDP-based
-- Inner TCP streams already handle retransmission
-- Adding another reliable retransmission policy between WireGuard and the TCP carrier can create competing recovery
-  loops
-- Retransmitting stale encrypted packets can increase latency
-- TCP carrier reliability is already present per lane
-
-Carrier recovery and inner TCP recovery have independent state. Restoring an outer stream cannot reset an inner TCP
-sender's retransmission timer. Severe delay or loss can leave that sender waiting in retransmission backoff after the
-carrier is usable again. Packet expiry bounds retained encrypted work without promising immediate inner-flow recovery.
-
-Delivery reports are scheduling feedback, not reliable application acknowledgments. A changed delivery snapshot remains
-eligible for later report intervals until a carrier write completes. Carrier admission and failed lanes follow their own
-retry and reconnect policies. Other individual in-session control frames are best-effort and are not covered by a
-general control-message retransmission service. The one-time migration of an unexpired packet from an abandoned
-connection is a bounded stale-queue escape mechanism, not a reliable delivery service.
-
-## Target policy
+### Target policy
 
 The server is not an open UDP relay. It requires an explicit target allowlist, and a client can create a session only
 for an allowed target.
@@ -1123,7 +1042,7 @@ Example target allowlist entry:
 wg.example.com:51820
 ```
 
-## Target resolution and socket model
+### Target resolution and socket model
 
 The server creates one target endpoint per session, while a direct forwarder creates one for its process lifetime. An
 IP-literal target produces one candidate without invoking the resolver. A DNS target uses the server's resolver during
@@ -1174,7 +1093,7 @@ handshake permits discovery from the latest answer on retry after five seconds. 
 UDP socket per address family rather than one connection per candidate, so this selection does not incur an upstream
 connection teardown.
 
-## WireGuard candidate affinity
+### WireGuard candidate affinity
 
 WireHop uses only WireGuard's public routing fields. It does not authenticate or decrypt WireGuard messages. Target-side
 UDP handling preserves complete messages, including the reserved field. The endpoint keeps separate bounded maps for
@@ -1232,7 +1151,7 @@ sequenceDiagram
   W->>B: Route transport to selected candidate
 ```
 
-## UDP endpoint behavior
+### UDP endpoint behavior
 
 The client and direct forwarder track the local UDP source address that sent packets to their listener and write replies
 back to that address. An unchanged WireGuard peer endpoint normally uses a stable source address and port, but the
@@ -1245,8 +1164,9 @@ independent sessions.
 
 UDP reads started with an already canceled or expired context leave pending datagrams untouched.
 
-The direct forwarder runs one synchronous worker in each UDP direction. It has no intermediate packet queue and bounds
-each UDP write to one second. A per-datagram drop does not stop forwarding. Cancellation or a terminal endpoint read or
+The direct forwarder runs one synchronous forwarding worker in each UDP direction. Each target socket has a reader that
+hands off one batch at a time over an unbuffered channel. The forwarder has no intermediate packet queue and bounds each
+UDP write batch to one second. A per-datagram drop does not stop forwarding. Cancellation or a terminal endpoint read or
 write failure closes both endpoints, waits for both workers, and terminates the command.
 
 While a session is detached, the server continues draining its target sockets so their kernel receive buffers cannot
@@ -1544,6 +1464,9 @@ smaller than eight datagrams use `sendmmsg` without GSO. Larger batches append a
 an otherwise equal-sized GSO run, avoiding the kernel's final-segment length defect. This extra datagram is not relay
 data and does not enter WireHop packet or delivery counters.
 
+The target socket reader checks sources and records WireGuard index routes in receive order. All datagrams in a batch
+share one observation timestamp. The reader releases the routing lock before copying each accepted payload.
+
 Accepted UDP payloads are copied into reference-counted buffers. Queue admission, control duplication, carrier writes,
 and migration transfer or retain explicit ownership. A buffer returns to its pool only after the final owner releases
 it. Size classes retain buffers up to 32 KiB, and larger payload allocations are not pooled.
@@ -1617,7 +1540,8 @@ deadline of a concurrent TLS close.
 ## Frame protocol
 
 WireHop V1 frames delimit packets and control messages within a byte stream or WebSocket message. The client and server
-must agree on the admission and frame layouts. V1 does not negotiate individual layout revisions.
+must agree on the admission and frame layouts. V1 does not negotiate individual layout revisions. Releases through
+v0.2.1 also use the V1 identifier with incompatible layouts. Upgrade both ends together.
 
 ### Encoding conventions
 
@@ -2481,6 +2405,97 @@ returns.
 The forwarder binds its local listener before resolving its target and opening upstream UDP sockets. A fixed-port
 startup is silent. With port `0`, the selected address is printed only after target preparation succeeds.
 
+## Default resource and timing limits
+
+WireHop uses built-in defaults for resource limits and timing policies. The CLI provides no overrides for them.
+
+### Packet and resource limits
+
+| Resource | Default |
+| --- | ---: |
+| Maximum configured lanes per client session | 16 |
+| Maximum stable lane IDs per server session | 16 |
+| Retained plus in-progress server sessions | 1024 |
+| Pending unauthenticated admissions across all listeners | 512 |
+| Creation replay nonces | 65,536 |
+| Session ingress queue per direction | 4096 packets and 4 MiB |
+| Combined transmission store per lane direction | 65,536 packets and 32 MiB |
+| Ordinary unsent admission per lane direction | 50 ms of estimated parsing-delivery rate, with a 16 KiB floor and one empty-queue large-frame allowance |
+| Aggregate retained relay work per client process | 131,072 packets and 256 MiB |
+| Aggregate retained relay work per server process | 262,144 packets and 256 MiB |
+| Deduplication window per session direction | 1,048,576 packet IDs, up to 128 KiB allocated on demand |
+| Ordinary internal-control queue per lane direction | 64 pending frames |
+| Scheduler events per session direction | 256 pending events |
+| Client TLS session cache | 64 entries scoped by carrier role, scheme, and socket endpoint |
+
+### Timing and traffic policies
+
+| Policy | Default |
+| --- | ---: |
+| Authentication timestamp skew | 2 minutes |
+| First-hop DNS and TCP connection establishment | 30 seconds |
+| TLS handshake, HTTP CONNECT, and SOCKS tunnel preparation | 10 seconds per stage |
+| Raw request writing, raw joins, and HTTP request writing | 10 seconds |
+| HTTP header reading and first clock-sync frame | 10 seconds |
+| Authenticated creation response including target preparation | 30-second target lookup plus 10-second response budget |
+| WebSocket first admission frame after Upgrade | 10 seconds |
+| Session creation attempt per candidate lane | 2 minutes, covering dial, target lookup, and six handshake budgets |
+| Server listener preparation, shared across all listeners | 30 seconds |
+| Initial and runtime target DNS lookup | 30 seconds |
+| Initial DNS backoff for server listeners and forward targets | 1 second initial ceiling, 5 seconds maximum ceiling, full jitter |
+| Preparation failure reporting | 30-second quiet window, then at most one warning per minute on failed attempts |
+| Detached-session reconnect grace | 2 minutes, subject to capacity eviction |
+| WireGuard handshake and cookie packet lifetime | 5 seconds |
+| WireGuard transport packet lifetime | 5 seconds |
+| UDP delivery operation | 1 second |
+| Delivery-report trigger | 256 Data frames, 256 KiB, or RTT/4 clamped to 1 to 25 milliseconds |
+| Deadline-risk abandonment check while work exists | 25 milliseconds |
+| Ping interval and timeout | 1 second active, idle backoff to 15 seconds, and 10-second receive inactivity timeout |
+| Complete carrier write operation | 10 seconds |
+| WebSocket control-frame read or write | 5 seconds per operation, enforced by the WebSocket library |
+| Maximum clock-sample uncertainty | 5 seconds |
+| Resume clock-gap tolerance | 1 second |
+| Pending preparation resume check | 1 second, only while dialing or admitting |
+| Initial lane RTT and delivery rate | 100 milliseconds and 1,000,000 bytes per second |
+| Reconnect backoff and stability reset | 100 milliseconds initial, 5 seconds maximum, reset after 30 seconds healthy |
+| Graceful client session-close attempt | 200 milliseconds |
+| TCP keepalive | Disabled on carrier sockets. WireHop owns lane liveness |
+
+The ping timeout starts after the request is written. Valid data and control frames extend its receive inactivity budget
+while the matching Pong waits behind earlier TCP data or retransmissions. A delayed Pong still has to match the
+outstanding identifier before its locally retained send timestamp can update the clock mapping. Once receive progress
+stops, the pending ping expires within ten seconds. The write budget bounds the complete operation, and partial byte
+progress does not renew it. This permits multi-second retransmission and slow batches while keeping failure detection
+bounded. Packet freshness remains independent of connection tolerance. These defaults are operating policies, not
+guarantees that every recoverable network outage completes within ten seconds.
+
+WireHop Ping and Pong are binary application frames. WebSocket protocol Ping, Pong, and Close frames are handled by the
+WebSocket library, which bounds each control-frame read and write to five seconds. A reverse proxy's WebSocket Ping can
+therefore encounter a shorter failure budget than WireHop's application liveness policy. A control timeout remains a
+recoverable carrier failure. Reverse-proxy idle and read/write limits are independent deployment policies.
+
+Raw TLS handshakes finish before the server starts a fresh request-reading budget. Client WebSocket preparation has
+separate limits for proxy TLS, CONNECT or SOCKS tunneling, origin TLS, HTTP request writing, response headers, and the
+first admission frame. Response-header timing starts after the request is written. Creation permits 40 seconds for
+response headers or a raw creation response, while joins permit 10 seconds. A WebSocket attempt also has a combined cap
+covering its actual stages. The slowest supported creation route, WSS through an HTTPS proxy, fits the 2-minute
+candidate cap including the first-hop dial. Faster routes retain their smaller phase-derived cap. Successful request
+write deadlines are cleared before handing the upgraded connection to the relay.
+
+DNS and TCP dialing use the standard resolver and dialer, preserving configured nameserver fallback and dual-stack
+connection racing. Their budgets are independent of the short protocol-handshake limit. A five-second total lookup
+deadline could expire just as a resolver begins trying its second nameserver. The lookup budget permits common fallback
+sequences, but does not guarantee completion for arbitrary resolver configurations. Server listener lookups are bounded
+by their shared preparation deadline instead of receiving a fresh budget for each listener.
+
+Unauthenticated raw requests, HTTP headers, and TLS handshakes retain their short limits. Only after authentication,
+replay checks, and target authorization does the server extend the raw connection or HTTP response deadline for target
+preparation. The client likewise allows this longer creation response. Joins do not resolve a target and retain the
+ordinary admission budget. An abandoned HTTP request cancels its target preparation. During raw-stream preparation, a
+dedicated reader detects creator disconnection or premature data before the creation response. The reader is stopped and
+joined before normal frame reading begins. Attempt contexts bound preparation work without becoming the lifetime of a
+successful connection, listener, or retained target endpoint.
+
 ## Observability
 
 The command follows a quiet-by-default output contract:
@@ -2598,13 +2613,14 @@ cannot depend on the WireGuard tunnel that it carries. Every carrier dial follow
 5. Apply connected-socket TCP options
 6. Perform TLS or WebSocket handshakes
 
-On Linux, an optional `--fwmark` value applies `SO_MARK` to carrier TCP sockets before `connect` and to local DNS
-sockets used by the Go resolver. Deployments on other platforms must provide external routes that exclude the DNS path
-and every actual first hop, including a selected forward proxy. Every lane and every replacement connection generation
-applies the same route-exclusion policy independently.
+On Linux, a nonzero `--fwmark` applies `SO_MARK` to carrier TCP sockets before `connect` and to local DNS sockets used
+by the Go resolver. Deployments on other platforms must provide external routes that exclude the DNS path and every
+actual first hop, including a selected forward proxy. Every lane and every replacement connection generation applies the
+same route-exclusion policy independently.
 
-Setting `SO_MARK` requires `CAP_NET_ADMIN`, or `CAP_NET_RAW` on Linux 5.17 and later. Non-root processes and containers
-need an explicitly granted capability. This option does not install policy-routing rules.
+Zero, the default, skips marking. Setting `SO_MARK` requires `CAP_NET_ADMIN`, or `CAP_NET_RAW` on Linux 5.17 and later.
+Non-root processes and containers need an explicitly granted capability. This option does not install policy-routing
+rules.
 
 ### Direct forwarding route exclusion
 

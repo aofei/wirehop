@@ -158,8 +158,9 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 	if !distinct {
 		return false
 	}
+	primary := lanes[preferred]
 	var groups map[protocol.PathGroupID]*scheduledLane
-	var first, next *scheduledLane
+	var probe, boosted *scheduledLane
 	for _, candidate := range lanes {
 		active := now.Before(candidate.probeUntil)
 		if waitingDrain && !active {
@@ -194,20 +195,18 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 			if groups[candidate.registration.PathGroupID] != candidate {
 				continue
 			}
+			// Equal bursts can end on the same lane every period. Rotate the larger allowance
+			// independently of the last batch, among paths that can use the extra credit.
+			if !boostedPeriod && primary != nil && probeLaneBefore(candidate, boosted, s.lastBoostedProbeLane) &&
+				candidate.transportProbeByteBudget(primary) > baseTransportProbeBytes {
+				boosted = candidate
+			}
 		}
-		id := candidate.registration.LaneID
-		if first == nil || id < first.registration.LaneID {
-			first = candidate
-		}
-		if id > s.lastProbeLane && (next == nil || id < next.registration.LaneID) {
-			next = candidate
+		if probeLaneBefore(candidate, probe, s.lastProbeLane) {
+			probe = candidate
 		}
 	}
 	clear(groups)
-	probe := next
-	if probe == nil {
-		probe = first
-	}
 	if probe == nil {
 		return false
 	}
@@ -218,8 +217,8 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 	if newPeriod {
 		probe.probeBytes = 0
 		byteBudget = baseTransportProbeBytes
-		if !boostedPeriod {
-			byteBudget = probe.transportProbeByteBudget(lanes[preferred])
+		if probe == boosted {
+			byteBudget = probe.transportProbeByteBudget(primary)
 		}
 		duration := maximumTransportProbeDuration
 		if probe.rttMicros < uint64(maximumTransportProbeDuration/time.Microsecond)/8 {
@@ -258,11 +257,26 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		}
 	}
 	if progressed && newPeriod {
+		if probe == boosted {
+			s.lastBoostedProbeLane = probe.registration.LaneID
+		}
 		probe.probeByteLimit = byteBudget
 		probe.probeUntil = deadline
 		probe.nextProbeAt = deadline.Add(transportProbeInterval)
 	}
 	return progressed
+}
+
+// probeLaneBefore reports whether candidate comes first in lane ID order starting just after cursor.
+func probeLaneBefore(candidate, current *scheduledLane, cursor protocol.LaneID) bool {
+	if current == nil {
+		return true
+	}
+	left, right := candidate.registration.LaneID, current.registration.LaneID
+	if (left > cursor) != (right > cursor) {
+		return left > cursor
+	}
+	return left < right
 }
 
 // transportProbeByteBudget funds four feedback cycles at the incumbent's promotion threshold.

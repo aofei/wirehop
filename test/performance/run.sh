@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+unset CDPATH
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   echo "usage: sh test/performance/run.sh LINUX_BINARY RESULTS_DIRECTORY [REPETITIONS]" >&2
@@ -48,9 +49,10 @@ if [ -e "$result_argument" ]; then
   echo "results directory must not already exist: $result_argument" >&2
   exit 2
 fi
-mkdir -p "$result_argument"
+mkdir -p "$(dirname "$result_argument")"
+mkdir "$result_argument"
 results=$(cd "$result_argument" && pwd)
-scripts=$(CDPATH='' cd "$(dirname "$0")/../integration" && pwd)
+scripts=$(cd "$(dirname "$0")/../integration" && pwd)
 image=${WIREHOP_TEST_IMAGE:-wirehop-integration}
 network=wirehop-performance-$$
 router=$network-router
@@ -76,8 +78,13 @@ capture_failure() {
     docker logs "$container" > "$case_results/$role-failure-container.log" 2>&1 || true
     docker inspect "$container" > "$case_results/$role-failure-container.json" \
       2>> "$case_results/capture-errors.log" || true
-    docker top "$container" > "$case_results/$role-failure-processes.txt" \
-      2>> "$case_results/capture-errors.log" || true
+    if [ "$role" = client ] && [ -s "$case_results/client-exit.txt" ]; then
+      printf 'client exited with status %s\n' "$(cat "$case_results/client-exit.txt")" \
+        > "$case_results/$role-failure-processes.txt"
+    else
+      docker top "$container" > "$case_results/$role-failure-processes.txt" \
+        2>> "$case_results/capture-errors.log" || true
+    fi
   done
   if [ -s "$server_cid" ]; then
     container=$(cat "$server_cid")

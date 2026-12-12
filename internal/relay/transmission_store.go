@@ -75,8 +75,8 @@ type deadlineAssessment struct {
 	queuedRemainingMicros uint64
 	queuedBytes           uint64
 
-	retained bool
-	atRisk   bool
+	committedPacket bool
+	atRisk          bool
 }
 
 // release returns a drained transmission's packet and aggregate retention ownership.
@@ -666,7 +666,9 @@ func (s *TransmissionStore) assessDeadlines(now time.Time, delay func(uint64) ui
 		if transmission.packetID == 0 {
 			return true
 		}
-		assessment.retained = true
+		if !queued {
+			assessment.committedPacket = true
+		}
 		if nowMicros >= transmission.deadlineMicros {
 			assessment.atRisk = true
 			return true
@@ -699,13 +701,13 @@ func (s *TransmissionStore) assessDeadlines(now time.Time, delay func(uint64) ui
 			if transmission.packetID == 0 {
 				return true
 			}
-			assessment.retained = true
+			assessment.committedPacket = true
 			assessment.atRisk = true
 			return false
 		})
 	}
-	s.control.each(visit)
 	queued = true
+	s.control.each(visit)
 	s.normal.each(visit)
 	return assessment
 }

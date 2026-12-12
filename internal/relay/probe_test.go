@@ -694,7 +694,7 @@ func TestTransmissionStoreProbeDeadlineAssessment(t *testing.T) {
 	takeOneTransmission(t, store)
 	now = now.Add(2 * time.Second)
 	assessment := store.assessDeadlines(now, func(uint64) uint64 { return math.MaxUint64 })
-	if assessment.retained || assessment.atRisk || assessment.usefulRemainingMicros != 0 {
+	if assessment.committedPacket || assessment.atRisk || assessment.usefulRemainingMicros != 0 {
 		t.Fatalf("expired padding justified recovery: %+v", assessment)
 	}
 	transmission := schedulerTransmission(1, wgpacket.TransportData, now.Add(3*time.Second))
@@ -703,8 +703,8 @@ func TestTransmissionStoreProbeDeadlineAssessment(t *testing.T) {
 	}
 	var prefix uint64
 	assessment = store.assessDeadlines(now, func(bytes uint64) uint64 { prefix = bytes; return 0 })
-	if !assessment.retained || assessment.atRisk || assessment.usefulRemainingMicros != 3_000_000 ||
-		prefix != uint64(protocol.ProbeFrameSize+transmission.size) {
+	if assessment.committedPacket || assessment.atRisk || assessment.usefulRemainingMicros != 3_000_000 ||
+		assessment.queuedRemainingMicros != assessment.usefulRemainingMicros || prefix != uint64(protocol.ProbeFrameSize+transmission.size) {
 		t.Fatalf("padding did not preserve useful carrier order: %+v, prefix %d", assessment, prefix)
 	}
 }
@@ -1112,6 +1112,62 @@ func TestSchedulerStalledProbePermitsInitialFailover(t *testing.T) {
 	}
 	if progressed, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed || first.degraded {
 		t.Fatalf("resumed parsing did not restore probe path: %t, %v", progressed, err)
+	}
+}
+
+func TestSchedulerStalledProbeWithQueuedTransport(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		measured bool
+	}{
+		{name: "InitialProbe"},
+		{name: "RefreshProbe", measured: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			first := schedulerLaneWithLimits(t, 1, 1, 10_000, defaultInitialRateBytesPerSecond,
+				packetqueue.Limits{Packets: 64, Bytes: 1024 * 1024})
+			second := schedulerLane(t, 2, 2, 100_000, 100_000)
+			first.rateObserved = tt.measured
+			if tt.measured {
+				first.deliveryRate = 12_500_000
+			}
+			first.lastProgressAt = now
+			first.registration.Abandon = func() { t.Fatal("abandoned a lane with only padding committed") }
+			lanes := map[protocol.LaneID]*scheduledLane{1: first, 2: second}
+			for _, lane := range lanes {
+				lane.registration.Store.now = func() time.Time { return now }
+				t.Cleanup(lane.registration.Store.discard)
+			}
+			var scheduler Scheduler
+			if !scheduler.fillTransportProbe(lanes, 0, now, 0) || scheduler.lastProbeLane != 1 {
+				t.Fatal("initial probe not admitted")
+			}
+			takeOneTransmission(t, first.registration.Store)
+			// The writer is stalled on padding when useful traffic selects the lower RTT lane.
+			now = now.Add(100 * time.Millisecond)
+			deadline := now.Add(5 * time.Second)
+			packet := ingressProbeItem(wgpacket.TransportData, 1452, deadline)
+			var preferred protocol.LaneID
+			if ok, err := scheduler.schedule(lanes, &preferred, &packet, now); err != nil || !ok || preferred != 1 {
+				t.Fatalf("initial assignment = %t, %v, preferred %d", ok, err, preferred)
+			}
+			scheduler.checkAbandonment(lanes, &preferred, now)
+			if first.degraded || preferred != 1 {
+				t.Fatal("rescued a packet before the progress guard")
+			}
+			now = now.Add(time.Second)
+			scheduler.checkAbandonment(lanes, &preferred, now)
+			if !first.degraded || preferred != 2 || first.registration.Store.sent.len() != 1 {
+				t.Fatal("queued transport masked the stalled probe or changed its committed prefix")
+			}
+			if got := takeOneTransmission(t, second.registration.Store); got.PacketID != 1 || got.DeadlineMicros != uint64(deadline.UnixMicro()) {
+				t.Fatal("rescue changed the packet ID or deadline")
+			}
+			if progressed, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed || first.degraded {
+				t.Fatalf("resumed parsing did not restore the probe path: %t, %v", progressed, err)
+			}
+		})
 	}
 }
 

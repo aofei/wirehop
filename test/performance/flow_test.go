@@ -93,7 +93,7 @@ func TestVerifyReceiverGoodput(t *testing.T) {
 					if err := os.Mkdir(directory, 0700); err != nil {
 						t.Fatal(err)
 					}
-					writeEvidence(t, directory, path)
+					writeEvidence(t, directory, profile, path)
 					rate, reported := 100.0, tt.reportedSingle
 					if path == "Both" {
 						rate, reported = tt.combinedRate, tt.reportedCombined
@@ -136,7 +136,7 @@ func TestCompareBaselineReceiverGoodput(t *testing.T) {
 		if err := os.Mkdir(directory, 0700); err != nil {
 			t.Fatal(err)
 		}
-		writeEvidence(t, directory, "Both")
+		writeEvidence(t, directory, "HighCapacity", "Both")
 		rate := 100.0
 		if root == candidate {
 			rate = 50
@@ -169,7 +169,7 @@ func TestVerifyWorkload(t *testing.T) {
 							if err := os.Mkdir(directory, 0700); err != nil {
 								t.Fatal(err)
 							}
-							writeEvidence(t, directory, path)
+							writeEvidence(t, directory, "HighCapacity", path)
 							writeFlowFixture(t, directory, 100, 21)
 							if root == candidate && (comparison == "AgainstBaseline" ||
 								comparison == "WithinProfile" && path == "Both" ||

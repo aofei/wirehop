@@ -231,6 +231,86 @@ func TestSchedulerHighBDPMultiLaneProbe(t *testing.T) {
 	}
 }
 
+func TestSchedulerTransportProbeBudgetRotation(t *testing.T) {
+	now := time.Unix(100, 0)
+	primary := schedulerLane(t, 1, 1, 10_000, 12_500_000)
+	lanes := map[protocol.LaneID]*scheduledLane{1: primary}
+	var alternates []*scheduledLane
+	for id := byte(2); id <= 4; id++ {
+		lane := schedulerLaneWithLimits(t, id, id, 300_000, 1_000_000,
+			packetqueue.Limits{Packets: 1, Bytes: 32 * 1024 * 1024})
+		lane.registration.Store.now = func() time.Time { return now }
+		t.Cleanup(lane.registration.Store.discard)
+		lanes[lane.registration.LaneID] = lane
+		alternates = append(alternates, lane)
+	}
+	var scheduler Scheduler
+	for _, want := range []protocol.LaneID{2, 3, 4, 2} {
+		scheduler.lastTransportAt = now
+		// Each alternate completes the same number of batches before the cooldown.
+		// None can exhaust its period allowance in the available time.
+		for range 2 {
+			for _, lane := range alternates {
+				id := lane.registration.LaneID
+				if !scheduler.fillTransportProbe(lanes, 1, now, 0) || scheduler.lastProbeLane != id {
+					t.Fatalf("expected the next batch on lane %d", id)
+				}
+				if boosted := lane.probeByteLimit > baseTransportProbeBytes; boosted != (id == want) {
+					t.Fatalf("lane %d budget = %d, want only lane %d boosted", id, lane.probeByteLimit, want)
+				}
+			}
+			for _, lane := range alternates {
+				takeOneTransmission(t, lane.registration.Store)
+			}
+			now = now.Add(300 * time.Millisecond)
+			for _, lane := range alternates {
+				report := protocol.DeliveryReport{DataFrames: lane.registration.Store.sentPackets}
+				if progressed, err := lane.applyReport(report, uint64(now.UnixMicro()), now); err != nil || !progressed {
+					t.Fatalf("lane %d feedback = %t, %v", lane.registration.LaneID, progressed, err)
+				}
+			}
+		}
+		now = lanes[2].nextProbeAt
+	}
+}
+
+func TestSchedulerTransportProbeBudgetRepresentative(t *testing.T) {
+	now := time.Unix(100, 0)
+	limits := packetqueue.Limits{Packets: 8, Bytes: 32 * 1024 * 1024}
+	lanes := map[protocol.LaneID]*scheduledLane{
+		1: schedulerLane(t, 1, 1, 10_000, 12_500_000),
+		2: schedulerLaneWithLimits(t, 2, 2, 5_000, 1_000_000, limits),
+		3: schedulerLaneWithLimits(t, 3, 3, 300_000, 1_000_000, limits),
+		4: schedulerLaneWithLimits(t, 4, 3, 400_000, 1_000_000, limits),
+	}
+	for _, lane := range lanes {
+		lane.registration.Store.now = func() time.Time { return now }
+		t.Cleanup(lane.registration.Store.discard)
+	}
+	var scheduler Scheduler
+	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || scheduler.lastProbeLane != 2 ||
+		lanes[2].probeByteLimit != baseTransportProbeBytes {
+		t.Fatal("the first batch did not use its ordinary low-RTT allowance")
+	}
+	// The path representative changes before the first eligible larger sample is admitted.
+	lanes[4].rttMicros = 200_000
+	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || scheduler.lastProbeLane != 4 ||
+		lanes[4].probeByteLimit <= baseTransportProbeBytes || !lanes[3].probeUntil.IsZero() {
+		t.Fatal("a retired representative kept the larger allowance")
+	}
+	limit, until := lanes[4].probeByteLimit, lanes[4].probeUntil
+	scheduler.recordTransportAssignment(lanes, 1, lanes[3], now)
+	takeOneTransmission(t, lanes[4].registration.Store)
+	now = now.Add(200 * time.Millisecond)
+	if progressed, err := lanes[4].applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+		t.Fatalf("probe feedback = %t, %v", progressed, err)
+	}
+	if !scheduler.fillTransportProbe(lanes, 3, now, 0) || scheduler.lastProbeLane != 4 ||
+		lanes[4].probeByteLimit != limit || lanes[4].probeUntil != until || !lanes[3].probeUntil.IsZero() {
+		t.Fatal("promoting the sibling changed the active representative's allowance or deadline")
+	}
+}
+
 func TestSchedulerTransportProbeBudgetImmutable(t *testing.T) {
 	for _, tt := range []struct {
 		name string

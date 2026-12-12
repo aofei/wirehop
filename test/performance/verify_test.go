@@ -27,16 +27,42 @@ func TestVerifyEvidence(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
-			writeEvidence(t, directory, "Both")
+			writeEvidence(t, directory, "HighCapacity", "Both")
 			if tt.file != "" {
 				writeFixture(t, directory, tt.file, tt.content)
 			}
-			err := verifyEvidence(directory, "Both", 100, false)
+			err := verifyEvidence(directory, "HighCapacity", "Both", 100, false)
 			if tt.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("verification = %v, want %q", err, tt.wantError)
+			}
+		})
+	}
+}
+
+func TestVerifyShaping(t *testing.T) {
+	const queues = "qdisc prio 1: root\n Sent 756 bytes (dropped 0)\n" +
+		"qdisc netem 10: parent 1:1 limit 8192 delay 5ms rate 10Mbit seed 1\n Sent 120 bytes (dropped 0)\n" +
+		"qdisc netem 20: parent 1:2 limit 8192 delay 150ms rate 100Mbit seed 2\n Sent 636 bytes (dropped 0)\n"
+	for _, tt := range []struct {
+		name, path, old, replacement, wantError string
+	}{
+		{name: "LowTrafficElsewhere", path: "Low", old: "Sent 120 bytes", replacement: "Sent 64 bytes", wantError: "fewer bytes"},
+		{name: "HighTrafficElsewhere", path: "High", old: "Sent 636 bytes", replacement: "Sent 64 bytes", wantError: "fewer bytes"},
+		{name: "WrongRate", path: "Both", old: "rate 100Mbit", replacement: "rate 10Mbit", wantError: "rate 100Mbit"},
+		{name: "WrongDelay", path: "Both", old: "delay 5ms", replacement: "delay 50ms", wantError: "delay 5ms"},
+		{name: "WrongQueueLimit", path: "Both", old: "limit 8192", replacement: "limit 1000", wantError: "limit 8192"},
+		{name: "WrongParent", path: "Both", old: "parent 1:2", replacement: "parent 1:3", wantError: "parent 1:2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := verifyShaping(queues, "HighCapacity", tt.path, 100); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := strings.Replace(queues, tt.old, tt.replacement, 1)
+			if err := verifyShaping(snapshot, "HighCapacity", tt.path, 100); err == nil || !strings.Contains(err.Error(), tt.wantError) {
 				t.Fatalf("verification = %v, want %q", err, tt.wantError)
 			}
 		})
@@ -67,7 +93,7 @@ func TestVerifyComparison(t *testing.T) {
 						if err := os.Mkdir(directory, 0700); err != nil {
 							t.Fatal(err)
 						}
-						writeEvidence(t, directory, path)
+						writeEvidence(t, directory, profile, path)
 						rate := 100.0
 						if path == "Both" {
 							rate = tt.combined
@@ -118,7 +144,7 @@ func TestCompareBaseline(t *testing.T) {
 						if err := os.Mkdir(directory, 0700); err != nil {
 							t.Fatal(err)
 						}
-						writeEvidence(t, directory, path)
+						writeEvidence(t, directory, profile, path)
 						if root == baseline && tt.baselineDrops || root == candidate && tt.candidateDrops {
 							encoded, err := os.ReadFile(filepath.Join(directory, "router-qdisc.txt"))
 							if err != nil {
@@ -194,7 +220,7 @@ func TestVerifyCollectsEvidenceFailures(t *testing.T) {
 				if err := os.Mkdir(directory, 0700); err != nil {
 					t.Fatal(err)
 				}
-				writeEvidence(t, directory, path)
+				writeEvidence(t, directory, profile, path)
 				writeFlowFixture(t, directory, 100, 20)
 			}
 		}
@@ -293,7 +319,7 @@ func TestVerifyLatency(t *testing.T) {
 }
 
 // writeEvidence creates complete healthy carrier and router evidence for a comparison case.
-func writeEvidence(t *testing.T, directory, path string) {
+func writeEvidence(t *testing.T, directory, profile, path string) {
 	t.Helper()
 	var sockets string
 	var lowBytes, highBytes uint64
@@ -310,9 +336,14 @@ func writeEvidence(t *testing.T, directory, path string) {
 	writeFixture(t, directory, "client-tcp-sockets-after.txt", sockets)
 	writeFixture(t, directory, "client-before.txt", "TcpActiveOpens 3 0\n")
 	writeFixture(t, directory, "client-after.txt", "TcpActiveOpens 5 0\n")
+	lowRate, highRate := 10, 100
+	if profile == "LowCapacity" {
+		lowRate, highRate = 100, 10
+	}
 	writeFixture(t, directory, "router-qdisc.txt", fmt.Sprintf("qdisc prio 1:\n Sent %d bytes (dropped 0)\n"+
-		"qdisc netem 10: parent 1:1\n Sent %d bytes (dropped 0)\n"+
-		"qdisc netem 20: parent 1:2\n Sent %d bytes (dropped 0)\n", lowBytes+highBytes, lowBytes, highBytes))
+		"qdisc netem 10: parent 1:1 limit 8192 delay 5ms rate %dMbit\n Sent %d bytes (dropped 0)\n"+
+		"qdisc netem 20: parent 1:2 limit 8192 delay 150ms rate %dMbit\n Sent %d bytes (dropped 0)\n",
+		lowBytes+highBytes, lowRate, lowBytes, highRate, highBytes))
 }
 
 // writeFlowFixture writes a forward TCP flow with consistent receiver bytes, duration, and Mbit/s.

@@ -194,9 +194,14 @@ exit 0
 		t.Fatalf("runner did not verify both repetitions: %q, %v", data, err)
 	}
 	for _, repetition := range []string{"repetition-1", "repetition-2"} {
-		data, err := os.ReadFile(filepath.Join(results, repetition, "native", "client-exit.txt"))
-		if err != nil || string(data) != "0\n" {
-			t.Fatalf("lost evidence for %s: %q, %v", repetition, data, err)
+		for name, want := range map[string]string{
+			"client-exit.txt":      "0\n",
+			"client-processes.txt": "client exited with status 0\n",
+		} {
+			data, err := os.ReadFile(filepath.Join(results, repetition, "native", name))
+			if err != nil || string(data) != want {
+				t.Fatalf("lost %s for %s: %q, %v", name, repetition, data, err)
+			}
 		}
 	}
 }

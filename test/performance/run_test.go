@@ -174,12 +174,13 @@ exit 0
 			caseResults := filepath.Join(results, "HighCapacity-1-Low")
 			if tt.name == "CounterCollection" {
 				for name, want := range map[string]string{
-					"client-container.log": "fixture original log\n",
-					"server-container.log": "fixture original log\n",
-					"server-nstat.txt":     "fixture original counters\n",
+					"client-container.log":         "fixture original log\n",
+					"server-container.log":         "fixture original log\n",
+					"server-nstat.txt":             "fixture original counters\n",
+					"client-failure-processes.txt": "client exited with status 0\n",
 				} {
 					if data, err := os.ReadFile(filepath.Join(caseResults, name)); err != nil || string(data) != want {
-						t.Fatalf("overwrote earlier %s: %q, %v", name, data, err)
+						t.Fatalf("unexpected %s: %q, %v", name, data, err)
 					}
 				}
 			}

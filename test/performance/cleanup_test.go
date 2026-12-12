@@ -9,6 +9,58 @@ import (
 	"testing"
 )
 
+func TestRunnerRelativePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shell harnesses require Unix paths")
+	}
+	for _, harness := range []struct {
+		name, script, argument string
+	}{
+		{name: "Integration", script: "../integration/run.sh", argument: "tcp"},
+		{name: "Performance", script: "run.sh", argument: "1"},
+	} {
+		t.Run(harness.name, func(t *testing.T) {
+			script, err := filepath.Abs(harness.script)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.ReadFile(script); err != nil {
+				t.Fatal(err)
+			}
+			directory := t.TempDir()
+			for _, name := range []string{"bin", "other/bin", "other/results"} {
+				if err := os.MkdirAll(filepath.Join(directory, name), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, body := range map[string]string{
+				"wirehop": "exit 0",
+				"go":      "exit 41",
+				"docker":  "exit 42",
+			} {
+				if err := os.WriteFile(filepath.Join(directory, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", filepath.Join(directory, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("CDPATH", filepath.Join(directory, "other"))
+			t.Setenv("WIREHOP_TEST_LATENCY_BINARY", "bin/wirehop")
+			command := exec.Command("sh", script, "bin/wirehop", "results", harness.argument)
+			command.Dir = directory
+			output, err := command.CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 41 {
+				t.Fatalf("runner exit = %v, want failure at Go version lookup: %s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(directory, "results", "runner.txt")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(directory, "other", "results", "runner.txt")); !os.IsNotExist(err) {
+				t.Fatalf("runner wrote outside the requested directory: %v", err)
+			}
+		})
+	}
+}
+
 func TestRunnersCleanUpOwnedResources(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the shell harnesses require Unix paths")

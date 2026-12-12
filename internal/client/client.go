@@ -744,6 +744,9 @@ func (c *Client) superviseLane(ctx context.Context, configured clientLane, sessi
 			}
 			stopPreparation()
 			if err != nil {
+				if ctx.Err() != nil {
+					return context.Cause(ctx)
+				}
 				if !attached && sessionGoneFailure(err) {
 					return &unattachedSessionGoneError{cause: err}
 				}

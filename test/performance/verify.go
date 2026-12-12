@@ -70,8 +70,8 @@ type latencyResult struct {
 // droppedPattern extracts each qdisc's recorded packet drops.
 var droppedPattern = regexp.MustCompile(`dropped ([0-9]+)`)
 
-// shapedBytesPattern identifies actual traffic through each configured path qdisc.
-var shapedBytesPattern = regexp.MustCompile(`qdisc netem (10|20):[^\n]*\n Sent ([0-9]+) bytes`)
+// shapedQueuePattern pairs each path's netem settings with its own traffic counter.
+var shapedQueuePattern = regexp.MustCompile(`(?m)^qdisc netem (10|20): ([^\n]*)\n Sent ([0-9]+) bytes`)
 
 // main checks topology evidence and requires combined median goodput to retain the best path's throughput.
 func main() {
@@ -127,7 +127,7 @@ func verifyProfile(root, profile string, repetitions int) error {
 				continue
 			}
 			rate := flow.End.Received.BitsPerSecond
-			if err := verifyEvidence(directory, path, flow.End.Received.Bytes, false); err != nil {
+			if err := verifyEvidence(directory, profile, path, flow.End.Received.Bytes, false); err != nil {
 				evidenceErrors = errors.Join(evidenceErrors, fmt.Errorf("%s: %w", directory, err))
 				continue
 			}
@@ -161,7 +161,7 @@ func verifyProfile(root, profile string, repetitions int) error {
 }
 
 // verifyEvidence rejects carrier churn, router bypass, and unexpected drops in a healthy comparison.
-func verifyEvidence(directory, path string, minimumBytes uint64, allowDrops bool) error {
+func verifyEvidence(directory, profile, path string, minimumBytes uint64, allowDrops bool) error {
 	if failure, err := os.ReadFile(filepath.Join(directory, "harness-error.txt")); err == nil {
 		return fmt.Errorf("test harness: %s", strings.TrimSpace(string(failure)))
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -223,19 +223,8 @@ func verifyEvidence(directory, path string, minimumBytes uint64, allowDrops bool
 			return fmt.Errorf("router dropped %s packets", match[1])
 		}
 	}
-	shaped := make(map[string]uint64)
-	for _, match := range shapedBytesPattern.FindAllSubmatch(encoded, -1) {
-		bytes, err := strconv.ParseUint(string(match[2]), 10, 64)
-		if err != nil {
-			return err
-		}
-		shaped[string(match[1])] = bytes
-	}
-	if path != "High" && shaped["10"] == 0 || path != "Low" && shaped["20"] == 0 {
-		return fmt.Errorf("missing traffic through a selected path qdisc")
-	}
-	if shaped["10"]+shaped["20"] < minimumBytes {
-		return fmt.Errorf("router shaped fewer bytes than the completed inner flow")
+	if err := verifyShaping(string(encoded), profile, path, minimumBytes); err != nil {
+		return err
 	}
 	before, err := tcpActiveOpens(filepath.Join(directory, "client-before.txt"))
 	if err != nil {
@@ -247,6 +236,46 @@ func verifyEvidence(directory, path string, minimumBytes uint64, allowDrops bool
 	}
 	if after < before || after-before != 2 {
 		return fmt.Errorf("unexpected TCP active opens during flow: before %d, after %d", before, after)
+	}
+	return nil
+}
+
+// verifyShaping checks the configured queues and credits only selected paths for inner flow delivery.
+func verifyShaping(snapshot, profile, path string, minimumBytes uint64) error {
+	lowRate, highRate := "10Mbit", "100Mbit"
+	if profile == "LowCapacity" {
+		lowRate, highRate = highRate, lowRate
+	}
+	queues := shapedQueuePattern.FindAllStringSubmatch(snapshot, -1)
+	if len(queues) != 2 || queues[0][1] == queues[1][1] {
+		return fmt.Errorf("missing traffic counters for the two router path qdiscs")
+	}
+	for _, queue := range queues {
+		parent, delay, rate, selected := "1:1", "5ms", lowRate, path != "High"
+		if queue[1] == "20" {
+			parent, delay, rate, selected = "1:2", "150ms", highRate, path != "Low"
+		}
+		settings := " " + queue[2] + " "
+		for _, want := range []string{"parent " + parent, "limit 8192", "delay " + delay, "rate " + rate} {
+			if !strings.Contains(settings, " "+want+" ") {
+				return fmt.Errorf("router qdisc %s lacks expected %s", queue[1], want)
+			}
+		}
+		// Background traffic can traverse the default band even when the carrier uses the other band.
+		if !selected {
+			continue
+		}
+		bytes, err := strconv.ParseUint(queue[3], 10, 64)
+		if err != nil {
+			return err
+		}
+		if bytes == 0 {
+			return fmt.Errorf("missing traffic through selected router qdisc %s", queue[1])
+		}
+		minimumBytes -= min(bytes, minimumBytes)
+	}
+	if minimumBytes > 0 {
+		return fmt.Errorf("router shaped fewer bytes than the completed inner flow")
 	}
 	return nil
 }
@@ -369,7 +398,7 @@ func comparePathBaseline(candidate, baseline, profile, path string, repetitions 
 					"%s: different flow workload: %+v, want %+v", directory, flow.Start.Workload, workload))
 				continue
 			}
-			if err := verifyEvidence(directory, path, flow.End.Received.Bytes, index == 1); err != nil {
+			if err := verifyEvidence(directory, profile, path, flow.End.Received.Bytes, index == 1); err != nil {
 				evidenceErrors = errors.Join(evidenceErrors, fmt.Errorf("%s: %w", directory, err))
 				continue
 			}

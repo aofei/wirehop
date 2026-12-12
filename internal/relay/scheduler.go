@@ -217,6 +217,7 @@ type Scheduler struct {
 	lastTransportAt         time.Time
 	transportQueue          transportQueueControl
 	lastProbeLane           protocol.LaneID
+	lastBoostedProbeLane    protocol.LaneID
 	measurementDrain        *measurementDrain
 	pendingMeasurementDrain atomic.Bool
 	measurementChanged      chan struct{}
@@ -1344,17 +1345,14 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 			continue
 		}
 		assessment := lane.registration.Store.assessDeadlines(now, lane.retentionDelay)
-		if !assessment.retained {
-			lane.degraded = true
-			continue
-		}
 		// A healthy alternative must beat both the observed stall and the earliest useful deadline.
 		var alternative, proven bool
-		if assessment.usefulRemainingMicros > 0 {
+		if assessment.committedPacket && assessment.usefulRemainingMicros > 0 {
 			alternative, proven = hasTimelyAlternative(lanes, lane, now, assessment.usefulBytes,
 				min(assessment.usefulRemainingMicros, stallMicros))
 		}
-		lane.degraded = assessment.atRisk || alternative
+		// A queue behind stalled padding can move without abandoning the generation.
+		lane.degraded = !assessment.committedPacket || assessment.atRisk || alternative
 		if proven {
 			s.invalidateMeasurementDrain()
 			if s.measurements != nil {

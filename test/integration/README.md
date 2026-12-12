@@ -262,11 +262,13 @@ carrier reset. The tests use MTU 1420 and fixed public test keys exclusively ins
 
 ### Failure diagnostics and cleanup
 
-Before removing endpoints, the runner saves their logs, Docker state, process lists, and the server's TCP sockets. Early
-startup failures use the same capture path. A node also records its addresses, routes, TCP and UDP sockets, WireGuard
-state, and ephemeral-port settings before a failing shell exits, preserving evidence that disappears with its network
-namespace. Diagnostic write failures do not prevent container and network cleanup. Collection failures are retained in
-`harness-error.txt` and make verification fail.
+Before removing endpoints, the runner tries to save their logs, Docker state, process lists, and the server's TCP
+sockets. Once the client exits, its process file records the exit status. Early startup failures use the same capture
+path. A node also records its addresses, routes, TCP and UDP sockets, WireGuard state, and ephemeral-port settings
+before a failing shell exits, preserving evidence that disappears with its network namespace.
+
+Diagnostic write failures do not prevent container and network cleanup. Failure to collect the server's network
+counters, WireGuard handshake timestamps, or queue statistics is recorded in `harness-error.txt` and fails verification.
 
 Docker-written `.cid` files identify each created endpoint, and `network.id` records the created test bridge.
 Diagnostics and cleanup use those IDs. A name collision preserves the existing resource, including when creation fails

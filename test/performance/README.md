@@ -41,10 +41,14 @@ first, second, and last once. Result directories preserve iperf3 JSON, carrier s
 qdisc counters, kernel version, and endpoint logs.
 
 The verifier requires a complete flow with identical carrier endpoint pairs in both socket snapshots, exactly two inner
-iperf3 TCP active opens, nonzero traffic through each selected router qdisc, and no router drops. Each profile's
-combined median and every combined flow must retain at least 85 percent of the better standalone median. This prevents a
-median from concealing a collapse in one repetition. The summary reports goodput, retransmissions, and the weakest
-combined repetition's ratio to the best standalone median.
+iperf3 TCP active opens, and no router drops. It checks both netem queues against the profile's parent classes, packet
+limits, delays, and rates. Each selected queue must carry traffic, and the selected queues together must account for at
+least as many bytes as the inner TCP receiver reports. Background traffic through an unselected queue contributes
+nothing to this check.
+
+Each profile's combined median and every combined flow must retain at least 85 percent of the better standalone median.
+This prevents a median from concealing a collapse in one repetition. The summary reports goodput, retransmissions, and
+the weakest combined repetition's ratio to the best standalone median.
 
 Goodput is calculated from receiver bytes and receiver duration. The recorded `start.test_start` must identify one
 forward TCP stream without omitted startup, byte or block limits, or rate caps. Both sender and receiver durations must
@@ -59,12 +63,12 @@ The verifier checks every collected repetition in both profiles, including repet
 evidence prevents a median comparison. When a baseline is supplied, all six baseline comparisons run and retain their
 failures.
 
-Early endpoint, observation, and counter-collection failures retain Docker logs, state, process lists, and available
-socket and router counters before cleanup. A `harness-error.txt` marker prevents otherwise complete flow totals from
-passing verification after a collection failure. The verifier requires a zero exit status in `client-exit.txt` for each
-candidate and baseline flow. Capture errors retain the original failure status and do not prevent container and network
-removal. Additional snapshots use separate `failure` filenames, preserving evidence already saved before a later
-collection error.
+On endpoint, observation, or counter-collection failure, the runner tries to save Docker logs, state, process lists, and
+available socket and router counters before cleanup. Once the client exits, its process file records the exit status. A
+`harness-error.txt` marker prevents otherwise complete flow totals from passing verification after a collection failure.
+The verifier requires a zero exit status in `client-exit.txt` for each candidate and baseline flow. Capture errors
+retain the original failure status and do not prevent container and network removal. Additional snapshots use separate
+`failure` filenames, preserving evidence already saved before a later collection error.
 
 The root `runner.txt` records host and Go versions, executable build metadata and SHA-256, GitHub run and image
 identifiers, Docker engine resources, the tool image identity, and the host CPU description when available. It is
@@ -124,10 +128,12 @@ after the path rates and delays are configured and before endpoint startup. Envi
 limits, congestion control, CPU quotas, interface details, and qdisc settings. These observations consume CPU and must
 be enabled for both candidates in a comparison.
 
-`WIREHOP_TEST_LATENCY_BINARY` enables a separate 64-byte UDP echo flow inside WireGuard. Its sender runs independently
-of replies at a requested 10-millisecond cadence, so missing or delayed replies do not reduce the offered probe rate.
-`latency.json` preserves sent, unique received, lost, duplicate, and unexpected counts, RTT p50/p95/p99/maximum,
-requested and actual cadence and duration, datagram size, and the two-second reply drain timeout.
+`WIREHOP_TEST_LATENCY_BINARY` enables a separate 64-byte UDP echo flow inside WireGuard. The runner launches the probe
+before the TCP flow collector. The two send windows can start at different times because TCP setup precedes the measured
+transfer. The probe sender runs independently of replies at a requested 10-millisecond cadence, so missing or delayed
+replies do not reduce the offered probe rate. `latency.json` preserves sent, unique received, lost, duplicate, and
+unexpected counts, RTT p50/p95/p99/maximum, requested and actual cadence and duration, datagram size, and the two-second
+reply drain timeout.
 
 The verifier requires `latency.json` if either endpoint has a probe log. It checks the requested settings against the
 TCP duration and the harness defaults, allowing one second of completion tolerance. The send count cannot exceed the
@@ -135,8 +141,10 @@ requested schedule. The measured mean interval must fit the sending window. Resu
 reply, consistent loss accounting and all four RTT quantiles in order within the observation window.
 
 The drain deadline falls two seconds after the last successful send. Earlier probes can have longer RTTs. The `lost`
-count includes dropped packets and late replies. Evaluate quantiles with reply counts, since missing slow replies can
-reduce the reported tail. The verifier imposes no latency threshold.
+count includes dropped packets and late replies. With observation enabled, a rise in the client's `UdpNoPorts` after the
+probe socket closes can indicate late replies. This namespace counter alone cannot identify individual probes. Evaluate
+quantiles with reply counts, since missing slow replies can reduce the reported tail. The verifier imposes no latency
+threshold.
 
 The latency tool also supports standalone `-listen ADDRESS` and `-target ADDRESS` modes, including IPv6 addresses in
 brackets. `-size`, `-interval`, `-duration`, and `-drain` select the probe parameters. It uses local monotonic send and

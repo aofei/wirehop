@@ -177,7 +177,7 @@ func BenchmarkExpiredSentAssessment(b *testing.B) {
 			}
 			now = now.Add(2 * time.Second)
 			store.expire(now)
-			if assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 }); !assessment.retained || !assessment.atRisk {
+			if assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 }); !assessment.committedPacket || !assessment.atRisk {
 				b.Fatalf("expired sent assessment = %+v", assessment)
 			}
 			b.ReportAllocs()

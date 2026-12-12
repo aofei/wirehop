@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+unset CDPATH
 
 if [ "$#" -lt 2 ]; then
   echo "usage: sh test/integration/run.sh LINUX_BINARY RESULTS_DIRECTORY [CASE ...]" >&2
@@ -19,7 +20,7 @@ if ! [ "$repetitions" -gt 0 ] 2>/dev/null; then
   echo "repetitions must fit a positive shell integer" >&2
   exit 2
 fi
-scripts=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+scripts=$(cd "$(dirname "$0")" && pwd)
 shift 2
 scenarios='
   native forward tcp tls ws wss tcp-multipath tcp-asymmetric
@@ -66,7 +67,8 @@ if [ -e "$result_argument" ]; then
   echo "results directory must not already exist: $result_argument" >&2
   exit 2
 fi
-mkdir -p "$result_argument"
+mkdir -p "$(dirname "$result_argument")"
+mkdir "$result_argument"
 results=$(cd "$result_argument" && pwd)
 result_root=$results
 image=${WIREHOP_TEST_IMAGE:-wirehop-integration}
@@ -109,7 +111,11 @@ capture_case() {
     container=$(cat "$cid_file")
     docker logs "$container" > "$case_results/$role-container.log" 2>&1 || true
     docker inspect "$container" > "$case_results/$role-container.json" 2>> "$case_results/capture-errors.log" || true
-    docker top "$container" > "$case_results/$role-processes.txt" 2>> "$case_results/capture-errors.log" || true
+    if [ "$role" = client ] && [ -s "$case_results/client-exit.txt" ]; then
+      printf 'client exited with status %s\n' "$(cat "$case_results/client-exit.txt")" > "$case_results/$role-processes.txt"
+    else
+      docker top "$container" > "$case_results/$role-processes.txt" 2>> "$case_results/capture-errors.log" || true
+    fi
   done
   if [ ! -s "$server_cid" ]; then
     fail_case "server container was not created"

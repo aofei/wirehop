@@ -326,21 +326,54 @@ func TestSuperviseLaneTimestampsAfterPreparation(t *testing.T) {
 }
 
 func TestSuperviseLanePreparationCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	instance := &Client{config: Config{Clock: monotime.New(), Dialer: &net.Dialer{}}}
-	configured := clientLane{spec: testLaneSpec(t, "tcp://127.0.0.1:51820")}
-	result := make(chan error, 1)
-	go func() {
-		result <- instance.superviseLane(ctx, configured, creationResult{}, nil, nil, nil)
-	}()
-	select {
-	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("superviseLane() error = %v, want %v", err, context.Canceled)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("superviseLane() remained blocked on preparation after cancellation")
+	for _, tt := range []struct {
+		name     string
+		delay    time.Duration
+		attempts int
+	}{
+		{name: "BeforeDial"},
+		{name: "DuringRetryAfterQuietWindow", delay: 31 * time.Second, attempts: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var output bytes.Buffer
+				attempts := 0
+				dialer := &net.Dialer{ControlContext: func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
+					attempts++
+					if attempts == 1 {
+						time.Sleep(10 * time.Second)
+						return syscall.ECONNREFUSED
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				dialer.SetMultipathTCP(false)
+				instance := &Client{config: Config{
+					Clock:  monotime.New(),
+					Dialer: dialer,
+					Logger: slog.New(slog.NewTextHandler(&output, nil)),
+				}}
+				configured := clientLane{
+					spec:   testLaneSpec(t, "tcp://127.0.0.1:51820"),
+					laneID: 1,
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tt.delay == 0 {
+					cancel()
+				} else {
+					time.AfterFunc(tt.delay, cancel)
+				}
+				start := time.Now()
+				err := instance.superviseLane(ctx, configured, creationResult{}, nil, nil, nil)
+				if !errors.Is(err, context.Canceled) || time.Since(start) != tt.delay || attempts != tt.attempts {
+					t.Fatalf("superviseLane() returned %v after %v and %d attempts", err, time.Since(start), attempts)
+				}
+				if output.Len() != 0 {
+					t.Fatalf("canceled join logged %q, want silent shutdown", output.String())
+				}
+			})
+		})
 	}
 }
 

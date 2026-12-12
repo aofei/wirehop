@@ -622,7 +622,7 @@ func testTransmissionStoreSentPayloadExpiryLateFeedbackAtCounterLimits(t *testin
 	}
 	now = now.Add(time.Second)
 	assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 })
-	if !assessment.retained || !assessment.atRisk || assessment.usefulRemainingMicros != 0 || assessment.usefulBytes != 0 {
+	if !assessment.committedPacket || !assessment.atRisk || assessment.usefulRemainingMicros != 0 || assessment.usefulBytes != 0 {
 		t.Fatalf("expired prefix assessment = %+v", assessment)
 	}
 	assertTransmissionStoreInvariants(t, store)
@@ -821,7 +821,7 @@ func TestTransmissionStoreExpiryDistinguishesQueuedAndSent(t *testing.T) {
 
 	now = now.Add(2 * time.Second)
 	assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 })
-	if !assessment.retained || !assessment.atRisk || assessment.usefulRemainingMicros != 0 || assessment.usefulBytes != 0 {
+	if !assessment.committedPacket || !assessment.atRisk || assessment.usefulRemainingMicros != 0 || assessment.usefulBytes != 0 {
 		t.Fatalf("deadline assessment = %+v", assessment)
 	}
 	if packets, backlogBytes := store.backlog(); packets != 1 || backlogBytes != uint64(sent.size) {
@@ -860,7 +860,7 @@ func TestTransmissionStoreAssessDeadlinesAfterSentExpiry(t *testing.T) {
 			committed := store.sentBytes
 			now = now.Add(2 * time.Second)
 			assessment := store.assessDeadlines(now, func(uint64) uint64 { return 0 })
-			if assessment.retained != realPacket || assessment.atRisk != realPacket || assessment.usefulRemainingMicros != 0 {
+			if assessment.committedPacket != realPacket || assessment.atRisk != realPacket || assessment.usefulRemainingMicros != 0 {
 				t.Fatalf("expired sent assessment = %+v", assessment)
 			}
 			queued := schedulerTransmission(2, wgpacket.TransportData, now.Add(time.Second))
@@ -872,7 +872,7 @@ func TestTransmissionStoreAssessDeadlinesAfterSentExpiry(t *testing.T) {
 				prefixBytes = bytes
 				return 0
 			})
-			if !assessment.retained || assessment.atRisk != realPacket ||
+			if assessment.committedPacket != realPacket || assessment.atRisk != realPacket ||
 				assessment.usefulRemainingMicros != 1_000_000 || assessment.usefulBytes != uint64(queued.size) ||
 				assessment.queuedRemainingMicros != assessment.usefulRemainingMicros || assessment.queuedBytes != uint64(queued.size) {
 				t.Fatalf("queued assessment after sent expiry = %+v", assessment)
