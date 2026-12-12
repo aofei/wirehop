@@ -94,11 +94,15 @@ type LaneConfig struct {
 	Clock    Clock
 	Observer LaneObserver
 	// SessionClose handles client shutdown frames. A nil callback rejects them in this lane direction.
-	SessionClose     func(protocol.CloseReason)
-	SessionFailure   func()
-	LaneID           protocol.LaneID
-	Generation       uint64
-	InitialFrames    []protocol.Frame
+	SessionClose   func(protocol.CloseReason)
+	SessionFailure func()
+	LaneID         protocol.LaneID
+	Generation     uint64
+	InitialFrames  []protocol.Frame
+
+	// InitialTiming seeds the client's feedback interval before its first Pong.
+	InitialTiming *clockmap.Sample
+
 	AdmissionTiming  AdmissionTiming
 	ClockSyncTimeout time.Duration
 	ClockSynced      func()
@@ -200,7 +204,7 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		return nil, ErrInvalidLane
 	}
 	initialFrames := append([]protocol.Frame(nil), config.InitialFrames...)
-	return &Lane{
+	lane := &Lane{
 		carrier: config.Carrier, receiver: config.Receiver, store: config.Store, clock: config.Clock,
 		dataRecordBytes: carrier.DataRecordSize(config.Carrier),
 		observer:        config.Observer, sessionClose: config.SessionClose, sessionFailure: config.SessionFailure,
@@ -211,7 +215,11 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		reportInterval: config.ReportInterval,
 		pingInterval:   config.PingInterval, pingTimeout: config.PingTimeout, writeTimeout: config.WriteTimeout,
 		progress: deliveryProgress{notify: make(chan struct{}, 1)}, pingChanged: make(chan struct{}, 1),
-	}, nil
+	}
+	if config.InitialTiming != nil {
+		lane.reportRTTMicros.Store(adjustedRTTMicros(*config.InitialTiming))
+	}
+	return lane, nil
 }
 
 // Run serves the lane until cancellation, carrier failure, or a protocol error.
@@ -731,7 +739,7 @@ func (l *Lane) readDataBatch(ctx context.Context, frames []protocol.Frame) error
 	var frameBytes uint64
 	count := 0
 	for _, frame := range frames {
-		packet, err := protocol.ParseData(frame)
+		packet, err := protocol.ConsumeData(frame)
 		if err != nil {
 			return err
 		}
@@ -1064,12 +1072,10 @@ func (p *deliveryProgress) noteParseLocked() {
 
 // observeTiming applies lane timing and shortens feedback delay on low-latency paths.
 func (l *Lane) observeTiming(sample clockmap.Sample) {
-	roundTrip := sample.LocalReceiveMicros - sample.LocalSendMicros
-	processing := sample.RemoteSendMicros - sample.RemoteReceiveMicros
-	if processing > roundTrip {
+	roundTrip := adjustedRTTMicros(sample)
+	if roundTrip == 0 {
 		return
 	}
-	roundTrip = max(1, roundTrip-processing)
 	l.reportRTTMicros.Store(roundTrip)
 	l.progress.signal()
 	l.observer.ObserveTiming(l.laneID, l.generation, sample)

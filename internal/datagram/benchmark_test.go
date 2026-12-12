@@ -190,3 +190,47 @@ func BenchmarkRemoteDestination(b *testing.B) {
 		benchmarkAddressSink = destinations[0]
 	}
 }
+
+func BenchmarkRemoteWriteBatch(b *testing.B) {
+	for _, tt := range []struct {
+		name      string
+		size      int
+		receivers int
+	}{
+		{name: "Single", size: 1, receivers: 1},
+		{name: "SameReceiver", size: MaximumBatchSize, receivers: 1},
+		{name: "AlternatingReceivers", size: MaximumBatchSize, receivers: 2},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			connection, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { connection.Close() })
+			// Keep routing, socket selection and deadline handling, excluding UDP transmission.
+			remote := &Remote{
+				sockets:         [2]*net.UDPConn{connection},
+				batchSockets:    [2]udpBatchConn{&stubUDPBatchConn{}},
+				transportRoutes: make(map[uint32]targetRoute),
+			}
+			for index := range tt.receivers {
+				remote.transportRoutes[uint32(index+1)] = targetRoute{
+					address:   netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), uint16(51820+index)),
+					confirmed: true,
+				}
+			}
+			payloads := make([][]byte, tt.size)
+			for index := range payloads {
+				payloads[index] = indexedWireGuardPacket(4, 1420, 0, uint32(index%tt.receivers+1))
+			}
+			ctx := b.Context()
+			b.ReportAllocs()
+			for b.Loop() {
+				count, err := remote.WriteBatch(ctx, payloads, time.Time{})
+				if err != nil || count != len(payloads) {
+					b.Fatalf("WriteBatch() = %d, %v, want %d, nil", count, err, len(payloads))
+				}
+			}
+		})
+	}
+}

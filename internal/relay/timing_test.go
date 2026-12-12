@@ -92,7 +92,7 @@ func TestIngressDeadlineRepresentation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("admitted deadline cannot be encoded: %v", err)
 			}
-			parsed, err := protocol.ParseData(frame)
+			parsed, err := protocol.ConsumeData(frame)
 			if err != nil || parsed.DeadlineMicros != maximum || !item.Deadline.Equal(monotime.Time(maximum)) {
 				t.Fatalf("deadline round trip = %d, %v", parsed.DeadlineMicros, err)
 			}
@@ -776,6 +776,59 @@ type timingSampleObserver struct {
 func (o *timingSampleObserver) ObserveTiming(_ protocol.LaneID, _ uint64, sample clockmap.Sample) {
 	o.samples++
 	o.sample = sample
+}
+
+func TestNewLaneInitialTiming(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		sample   *clockmap.Sample
+		rtt      uint64
+		interval time.Duration
+	}{
+		{name: "Missing", interval: defaultReportInterval},
+		{name: "Admission", sample: &clockmap.Sample{
+			LocalSendMicros: 1000, RemoteReceiveMicros: 9000, RemoteSendMicros: 11_000, LocalReceiveMicros: 15_000,
+		}, rtt: 12_000, interval: 3 * time.Millisecond},
+		{name: "ZeroSpan", sample: &clockmap.Sample{}, rtt: 1, interval: time.Millisecond},
+		{name: "ClockRateDifference", sample: &clockmap.Sample{
+			LocalReceiveMicros: 1000, RemoteSendMicros: 1001,
+		}, interval: defaultReportInterval},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clock := &testClock{now: 20_000}
+			receiver, err := NewReceiver(ReceiverConfig{
+				Endpoint:          newTestEndpoint(),
+				Clock:             clock,
+				DeduplicationSize: 64,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			observer := &timingSampleObserver{testLaneObserver: &testLaneObserver{}}
+			lane, err := NewLane(LaneConfig{
+				Carrier:       newTestCarrier(),
+				Receiver:      receiver,
+				Store:         schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}),
+				Clock:         clock,
+				Observer:      observer,
+				LaneID:        1,
+				Generation:    1,
+				InitialTiming: tt.sample,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := lane.reportRTTMicros.Load(); got != tt.rtt {
+				t.Fatalf("initial feedback RTT = %d, want %d", got, tt.rtt)
+			}
+			if got := lane.effectiveReportInterval(); got != tt.interval {
+				t.Fatalf("initial report interval = %v, want %v", got, tt.interval)
+			}
+			if observer.samples != 0 {
+				t.Fatal("initializing the report interval repeated the scheduler's admission sample")
+			}
+		})
+	}
 }
 
 func TestLaneReadClockSync(t *testing.T) {

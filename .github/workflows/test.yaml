@@ -34,7 +34,7 @@ jobs:
           go test ./internal/protocol -run '^$' -fuzz '^FuzzReadBufferedFrame$' -fuzztime 1000000x
           go test ./internal/carrier -run '^$' -fuzz '^FuzzCarrierReadFrames$' -fuzztime 1000000x
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseUvarint$' -fuzztime 1000000x
-          go test ./internal/protocol -run '^$' -fuzz '^FuzzParseData$' -fuzztime 1000000x
+          go test ./internal/protocol -run '^$' -fuzz '^FuzzConsumeData$' -fuzztime 1000000x
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseClientHello$' -fuzztime 1000000x
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseServerHello$' -fuzztime 1000000x
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseControlFrame$' -fuzztime 1000000x

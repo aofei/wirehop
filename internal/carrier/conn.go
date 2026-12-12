@@ -97,7 +97,6 @@ func WriteDataBatchWithin(ctx context.Context, connection Conn, data []protocol.
 type StreamConn struct {
 	conn        net.Conn
 	reader      *bufio.Reader
-	frameReader protocol.FrameReader
 	writeBuffer []byte
 	writeMu     sync.Mutex
 	closeOnce   sync.Once
@@ -156,7 +155,6 @@ type WebSocketConn struct {
 	messageOpen       bool
 	messageHasFrames  bool
 	message           webSocketMessageReader
-	frameReader       protocol.FrameReader
 	writeBuffer       []byte
 	writeMu           sync.Mutex
 	closeOnce         sync.Once
@@ -219,7 +217,6 @@ func (c *WebSocketConn) ReadFrames(ctx context.Context, frames []protocol.Frame)
 		return 0, err
 	}
 	frames = frames[:min(len(frames), maximumStreamReadBatchFrames)]
-	c.frameReader.Reset()
 	if c.messageOpen {
 		count, err := protocol.ReadBufferedFrames(c.messageReader, frames)
 		if count > 0 || err != nil {
@@ -239,7 +236,7 @@ func (c *WebSocketConn) ReadFrames(ctx context.Context, frames []protocol.Frame)
 				return 0, err
 			}
 		}
-		count, err := readCarrierFrames(c.messageReader, &c.frameReader, frames)
+		count, err := readCarrierFrames(c.messageReader, frames)
 		if err == io.EOF && c.message.ended {
 			c.messageOpen = false
 			c.messageReader.Reset(nil)
@@ -440,13 +437,12 @@ func (c *StreamConn) ReadFrames(ctx context.Context, frames []protocol.Frame) (i
 		return 0, err
 	}
 	frames = frames[:min(len(frames), maximumStreamReadBatchFrames)]
-	c.frameReader.Reset()
 	count, err := protocol.ReadBufferedFrames(c.reader, frames)
 	if count == 0 && err == nil {
 		if err := c.conn.SetReadDeadline(contextDeadline(ctx)); err != nil {
 			return 0, fmt.Errorf("set carrier read deadline: %w", err)
 		}
-		count, err = readCarrierFrames(c.reader, &c.frameReader, frames)
+		count, err = readCarrierFrames(c.reader, frames)
 	}
 	if err != nil {
 		return count, fmt.Errorf("read carrier frame: %w", err)
@@ -454,9 +450,9 @@ func (c *StreamConn) ReadFrames(ctx context.Context, frames []protocol.Frame) (i
 	return count, nil
 }
 
-// readCarrierFrames blocks when no complete frame is buffered. It borrows the first available batch or assembles a
-// fragmented first frame in fallback before borrowing any complete followers. Borrowed frames prevent further refills.
-func readCarrierFrames(reader *bufio.Reader, fallback *protocol.FrameReader, frames []protocol.Frame) (int, error) {
+// readCarrierFrames waits for the first byte and borrows a complete batch when possible. Only a fragmented
+// first frame needs further reads. Once any frame is borrowed, the buffer must not be refilled.
+func readCarrierFrames(reader *bufio.Reader, frames []protocol.Frame) (int, error) {
 	if reader.Buffered() == 0 {
 		if _, err := reader.Peek(1); err != nil {
 			return 0, err
@@ -466,7 +462,7 @@ func readCarrierFrames(reader *bufio.Reader, fallback *protocol.FrameReader, fra
 			return count, err
 		}
 	}
-	frame, err := fallback.Read(reader)
+	frame, err := protocol.ReadBufferedFrame(reader)
 	if err != nil {
 		return 0, err
 	}

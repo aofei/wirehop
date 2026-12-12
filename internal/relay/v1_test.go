@@ -306,9 +306,9 @@ func TestReceiverDeliverQuantizedDeadline(t *testing.T) {
 				if err != nil {
 					t.Fatalf("phase %d: MarshalData() error = %v", phase, err)
 				}
-				data, err := protocol.ParseData(frame)
+				data, err := protocol.ConsumeData(frame)
 				if err != nil {
-					t.Fatalf("phase %d: ParseData() error = %v", phase, err)
+					t.Fatalf("phase %d: ConsumeData() error = %v", phase, err)
 				}
 				if err := receiver.Deliver(t.Context(), data); err != nil {
 					t.Fatalf("phase %d: maximum-lifetime delivery error = %v", phase, err)

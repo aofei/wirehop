@@ -1522,7 +1522,7 @@ func TestSchedulerPendingPacketRetainsAggregateCapacity(t *testing.T) {
 
 func TestScheduledLaneTransfersAggregateCapacity(t *testing.T) {
 	const payloadSize = 32
-	encodedSize := dataFrameSize(protocol.Data{PacketID: 1, DeadlineMicros: 10_000, Payload: make([]byte, payloadSize)})
+	encodedSize := dataFrameSize(protocol.Data{PacketID: 1, DeadlineMicros: 10_000, Payload: relayWireGuardPacket(wgpacket.TransportData)})
 	for _, test := range []struct {
 		name       string
 		byteLimit  int
@@ -2351,18 +2351,18 @@ func TestSchedulerScheduleVariableFrameSize(t *testing.T) {
 		payloadSize int
 		size        int
 	}{
-		{name: "OneByteID", id: 127, deadline: 128000, payloadSize: 32, size: 37},
-		{name: "TwoByteID", id: 128, deadline: 128000, payloadSize: 32, size: 38},
-		{name: "ThreeByteID", id: 16384, deadline: 128000, payloadSize: 32, size: 39},
-		{name: "FullWidthID", id: math.MaxUint64, deadline: 128000, payloadSize: 32, size: 46},
-		{name: "OneByteDeadline", id: 1, deadline: 127000, payloadSize: 32, size: 36},
-		{name: "TwoByteDeadline", id: 1, deadline: 128000, payloadSize: 32, size: 37},
-		{name: "FullWidthDeadline", id: 1, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: 32, size: 43},
-		{name: "TwoByteHeaderMaximum", id: 1, deadline: 128000, payloadSize: 2044, size: 2049},
-		{name: "ThreeByteHeader", id: 1, deadline: 128000, payloadSize: 2045, size: 2051},
-		{name: "MediumPayload", id: 1, deadline: 128000, payloadSize: 125, size: 130},
-		{name: "LargePayload", id: 1, deadline: 128000, payloadSize: 16381, size: 16387},
-		{name: "MaximumFrame", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: 65535, size: 65556},
+		{name: "OneByteID", id: 255, deadline: 128000, payloadSize: 32, size: 34},
+		{name: "TwoByteID", id: 256, deadline: 128000, payloadSize: 32, size: 35},
+		{name: "ThreeByteID", id: 65536, deadline: 128000, payloadSize: 32, size: 36},
+		{name: "FullWidthID", id: math.MaxUint64, deadline: 128000, payloadSize: 32, size: 41},
+		{name: "TwoByteDeadline", id: 1, deadline: 65_535_000, payloadSize: 32, size: 34},
+		{name: "ThreeByteDeadline", id: 1, deadline: 65_535_001, payloadSize: 32, size: 35},
+		{name: "FullWidthDeadline", id: 1, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: 32, size: 39},
+		{name: "TwoByteHeaderMaximum", id: 1, deadline: 128000, payloadSize: 2047, size: 2049},
+		{name: "ThreeByteHeader", id: 1, deadline: 128000, payloadSize: 2048, size: 2051},
+		{name: "MediumPayload", id: 1, deadline: 128000, payloadSize: 125, size: 127},
+		{name: "LargePayload", id: 1, deadline: 128000, payloadSize: 16381, size: 16384},
+		{name: "MaximumCompactFrame", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: 65535, size: 65550},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, fits := range []bool{true, false} {

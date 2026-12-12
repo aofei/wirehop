@@ -151,7 +151,7 @@ func TestLaneWriteMeasurementSupplyPause(t *testing.T) {
 					if len(batch) != 1 || batch[0].Type != protocol.FrameData {
 						t.Fatal("measurement drain did not write the queued frame")
 					}
-					data, err := protocol.ParseData(batch[0])
+					data, err := protocol.ConsumeData(batch[0])
 					if err != nil || data.PacketID != queued.packetID {
 						t.Fatalf("drained frame = %+v, %v, want packet ID %d", data, err, queued.packetID)
 					}

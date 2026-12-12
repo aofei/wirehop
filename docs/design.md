@@ -522,7 +522,7 @@ control-versus-transport scheduling in relay sessions.
 
 When `--reserved` is omitted, the data path treats the complete three-byte reserved field as opaque and preserves it in
 both directions. A local WireGuard implementation that already applies a nonzero reserved value must therefore leave
-`--reserved` unset. The server never assigns, validates, clears, or otherwise interprets the value.
+`--reserved` unset. The server preserves the value without applying a translation policy.
 
 The client and direct forwarder optionally translate one fixed nonzero value at their local UDP boundary. The remote
 endpoint must apply the inverse translation outside standard WireGuard cryptographic processing. The value is configured
@@ -534,9 +534,10 @@ Translation follows these rules:
 - A matching returning packet has byte offsets 1 through 3 cleared for synchronous local UDP delivery
 - The original returning payload is restored after the UDP write, preserving caller ownership
 
-The local endpoint wrapper adds no per-packet allocation. Read payloads are caller-owned and inbound UDP writes are
-serialized, so both transformations run in place while preserving ownership. Translation does not change a datagram
-length. In a relay session it also does not change WireHop framing overhead, packet ID, deadline, or scheduling class.
+The local endpoint wrapper translates in place. Read payloads are caller-owned and inbound UDP writes are serialized.
+Translation preserves datagram length, packet ID, deadline, and scheduling class. A nonzero reserved value prevents the
+Data encoder from omitting the standard four-byte transport prefix. The scheduler accounts for the actual encoded size
+after translation.
 
 The CLI rejects an explicitly configured all-zero value because it would have no effect. The fixed-value adapter
 intentionally does not model per-peer, per-direction, negotiated, or rotating reserved schemes. Local peers that need
@@ -1467,7 +1468,7 @@ Fast-path behavior:
   admitted frame. Startup uses the 1 KiB target, and a single larger frame remains indivisible
 - Keep application queues and unconfirmed retention bounded independently from kernel socket buffers
 - Use an abortive TCP close for an abandoned generation so unacknowledged stale bytes are discarded
-- Bound each WebSocket binary message to two maximum encoded frames, or 131,112 bytes, on receipt
+- Bound each WebSocket binary message to two maximum encoded frames, or 131,108 bytes, on receipt
 
 `tls://` Data coalescing considers record packing only when the soft writer budget reaches its 64 KiB maximum. Smaller
 budgets retain ordinary coalescing. When an eligible batch would cross a 16 KiB record boundary, the writer compares its
@@ -1508,14 +1509,23 @@ of `GOMAXPROCS`, allowing multiple readers to retain staging while copying accep
 Vectors are allocated only when borrowed and remain cached for reuse. At the maximum, payload storage occupies 16 MiB
 plus vector metadata. A reader that cannot borrow a vector continues with one pooled scalar buffer. Both vector and
 scalar staging are released before the socket poller waits, so idle Linux readers retain neither a vector nor a payload
-buffer. Successful receive staging remains owned until accepted datagrams are copied. All carriers borrow complete
-frames from a fixed 32 KiB buffered reader and use one reusable owned frame buffer for fragmented or larger frames.
-WebSocket borrowing stays within the current binary message. Only the first frame can refill the read buffer.
-Already-buffered tails require neither payload copying nor a separate allocation. Payloads remain valid until the next
-carrier read, and UDP submission consumes them synchronously. A nonempty read that passes its initial cancellation check
-discards exceptional owned first-frame capacity above 32 KiB. Larger encoding buffers are discarded after writing.
-WebSocket decoding remains incremental within a message without retaining a complete message allocation. These scratch
-buffers, size-class overhead, and kernel socket buffers are separate from the retained relay-work budget.
+buffer. Successful receive staging remains owned until accepted datagrams are copied.
+
+All carriers borrow frame contents up to 32 KiB from a buffered reader. Only the first frame can refill the buffer. It
+can span several reads, and a partial tail may move within the buffer during a refill. If the content fits only without
+the header, the reader consumes the header before refilling. Larger contents use separate storage for that read. Once a
+frame is available, the reader also returns any complete buffered followers within the batch limit. WebSocket borrowing
+stays within the current binary message.
+
+The reader owns each returned Data region exclusively until the next carrier read. It decodes each region once,
+restoring any omitted transport prefix over consumed metadata. UDP submission consumes the resulting contiguous datagram
+synchronously. The connection retains no separate frame buffer between reads and discards encoding buffers larger than
+32 KiB after writing. These buffers, size-class overhead, and kernel socket buffers are separate from the retained
+relay-work budget.
+
+Adjacent transport packets with the same receiver index share the selected target and socket within one UDP write
+vector. A new vector starts with a fresh lookup. Control packets and changes of receiver index always use their own
+route selection.
 
 One session-wide UDP write slot serializes delivery across carrier readers and exclusively owns the deduplication window
 and delivery scratch storage. Successful UDP submissions update that window before the slot is released. Failed or
@@ -1583,9 +1593,8 @@ through a header or payload fails with unexpected EOF. These rules apply to ever
 or frame payload. Integer fields retain their full unsigned 64-bit range where their semantics permit it. Admission
 hellos use the mixed fixed-width and variable-width layouts in the next subsection.
 
-A Boolean payload field is a canonical `uvarint` containing `0` or `1`, rather than a bit in a shared flags field. Each
-message kind carries only its selected fields. The common frame header's length-extension presence bit is defined
-separately.
+Control messages encode each Boolean as a canonical `uvarint` containing `0` or `1`. The common frame header and the
+Data layout byte define their own flag bits.
 
 ### Admission messages
 
@@ -1680,11 +1689,11 @@ envelope:
 `E` is a one-bit presence flag. A value of `0` omits the high length byte, and `1` requires that byte. It does not
 negotiate a protocol extension or change the frame type.
 
-Types zero and 12 through 15 are invalid. The content length excludes the common header and cannot exceed 65,553 bytes.
+Types zero and 12 through 15 are invalid. The content length excludes the common header and cannot exceed 65,551 bytes.
 The common header occupies two bytes through content length 2047 and three bytes thereafter. When present, the extension
 byte must be nonzero, and the content length is `(base >> 4 & 0x7ff) | (extension << 11)`. An absent extension has value
-zero. For example, Data content lengths 34, 1452, 2048, and 65,553 have headers `23 02`, `c3 5a`, `03 80 01`, and
-`13 81 20`. The maximum encoded frame is 65,556 bytes. A reader validates the bounded header before allocating content
+zero. For example, Data content lengths 32, 1452, 2048, and 65,551 have headers `03 02`, `c3 5a`, `03 80 01`, and
+`f3 80 20`. The maximum encoded frame is 65,554 bytes. A reader validates the bounded header before allocating content
 storage.
 
 ### Frame types
@@ -1697,7 +1706,7 @@ same order:
 | ---: | --- | ---: | --- |
 | 1 | Session created | 51 to 78 bytes | Server to client, first WebSocket create response |
 | 2 | Lane accepted | 19 to 46 bytes | Server to client, first WebSocket join response |
-| 3 | Data | 34 to 65,553 bytes | Both directions after admission |
+| 3 | Data | 32 to 65,551 bytes | Both directions after admission |
 | 4 | Delivery report | 5 to 50 bytes | Both directions after admission |
 | 5 | Clock sync | 2 to 20 bytes | Client to server, first post-admission frame |
 | 6 | Ping | 1 to 10 bytes | Both directions after admission |
@@ -1737,28 +1746,36 @@ time cannot exceed send time. It is invalid on an already admitted lane.
 
 #### Data
 
-Payload, in wire order: direction-local packet ID, absolute deadline in sender monotonic milliseconds rounded up, and
-the remaining WireGuard packet bytes.
+Each ordinary Data frame carries one WireGuard datagram. Its first content byte specifies both integer widths and
+whether the fixed transport prefix is implicit.
 
-Let `U(x)` be the shortest unsigned LEB128 length of `x`, and let `P` be the WireGuard datagram length. Data content
-length is `L = U(packet_id) + U(deadline_millis) + P`. Let `H(L)` be 2 for `L < 2048` and 3 otherwise. Its complete
-encoded length is `H(L) + L`, and its per-datagram overhead is `H(L) + U(packet_id) + U(deadline_millis)`. For valid
-WireGuard datagrams, the overhead ranges from 4 to 21 bytes. For example, a 1452-byte datagram with a five-byte packet
-ID and five-byte deadline has 12 bytes of overhead. The maximum occurs with a ten-byte packet ID, an eight-byte
-representable deadline, and a three-byte packed header.
+| Order | Encoding | Field |
+| ---: | --- | --- |
+| 1 | `u8` | Packet ID width `I` in bits 0 through 3, deadline width `D` in bits 4 through 6, implicit prefix in bit 7 |
+| 2 | `I` bytes, little-endian | Direction-local packet ID |
+| 3 | `D` bytes, little-endian | Absolute deadline in sender monotonic milliseconds, rounded up |
+| 4 | Remaining bytes | WireGuard datagram with the indicated prefix omitted |
 
-A generic frame parser can skip or reject a complete frame without interpreting Data fields. A separate WireGuard packet
-length is unnecessary because the packet occupies the rest of the Data content after the two integers. The lane
-handshake binds every frame to a session, so data frames do not repeat the session identifier.
+Both integers are nonzero and unsigned. The packet ID uses the shortest width from 1 through 8 bytes. The deadline uses
+the shortest width from 2 through 7 bytes and must fit in unsigned 64-bit microseconds after conversion. The two-byte
+minimum leaves at least four bytes of metadata available for in-place prefix restoration. Only a two-byte deadline below
+256 milliseconds has a zero high byte. Any other redundant high byte is invalid.
 
-WireGuard class and duplicate or migration state are not transmitted. Both peers derive the class from the public
-WireGuard packet structure. The sender keeps migration state locally, while copies share the same packet ID.
+Bit 7 is set exactly when the datagram starts with `04 00 00 00`, the standard
+[WireGuard transport prefix](https://www.wireguard.com/protocol/). The sender omits those four bytes and the receiver
+restores them. With bit 7 clear, the complete datagram follows the deadline. Explicitly carrying the standard prefix in
+this form is invalid. The reconstructed datagram must pass WireGuard classification. The session comes from the lane
+handshake, and duplicate and migrated copies keep the same packet ID and deadline.
 
-The Data codec requires two complete canonical integers. Ordinary datagrams require nonzero packet IDs and absolute
-deadlines. The relay additionally requires a recognized WireGuard packet of at least 32 bytes. ID zero is reserved for a
-capacity probe. It requires a zero deadline and exactly 4096 padding bytes. Padding contents are opaque and discarded.
-This form occupies 4101 encoded bytes, counts in cumulative Data-frame feedback and byte thresholds, and never enters
-UDP, deduplication, or transport migration. Every other zero-ID form is a protocol violation.
+For a datagram of length `P`, let `K` be 4 for an implicit prefix and 0 otherwise. The content length is
+`L = 1 + I + D + P - K`. The complete frame adds a two-byte common header for `L < 2048` or a three-byte header
+otherwise. Overhead ranges from 2 to 15 bytes with an implicit prefix and from 6 to 19 bytes with a complete datagram.
+For example, layout byte `c4` selects a four-byte packet ID, a four-byte deadline, and an implicit prefix. A 1452-byte
+datagram then occupies 1459 bytes.
+
+The two-byte marker `00 00` followed by exactly 4096 opaque padding bytes denotes a capacity probe. No other content
+starting with a zero byte is valid. The probe represents a zero ID and deadline. Its 4101 encoded bytes count toward
+cumulative Data feedback and byte thresholds. Padding never enters UDP, deduplication, or transport migration.
 
 The WireHop protocol accepts at most 65,535 bytes of UDP payload for one datagram. UDP ingress reserves one additional
 receive-buffer byte and drops any larger datagram, so an unsupported IPv6 UDP jumbogram cannot be truncated into an
@@ -1911,9 +1928,11 @@ does not estimate capacity.
 
 Feedback is due immediately after idle or when unreported progress reaches 256 Data frames or 256 KiB of encoded Data.
 For smaller bursts the interval is the shorter of 25 milliseconds and one quarter of the latest usable RTT, with a
-1-millisecond minimum. It starts at the first parse beyond the most recent report snapshot, including progress during
-its write. While a snapshot is pending, further reports wait for a copy to complete or for four report intervals to
-elapse. The next report includes all progress to date. The timer stops when all progress is reported.
+1-millisecond minimum. The client seeds this interval from the admission exchange. The server completes the same
+exchange on receipt of Clock sync. Without a usable sample, the interval is 25 milliseconds. The timer starts at the
+first parse beyond the most recent report snapshot, including progress during its write. While a snapshot is pending,
+further reports wait for a copy to complete or for four report intervals to elapse. The next report includes all
+progress to date. The timer stops when all progress is reported.
 
 The delay field measures time from the newest parse in that snapshot to its construction by the carrying lane's writer.
 It includes report timer and control queue delay, but excludes the following carrier write and network propagation.
@@ -2416,9 +2435,9 @@ outbound datagrams re-enter local ingress and form a UDP feedback loop.
 
 ### Carrier overhead and MTU
 
-Each datagram adds a packed type and content length, a packet ID, and an absolute deadline. Their total encoded overhead
-depends on the values and datagram length, as defined in the frame protocol. TCP/IP, TLS, and WebSocket overhead depends
-on IP family, TCP options, record boundaries, and write coalescing. WireHop does not modify the WireGuard interface MTU.
+The [Data layout](#data) determines the net carrier overhead for each datagram, including any omitted prefix. TCP/IP,
+TLS, and WebSocket overhead depends on IP family, TCP options, record boundaries, and write coalescing. WireHop does not
+modify the WireGuard interface MTU.
 
 The WireGuard interface MTU must account for WireGuard, IP, and UDP overhead on every actual UDP leg, including the
 server-to-target path. Carrier framing is removed before UDP delivery and does not reduce that UDP path's payload
@@ -2529,10 +2548,9 @@ need only the base. Tiny control contents use the same two-byte base, trading on
 the smaller MTU envelope. Data metadata remains stateless across frames and carrier generations, allowing duplicate and
 migrated packets to keep their original identities and deadlines without resetting a decoder dictionary.
 
-Fixed-width 64-bit metadata would remove variable-integer decoding at the cost of larger ordinary packets and
-keepalives. Deltas against the previous frame would require carrier-local predecessor state and separate encoding when a
-packet moves to another lane. Stateless bounded metadata keeps loss recovery, generation replacement, and cross-lane
-copies independent of an earlier frame's decoded values.
+The Data layout byte locates both integers and the datagram without scanning continuation bits. Whole-byte widths retain
+the full packet ID and deadline range while keeping ordinary frames small. Deltas against a previous frame would tie
+decoding to carrier-local state and require new size accounting when a packet moves to another lane.
 
 Direction-local packet IDs identify duplicates independently of WireGuard receiver indices, counters, and key lifetimes.
 The same identity scheme covers transport data, handshakes, and cookie replies. A lane-local implicit sequence cannot

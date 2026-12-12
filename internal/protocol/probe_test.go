@@ -16,7 +16,7 @@ func TestDataCapacityProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := ParseData(frame)
+	decoded, err := ConsumeData(frame)
 	if err != nil || decoded.PacketID != 0 || decoded.DeadlineMicros != 0 || !bytes.Equal(decoded.Payload, padding) {
 		t.Fatalf("probe round trip = %+v, %v", decoded, err)
 	}

@@ -86,6 +86,64 @@ func (c *fragmentedReadConn) Read(buffer []byte) (int, error) {
 
 func (*fragmentedReadConn) SetReadDeadline(time.Time) error { return nil }
 
+func TestReadCarrierFrames(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		size  int
+		limit int
+	}{
+		{name: "SplitBaseHeader", size: 32, limit: 1},
+		{name: "SplitExtension", size: 2048, limit: 2},
+		{name: "SplitPayloadWithFollower", size: 1452, limit: 730},
+		{name: "ExactBuffer", size: streamReadBufferSize - 3, limit: 8192},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first := protocol.Frame{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0x96}, tt.size)}
+			follower := protocol.Frame{Type: protocol.FramePing, Payload: []byte{1}}
+			encoded, err := protocol.MarshalFrame(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size := len(encoded)
+			for range 3 {
+				encoded, err = protocol.AppendFrame(encoded, follower)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			input := &fragmentedReadConn{input: bytes.NewReader(encoded), limit: tt.limit}
+			reader := bufio.NewReaderSize(input, streamReadBufferSize)
+			buffer, err := reader.Peek(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Save the address before refilling. The buffered bytes themselves may change.
+			payloadStart := &buffer[:cap(buffer)][size-tt.size]
+			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			count, err := readCarrierFrames(reader, frames[:])
+			if err != nil || count == 0 || !reflect.DeepEqual(frames[0], first) {
+				t.Fatalf("fragmented frame = %d frames, %v", count, err)
+			}
+			if &frames[0].Payload[0] != payloadStart {
+				t.Fatal("fragmented frame did not borrow the read buffer")
+			}
+			reads := (size + tt.limit - 1) / tt.limit
+			if input.reads != reads {
+				t.Fatalf("underlying reads = %d, want %d", input.reads, reads)
+			}
+			want := 1 + (reads*tt.limit-size)/protocol.FrameSize(len(follower.Payload))
+			if count != want {
+				t.Fatalf("batch size = %d, want %d", count, want)
+			}
+			for _, frame := range frames[1:count] {
+				if !reflect.DeepEqual(frame, follower) {
+					t.Fatalf("buffered follower = %#v, want %#v", frame, follower)
+				}
+			}
+		})
+	}
+}
+
 type deadlineReadConn struct {
 	*fragmentedReadConn
 	deadline time.Time
@@ -463,15 +521,15 @@ func TestReadFramesMalformedTail(t *testing.T) {
 	}
 }
 
-func TestStreamConnLargeFrameFallback(t *testing.T) {
+func TestStreamConnLargeFrameBatch(t *testing.T) {
 	for _, tt := range []struct {
-		name  string
-		size  int
-		mixed bool
+		name       string
+		size       int
+		firstBatch int
 	}{
-		{name: "BufferBoundary", size: streamReadBufferSize, mixed: true},
-		{name: "BeyondBuffer", size: 40_000, mixed: true},
-		{name: "MaximumContent", size: protocol.MaxFrameContentSize},
+		{name: "BufferBoundary", size: streamReadBufferSize, firstBatch: 1},
+		{name: "BeyondBuffer", size: 40_000, firstBatch: 3},
+		{name: "MaximumContent", size: protocol.MaxFrameContentSize, firstBatch: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			left, right := net.Pipe()
@@ -495,8 +553,8 @@ func TestStreamConnLargeFrameFallback(t *testing.T) {
 				if err != nil || count == 0 || offset+count > len(want) || !reflect.DeepEqual(frames[:count], want[offset:offset+count]) {
 					t.Fatalf("large-frame batch at %d: %d frames, %v", offset, count, err)
 				}
-				if offset == 0 && tt.mixed && count != len(want) {
-					t.Fatalf("owned and borrowed batch contains %d frames, want %d", count, len(want))
+				if offset == 0 && count != tt.firstBatch {
+					t.Fatalf("first batch contains %d frames, want %d", count, tt.firstBatch)
 				}
 				offset += count
 			}

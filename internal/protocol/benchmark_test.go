@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/binary"
 	"strings"
 	"testing"
 
@@ -112,10 +114,12 @@ func BenchmarkDataCodec(b *testing.B) {
 		packetID uint64
 		deadline uint64
 		size     int
+		reserved byte
 	}{
 		{name: "Startup", packetID: 1, deadline: 5_000_000, size: 32},
 		{name: "Small", packetID: 1_000_000_000, deadline: 864_005_000_000, size: 32},
 		{name: "MTU", packetID: 1_000_000_000, deadline: 864_005_000_000, size: 1452},
+		{name: "Reserved", packetID: 1_000_000_000, deadline: 864_005_000_000, size: 1452, reserved: 1},
 		{name: "LongSession", packetID: 8_640_000_000, deadline: 6_048_005_000_000, size: 1452},
 	} {
 		data := Data{
@@ -124,6 +128,7 @@ func BenchmarkDataCodec(b *testing.B) {
 			Payload:        make([]byte, tt.size),
 		}
 		data.Payload[0] = 4
+		data.Payload[1] = tt.reserved
 		b.Run("Append/"+tt.name, func(b *testing.B) {
 			buffer := make([]byte, 0, MaxEncodedFrameSize)
 			b.ReportAllocs()
@@ -143,10 +148,14 @@ func BenchmarkDataCodec(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
+			// Refresh the word consumed by in-place header restoration on each iteration.
+			word := frame.Payload[len(frame.Payload)-tt.size:]
+			original := binary.LittleEndian.Uint32(word)
 			b.ReportAllocs()
 			b.SetBytes(int64(tt.size))
 			for b.Loop() {
-				if _, err := ParseData(frame); err != nil {
+				binary.LittleEndian.PutUint32(word, original)
+				if _, err := ConsumeData(frame); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -154,64 +163,21 @@ func BenchmarkDataCodec(b *testing.B) {
 	}
 }
 
-func BenchmarkFrameReader(b *testing.B) {
+func BenchmarkReadBufferedFrame(b *testing.B) {
 	encoded, err := MarshalFrame(Frame{Type: FrameDeliveryReport, Payload: make([]byte, 1420)})
 	if err != nil {
 		b.Fatal(err)
 	}
-	reader := bytes.NewReader(encoded)
-	frameReader := FrameReader{content: make([]byte, 0, 1420)}
+	source := bytes.NewReader(encoded)
+	reader := bufio.NewReader(source)
 	b.ReportAllocs()
 	b.SetBytes(1420)
 	for b.Loop() {
-		reader.Reset(encoded)
-		benchmarkFrameSink, err = frameReader.Read(reader)
+		source.Reset(encoded)
+		reader.Reset(source)
+		benchmarkFrameSink, err = ReadBufferedFrame(reader)
 		if err != nil {
 			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkAppendFrames(b *testing.B) {
-	encoded, err := MarshalFrame(Frame{Type: FrameDeliveryReport, Payload: make([]byte, 1420)})
-	if err != nil {
-		b.Fatal(err)
-	}
-	frames := make([]Frame, 0, 1)
-	b.ReportAllocs()
-	b.SetBytes(1420)
-	for b.Loop() {
-		frames, err = AppendFrames(frames[:0], encoded)
-		if err != nil {
-			b.Fatal(err)
-		}
-		benchmarkFrameSink = frames[0]
-	}
-}
-
-func BenchmarkFrameSequence(b *testing.B) {
-	data := Data{PacketID: 1, DeadlineMicros: 1, Payload: make([]byte, 1420)}
-	size, err := DataFrameSize(data)
-	if err != nil {
-		b.Fatal(err)
-	}
-	encoded := make([]byte, 0, 16*size)
-	for index := range 16 {
-		data.PacketID = uint64(index + 1)
-		encoded, err = AppendDataFrame(encoded, data)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-	b.ReportAllocs()
-	b.SetBytes(int64(len(encoded)))
-	for b.Loop() {
-		sequence, err := ParseFrameSequence(encoded)
-		if err != nil {
-			b.Fatal(err)
-		}
-		for frame, ok := sequence.Next(); ok; frame, ok = sequence.Next() {
-			benchmarkFrameSink = frame
 		}
 	}
 }

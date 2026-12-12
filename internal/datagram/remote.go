@@ -221,11 +221,12 @@ func (e *Remote) WriteBatch(ctx context.Context, payloads [][]byte, deadline tim
 	}
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
+	var destinationBuffer [target.MaxCandidates]netip.AddrPort
 	written := 0
 	for written < len(payloads) {
 		now := time.Now()
-		var destinationBuffer [target.MaxCandidates]netip.AddrPort
-		destinations, err := e.prepareDestinations(payloads[written], destinationBuffer[:0], now)
+		header := wgpacket.Inspect(payloads[written])
+		destinations, err := e.prepareDestinations(header, destinationBuffer[:0], now)
 		if err != nil {
 			return written, err
 		}
@@ -236,26 +237,33 @@ func (e *Remote) WriteBatch(ctx context.Context, payloads [][]byte, deadline tim
 			written++
 			continue
 		}
-		connection, batchConnection := e.socketPair(destinations[0].Addr())
+		peer := destinations[0]
+		connection, batchConnection := e.socketPair(peer.Addr())
 		if connection == nil {
 			e.triggerRefresh()
 			return written, fmt.Errorf("%w: no UDP socket for %s target candidate", ErrDatagramDropped,
-				addressFamily(destinations[0].Addr()))
+				addressFamily(peer.Addr()))
 		}
 		messages := e.writeMessages[:]
-		messages[0] = udpMessage{payload: payloads[written], peer: destinations[0]}
+		messages[0] = udpMessage{payload: payloads[written], peer: peer}
 		count := 1
 		for count < len(messages) && written+count < len(payloads) {
-			var nextBuffer [target.MaxCandidates]netip.AddrPort
-			next, err := e.prepareDestinations(payloads[written+count], nextBuffer[:0], now)
-			if err != nil || len(next) != 1 {
-				break
+			payload := payloads[written+count]
+			nextHeader := wgpacket.Inspect(payload)
+			// Adjacent transport packets for one receiver share the vector's route and socket.
+			if nextHeader.Kind != wgpacket.TransportData || nextHeader != header {
+				next, err := e.prepareDestinations(nextHeader, destinationBuffer[:0], now)
+				if err != nil || len(next) != 1 {
+					break
+				}
+				nextConnection, _ := e.socketPair(next[0].Addr())
+				if nextConnection != connection {
+					break
+				}
+				header = nextHeader
+				peer = next[0]
 			}
-			nextConnection, _ := e.socketPair(next[0].Addr())
-			if nextConnection != connection {
-				break
-			}
-			messages[count] = udpMessage{payload: payloads[written+count], peer: next[0]}
+			messages[count] = udpMessage{payload: payload, peer: peer}
 			count++
 		}
 		if err := connection.SetWriteDeadline(earlierDeadline(ctx, deadline)); err != nil {
@@ -279,8 +287,8 @@ func (e *Remote) WriteBatch(ctx context.Context, payloads [][]byte, deadline tim
 }
 
 // prepareDestinations validates one packet and returns its current target candidates.
-func (e *Remote) prepareDestinations(payload []byte, buffer []netip.AddrPort, now time.Time) ([]netip.AddrPort, error) {
-	header := wgpacket.Inspect(payload)
+func (e *Remote) prepareDestinations(header wgpacket.Header, buffer []netip.AddrPort,
+	now time.Time) ([]netip.AddrPort, error) {
 	if !header.Kind.Accepted() {
 		return nil, fmt.Errorf("write target UDP datagram: unsupported WireGuard packet")
 	}

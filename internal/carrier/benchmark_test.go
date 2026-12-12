@@ -33,7 +33,12 @@ func BenchmarkStreamConnWriteDataBatch(b *testing.B) {
 	stream := NewStreamConn(benchmarkConn{})
 	batch := make([]protocol.Data, 16)
 	for index := range batch {
-		batch[index] = protocol.Data{PacketID: uint64(index + 1), DeadlineMicros: 1, Payload: make([]byte, 1420)}
+		batch[index] = protocol.Data{
+			PacketID:       1_000_000_000 + uint64(index),
+			DeadlineMicros: 864_005_000_000,
+			Payload:        make([]byte, 1420),
+		}
+		batch[index].Payload[0] = 4
 	}
 	if err := stream.WriteDataBatch(context.Background(), batch); err != nil {
 		b.Fatal(err)
@@ -250,6 +255,77 @@ func BenchmarkStreamConnReadBufferedFrames(b *testing.B) {
 				}
 				benchmarkFrameSink = frames[count-1]
 			}
+		})
+	}
+}
+
+func BenchmarkStreamConnReadFragmentedFrame(b *testing.B) {
+	for _, tt := range []struct {
+		name  string
+		size  int
+		count int
+		limit int
+	}{
+		{name: "Complete", size: 1452, count: 1, limit: streamReadBufferSize},
+		{name: "CompleteBatch", size: 1452, count: maximumStreamReadBatchFrames, limit: streamReadBufferSize},
+		{name: "TwoReads", size: 1452, count: 1, limit: 1024},
+		{name: "SmallReads", size: 1452, count: 1, limit: 128},
+		{name: "Large", size: 24 * 1024, count: 1, limit: 16 * 1024},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			encoded, err := protocol.MarshalFrame(protocol.Frame{
+				Type:    protocol.FrameData,
+				Payload: make([]byte, tt.size),
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			encoded = bytes.Repeat(encoded, tt.count)
+			input := &fragmentedReadConn{input: bytes.NewReader(encoded), limit: tt.limit}
+			stream := NewStreamConn(input)
+			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			b.SetBytes(int64(tt.count * tt.size))
+			b.ReportAllocs()
+			for b.Loop() {
+				input.input.Reset(encoded)
+				stream.reader.Reset(input)
+				count, err := stream.ReadFrames(context.Background(), frames[:])
+				if err != nil || count != tt.count {
+					b.Fatalf("read batch = %d, %v", count, err)
+				}
+				benchmarkFrameSink = frames[count-1]
+			}
+		})
+	}
+}
+
+// BenchmarkStreamConnReadContinuous covers partial tails left by earlier batches at each refill.
+func BenchmarkStreamConnReadContinuous(b *testing.B) {
+	const batch = 1024
+	for _, limit := range []int{16 * 1024, streamReadBufferSize} {
+		b.Run(strconv.Itoa(limit), func(b *testing.B) {
+			encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameData, Payload: make([]byte, 1452)})
+			if err != nil {
+				b.Fatal(err)
+			}
+			streamBytes := bytes.Repeat(encoded, batch)
+			source := &fragmentedReadConn{input: bytes.NewReader(streamBytes), limit: limit}
+			stream := NewStreamConn(source)
+			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			b.SetBytes(int64(len(streamBytes)))
+			b.ReportAllocs()
+			for b.Loop() {
+				source.input.Reset(streamBytes)
+				for remaining := batch; remaining > 0; {
+					count, err := stream.ReadFrames(context.Background(), frames[:])
+					if err != nil || count == 0 || count > remaining {
+						b.Fatalf("read batch = %d, %v", count, err)
+					}
+					remaining -= count
+					benchmarkFrameSink = frames[count-1]
+				}
+			}
+			b.ReportMetric(float64(source.reads)/float64(b.N), "reads/op")
 		})
 	}
 }

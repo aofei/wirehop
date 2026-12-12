@@ -341,7 +341,7 @@ func runRTTWindowStorePhase(t *testing.T, lane *scheduledLane, now *time.Time, c
 			payload := make([]byte, len(transmission.packet.Payload)+4096-size)
 			copy(payload, transmission.packet.Payload)
 			transmission.packet.Payload = payload
-			// Increasing the frame-length varint can add one byte after the payload grows.
+			// Growing the payload past the short header limit adds one length byte.
 			size, err = protocol.DataFrameSize(transmission.data())
 			if err != nil {
 				t.Fatal(err)

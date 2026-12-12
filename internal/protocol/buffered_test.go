@@ -94,12 +94,14 @@ func FuzzReadBufferedFrame(f *testing.F) {
 func BenchmarkBufferedDataBatch(b *testing.B) {
 	for _, payloadSize := range []int{32, 1452} {
 		b.Run(strconv.Itoa(payloadSize), func(b *testing.B) {
+			payload := make([]byte, payloadSize)
+			payload[0] = 4
 			var encoded []byte
 			for index := range 16 {
 				var err error
 				encoded, err = AppendDataFrame(encoded, Data{
 					PacketID: 1_000_000_000 + uint64(index), DeadlineMicros: 86_405_000_000,
-					Payload: make([]byte, payloadSize),
+					Payload: payload,
 				})
 				if err != nil {
 					b.Fatal(err)
@@ -119,7 +121,7 @@ func BenchmarkBufferedDataBatch(b *testing.B) {
 					b.Fatalf("buffered batch: %d, %v", count, err)
 				}
 				for _, frame := range frames[:count] {
-					if _, err := ParseData(frame); err != nil {
+					if _, err := ConsumeData(frame); err != nil {
 						b.Fatal(err)
 					}
 					benchmarkFrameSink = frame

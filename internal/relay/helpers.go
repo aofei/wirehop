@@ -31,3 +31,17 @@ func queueResult(ctx context.Context, operation string, err error) error {
 	}
 	return fmt.Errorf("%s: %w", operation, err)
 }
+
+// adjustedRTTMicros excludes peer processing and rounds a quantized zero RTT up to one microsecond.
+// It returns zero for invalid timestamp order or a processing interval longer than the exchange.
+func adjustedRTTMicros(sample clockmap.Sample) uint64 {
+	if sample.LocalReceiveMicros < sample.LocalSendMicros || sample.RemoteSendMicros < sample.RemoteReceiveMicros {
+		return 0
+	}
+	roundTrip := sample.LocalReceiveMicros - sample.LocalSendMicros
+	processing := sample.RemoteSendMicros - sample.RemoteReceiveMicros
+	if processing > roundTrip {
+		return 0
+	}
+	return max(1, roundTrip-processing)
+}

@@ -170,9 +170,7 @@ func newRateRecoveryStore(t *testing.T, now *time.Time, packets, bytes int) *Tra
 func pushRateRecoveryFrame(t *testing.T, store *TransmissionStore, id uint64, size int, deadline time.Time) {
 	t.Helper()
 	transmission := schedulerTransmission(id, wgpacket.TransportData, deadline)
-	metadata := transmission.data()
-	metadata.Payload = nil
-	frame, err := protocol.MarshalData(metadata)
+	frame, err := protocol.MarshalData(transmission.data())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +178,7 @@ func pushRateRecoveryFrame(t *testing.T, store *TransmissionStore, id uint64, si
 	if contentSize >= 2048 {
 		contentSize--
 	}
-	transmission.packet.Payload = make([]byte, contentSize-len(frame.Payload))
+	transmission.packet.Payload = make([]byte, contentSize-len(frame.Payload)+len(transmission.packet.Payload))
 	transmission.packet.Payload[0] = 4
 	if got := dataFrameSize(transmission.data()); got != size {
 		t.Fatalf("encoded frame size = %d, want %d", got, size)

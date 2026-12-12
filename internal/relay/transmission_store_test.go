@@ -1505,6 +1505,10 @@ func assertTransmissionStoreInvariants(t *testing.T, store *TransmissionStore) {
 				t.Fatal("fresh or queued payload was released")
 			}
 			data.Payload = make([]byte, transmission.payloadBytes)
+			// The transport fixtures all use the compact zero-reserved prefix.
+			if transmission.packet.Kind == wgpacket.TransportData {
+				data.Payload[0] = 4
+			}
 		} else if len(data.Payload) != int(transmission.payloadBytes) {
 			t.Fatal("retained payload size differs from its descriptor")
 		}

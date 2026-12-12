@@ -98,138 +98,44 @@ func TestAppendFrame(t *testing.T) {
 	}
 }
 
-func TestAppendFrames(t *testing.T) {
-	prefix := Frame{Type: FramePing, Payload: []byte{9}}
-	encoded, err := MarshalFrame(Frame{Type: FrameDeliveryReport, Payload: []byte{1, 2}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frames, err := AppendFrames([]Frame{prefix}, encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(frames) != 2 || !reflect.DeepEqual(frames[0], prefix) || frames[1].Type != FrameDeliveryReport ||
-		!bytes.Equal(frames[1].Payload, []byte{1, 2}) {
-		t.Fatalf("AppendFrames() = %#v", frames)
-	}
-	frames, err = AppendFrames(frames[:1], []byte{0x80})
-	if !errors.Is(err, ErrTrailingFrameData) || len(frames) != 1 || !reflect.DeepEqual(frames[0], prefix) {
-		t.Fatalf("AppendFrames() after invalid message = %#v, %v", frames, err)
-	}
-}
-
-func TestFrameSequence(t *testing.T) {
-	first := Frame{Type: FramePing, Payload: []byte{1}}
-	second := Frame{Type: FrameDeliveryReport, Payload: []byte{2, 3}}
-	message, err := AppendFrame(nil, first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	message, err = AppendFrame(message, second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequence, err := ParseFrameSequence(message)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []Frame{first, second} {
-		got, ok := sequence.Next()
-		if !ok || !reflect.DeepEqual(got, want) {
-			t.Fatalf("Next() = %#v, %t, want %#v, true", got, ok, want)
-		}
-	}
-	if got, ok := sequence.Next(); ok || got.Type != 0 || got.Payload != nil {
-		t.Fatalf("final Next() = %#v, %t", got, ok)
-	}
-
-	malformed := append(append([]byte(nil), message...), 0x80)
-	if _, err := ParseFrameSequence(malformed); !errors.Is(err, ErrTrailingFrameData) {
-		t.Fatalf("ParseFrameSequence() error = %v, want %v", err, ErrTrailingFrameData)
-	}
-}
-
-func TestFrameSequenceValidationAllocations(t *testing.T) {
-	frame, err := MarshalFrame(Frame{Type: FramePing})
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := make([]byte, 0, MaxEncodedFrameSize)
-	for len(message)+len(frame) <= cap(message) {
-		message = append(message, frame...)
-	}
-	allocations := testing.AllocsPerRun(100, func() {
-		sequence, err := ParseFrameSequence(message)
-		if err != nil {
-			panic(err)
-		}
-		for _, ok := sequence.Next(); ok; _, ok = sequence.Next() {
-		}
-	})
-	if allocations != 0 {
-		t.Fatalf("frame sequence allocations = %v, want 0", allocations)
-	}
-}
-
-func TestFrameReaderReusesBuffer(t *testing.T) {
-	first, err := MarshalFrame(Frame{Type: FrameDeliveryReport, Payload: []byte{1, 2, 3, 4}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := MarshalFrame(Frame{Type: FramePing, Payload: []byte{5, 6}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader := bytes.NewReader(append(first, second...))
-	var frameReader FrameReader
-	firstFrame, err := frameReader.Read(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstByte := &firstFrame.Payload[0]
-	frame, err := frameReader.Read(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if &frame.Payload[0] != firstByte || !bytes.Equal(frame.Payload, []byte{5, 6}) {
-		t.Fatalf("reused frame = %#v, capacity %d", frame, cap(frameReader.content))
-	}
-}
-
-func TestFrameReaderReleasesLargeBuffer(t *testing.T) {
-	large, err := MarshalFrame(Frame{
-		Type: FrameData, Payload: make([]byte, maximumRetainedFrameContentCapacity+1),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	small, err := MarshalFrame(Frame{Type: FramePing, Payload: []byte{1}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader := bytes.NewReader(append(large, small...))
-	var frameReader FrameReader
-	frame, err := frameReader.Read(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(frame.Payload) != maximumRetainedFrameContentCapacity+1 ||
-		cap(frameReader.content) <= maximumRetainedFrameContentCapacity {
-		t.Fatalf("large frame payload length = %d, buffer capacity = %d", len(frame.Payload), cap(frameReader.content))
-	}
-	frame, err = frameReader.Read(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(frame.Payload, []byte{1}) || cap(frameReader.content) > maximumRetainedFrameContentCapacity {
-		t.Fatalf("small frame = %#v, buffer capacity = %d", frame, cap(frameReader.content))
-	}
-	reader = bytes.NewReader(large)
-	if _, err := frameReader.Read(reader); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := frameReader.Read(reader); !errors.Is(err, io.EOF) || cap(frameReader.content) != 0 {
-		t.Fatalf("EOF retained large payload: error %v, capacity %d", err, cap(frameReader.content))
+func TestReadBufferedFrameStorage(t *testing.T) {
+	const capacity = 32 * 1024
+	for _, size := range []int{capacity - 3, capacity - 2, capacity - 1, capacity, capacity + 1, MaxFrameContentSize} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			payload := bytes.Repeat([]byte{0xa5}, size)
+			encoded, err := MarshalFrame(Frame{Type: FrameData, Payload: payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err = AppendFrame(encoded, Frame{Type: FramePing, Payload: []byte{1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReaderSize(bytes.NewReader(encoded), capacity)
+			buffer, err := reader.Peek(capacity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// When only the body fits, discarding the header lets the refill move it to the front.
+			start := &buffer[0]
+			if FrameSize(size) <= capacity {
+				start = &buffer[3]
+			}
+			frame, err := ReadBufferedFrame(reader)
+			if err != nil || frame.Type != FrameData || !bytes.Equal(frame.Payload, payload) {
+				t.Fatalf("read payload of size %d: %v", size, err)
+			}
+			if (&frame.Payload[0] == start) != (size <= capacity) {
+				t.Fatal("unexpected frame storage")
+			}
+			next, err := ReadBufferedFrame(reader)
+			if err != nil || next.Type != FramePing || !bytes.Equal(next.Payload, []byte{1}) {
+				t.Fatalf("following frame = %#v, %v", next, err)
+			}
+			if _, err := ReadBufferedFrame(reader); !errors.Is(err, io.EOF) {
+				t.Fatalf("end of stream = %v", err)
+			}
+		})
 	}
 }
 
@@ -294,6 +200,9 @@ func TestFrameErrors(t *testing.T) {
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("ReadFrame() error = %v, want %v", err, tt.want)
 			}
+			if _, err := ReadBufferedFrame(bufio.NewReader(bytes.NewReader(tt.encoded))); !errors.Is(err, tt.want) {
+				t.Fatalf("ReadBufferedFrame() error = %v, want %v", err, tt.want)
+			}
 		})
 	}
 }
@@ -318,31 +227,32 @@ func TestParseFramesErrors(t *testing.T) {
 }
 
 func TestDataRoundTrip(t *testing.T) {
-	if Version != 1 || MaxFrameContentSize != 65_553 || MaxEncodedFrameSize != 65_556 {
+	if Version != 1 || MaxFrameContentSize != 65_551 || MaxEncodedFrameSize != 65_554 {
 		t.Fatalf("protocol limits = version %d, content %d, encoded %d", Version, MaxFrameContentSize, MaxEncodedFrameSize)
 	}
-	want := Data{PacketID: 11, DeadlineMicros: 123456, Payload: []byte{1, 0, 0, 0, 9}}
+	want := Data{PacketID: 11, DeadlineMicros: 123456, Payload: make([]byte, 32)}
+	copy(want.Payload, []byte{4, 0, 0, 0, 9})
 	frame, err := MarshalData(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame.Type != FrameData || !bytes.Equal(frame.Payload, []byte{11, 124, 1, 0, 0, 0, 9}) {
+	if frame.Type != FrameData || !bytes.Equal(frame.Payload, append([]byte{0xa1, 11, 124, 0}, want.Payload[4:]...)) {
 		t.Fatalf("MarshalData() = %#v", frame)
 	}
 	want.DeadlineMicros = 124000
-	got, err := ParseData(frame)
+	generic, err := MarshalFrame(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ConsumeData(frame)
 	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("ParseData() = %#v, %v, want %#v", got, err, want)
+		t.Fatalf("ConsumeData() = %#v, %v, want %#v", got, err, want)
 	}
 	direct, err := MarshalDataFrame(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	generic, err := MarshalFrame(frame)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(direct, generic) || !bytes.Equal(direct[:2], []byte{0x73, 0}) {
+	if !bytes.Equal(direct, generic) || !bytes.Equal(direct[:2], []byte{0x03, 2}) {
 		t.Fatalf("MarshalDataFrame() = %v, want %v", direct, generic)
 	}
 	if size, err := DataFrameSize(want); err != nil || size != len(direct) {
@@ -351,7 +261,7 @@ func TestDataRoundTrip(t *testing.T) {
 }
 
 func TestDataErrors(t *testing.T) {
-	valid := Data{PacketID: 1, DeadlineMicros: 1}
+	valid := Data{PacketID: 1, DeadlineMicros: 1, Payload: make([]byte, 32)}
 	for _, tt := range []struct {
 		name string
 		edit func(*Data)
@@ -359,6 +269,7 @@ func TestDataErrors(t *testing.T) {
 	}{
 		{name: "ZeroPacketID", edit: func(data *Data) { data.PacketID = 0 }, want: ErrInvalidDataFrame},
 		{name: "ZeroDeadline", edit: func(data *Data) { data.DeadlineMicros = 0 }, want: ErrInvalidDataFrame},
+		{name: "ShortPayload", edit: func(data *Data) { data.Payload = data.Payload[:31] }, want: ErrInvalidDataFrame},
 		{name: "LargePayload", edit: func(data *Data) { data.Payload = make([]byte, MaxPacketSize+1) }, want: ErrInvalidDataFrame},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -383,12 +294,11 @@ func FuzzParseFrames(f *testing.F) {
 	f.Add([]byte{0x15, 0, 1})
 	f.Fuzz(func(t *testing.T, message []byte) {
 		frames, parseErr := ParseFrames(message)
-		reader := bytes.NewReader(message)
-		var decoder FrameReader
+		reader := bufio.NewReader(bytes.NewReader(message))
 		var encoded []byte
 		count := 0
 		for {
-			frame, err := decoder.Read(reader)
+			frame, err := ReadBufferedFrame(reader)
 			if err != nil {
 				if parseErr == nil && (err != io.EOF || count != len(frames)) {
 					t.Fatalf("stream and message decoding differ: count %d, error %v", count, err)
@@ -414,9 +324,9 @@ func FuzzParseFrames(f *testing.F) {
 	})
 }
 
-func FuzzParseData(f *testing.F) {
+func FuzzConsumeData(f *testing.F) {
 	seed, err := MarshalData(Data{
-		PacketID: 1, DeadlineMicros: 1, Payload: []byte{4, 0, 0, 0},
+		PacketID: 1, DeadlineMicros: 1, Payload: append([]byte{4}, make([]byte, 31)...),
 	})
 	if err != nil {
 		f.Fatal(err)
@@ -429,13 +339,13 @@ func FuzzParseData(f *testing.F) {
 	f.Add(probe.Payload)
 	f.Add([]byte(nil))
 	f.Fuzz(func(t *testing.T, payload []byte) {
-		data, err := ParseData(Frame{Type: FrameData, Payload: payload})
+		data, err := ConsumeData(Frame{Type: FrameData, Payload: bytes.Clone(payload)})
 		if err != nil {
 			return
 		}
 		encoded, err := MarshalData(data)
 		if err != nil {
-			t.Fatalf("MarshalData(ParseData()) error = %v", err)
+			t.Fatalf("MarshalData(ConsumeData()) error = %v", err)
 		}
 		if !bytes.Equal(encoded.Payload, payload) {
 			t.Fatal("data-frame round trip changed a valid payload")
@@ -443,7 +353,7 @@ func FuzzParseData(f *testing.F) {
 	})
 }
 
-func TestFrameReaderLengthBoundaries(t *testing.T) {
+func TestReadBufferedFrameLengthBoundaries(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		size   int
@@ -455,7 +365,7 @@ func TestFrameReaderLengthBoundaries(t *testing.T) {
 		{name: "MTU", size: 1452, header: []byte{0xc3, 0x5a}},
 		{name: "TwoByteMaximum", size: 2047, header: []byte{0xf3, 0x7f}},
 		{name: "ThreeBytes", size: 2048, header: []byte{0x03, 0x80, 1}},
-		{name: "Maximum", size: 65553, header: []byte{0x13, 0x81, 0x20}},
+		{name: "Maximum", size: 65551, header: []byte{0xf3, 0x80, 0x20}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := bytes.Repeat([]byte{0xa5}, tt.size)
@@ -467,12 +377,12 @@ func TestFrameReaderLengthBoundaries(t *testing.T) {
 				t.Fatalf("encoded size or header differs from vector: %d, %v", len(encoded), encoded[:len(tt.header)])
 			}
 			stream := iotest.OneByteReader(bytes.NewReader(append(bytes.Clone(encoded), byte(FrameDeliveryReport), 0)))
-			var decoder FrameReader
-			frame, err := decoder.Read(stream)
+			reader := bufio.NewReader(stream)
+			frame, err := ReadBufferedFrame(reader)
 			if err != nil || frame.Type != FrameData || !bytes.Equal(frame.Payload, payload) {
 				t.Fatalf("fragmented frame differs: %v", err)
 			}
-			next, err := decoder.Read(stream)
+			next, err := ReadBufferedFrame(reader)
 			if err != nil || next.Type != FrameDeliveryReport || len(next.Payload) != 0 {
 				t.Fatalf("next frame = %#v, %v", next, err)
 			}
@@ -553,20 +463,16 @@ func TestFrameCanonicalLength(t *testing.T) {
 		{name: "UnknownTypeWithLength", header: []byte{0x8f, 1}, want: ErrInvalidFrameType},
 		{name: "NonminimalZero", header: []byte{0x05, 0x80, 0}, want: ErrInvalidInteger},
 		{name: "NonminimalOne", header: []byte{0x15, 0x80, 0}, want: ErrInvalidInteger},
-		{name: "TooLarge", header: []byte{0x21, 0x81, 0x20}, want: ErrFrameTooLarge},
+		{name: "TooLarge", header: []byte{0x01, 0x81, 0x20}, want: ErrFrameTooLarge},
 		{name: "MaximumExtension", header: []byte{0xf1, 0xff, 0xff}, want: ErrFrameTooLarge},
 		{name: "OversizedMeasurement", header: []byte{0x48, 0x02}, want: ErrFrameTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var decoder FrameReader
-			if _, err := decoder.Read(bytes.NewReader(tt.header)); !errors.Is(err, tt.want) {
-				t.Fatalf("Read() = %v", err)
+			if _, err := ReadFrame(bytes.NewReader(tt.header)); !errors.Is(err, tt.want) {
+				t.Fatalf("ReadFrame() = %v", err)
 			}
-			if cap(decoder.content) != 0 {
-				t.Fatal("malformed length allocated content storage")
-			}
-			if _, err := ParseFrameSequence(tt.header); !errors.Is(err, tt.want) {
-				t.Fatalf("ParseFrameSequence() = %v", err)
+			if _, err := ParseFrames(tt.header); !errors.Is(err, tt.want) {
+				t.Fatalf("ParseFrames() = %v", err)
 			}
 			reader := bufio.NewReader(bytes.NewReader(tt.header))
 			reader.Peek(len(tt.header))
@@ -612,9 +518,9 @@ func TestDataFullWidthAndReusableEncoding(t *testing.T) {
 		payloadSize  int
 		overhead     int
 	}{
-		{name: "Small", id: 1, deadline: 1, payloadSize: 32, overhead: 4},
+		{name: "Small", id: 1, deadline: 1, payloadSize: 32, overhead: 6},
 		{name: "Ordinary", id: 8_640_000_000, deadline: 604_805_000_000, payloadSize: 1452, overhead: 12},
-		{name: "FullWidth", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: MaxPacketSize, overhead: 21},
+		{name: "FullWidth", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: MaxPacketSize, overhead: 19},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			data := Data{PacketID: tt.id, DeadlineMicros: tt.deadline, Payload: bytes.Repeat([]byte{0x96}, tt.payloadSize)}
@@ -631,9 +537,9 @@ func TestDataFullWidthAndReusableEncoding(t *testing.T) {
 				t.Fatalf("ParseFrames() = %v", err)
 			}
 			data.DeadlineMicros = ((data.DeadlineMicros-1)/1000 + 1) * 1000
-			got, err := ParseData(frames[0])
+			got, err := ConsumeData(frames[0])
 			if err != nil || !reflect.DeepEqual(got, data) {
-				t.Fatalf("ParseData() = %#v, %v", got, err)
+				t.Fatalf("ConsumeData() = %#v, %v", got, err)
 			}
 			if len(got.Payload) != 0 && &got.Payload[0] != &frames[0].Payload[len(frames[0].Payload)-len(got.Payload)] {
 				t.Fatal("parsed datagram did not borrow the original payload")
@@ -642,24 +548,88 @@ func TestDataFullWidthAndReusableEncoding(t *testing.T) {
 	}
 }
 
-func TestParseDataMalformedIntegers(t *testing.T) {
-	for _, payload := range [][]byte{
-		nil, {1}, {0x81, 0, 1}, {1, 0x81, 0}, {1, 0x80},
-		{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 1},
-	} {
-		if _, err := ParseData(Frame{Type: FrameData, Payload: payload}); !errors.Is(err, ErrInvalidDataFrame) {
-			t.Fatalf("ParseData(%v) = %v", payload, err)
+func TestConsumeData(t *testing.T) {
+	t.Run("Widths", func(t *testing.T) {
+		for idBytes := 1; idBytes <= 8; idBytes++ {
+			for timeBytes := 2; timeBytes <= 7; timeBytes++ {
+				for _, reserved := range []byte{0, 1} {
+					packet := bytes.Repeat([]byte{0xff}, 32)
+					copy(packet, []byte{4, 0, 0, reserved})
+					data := Data{
+						PacketID:       1 << (8 * (idBytes - 1)),
+						DeadlineMicros: 1000 << (8 * (timeBytes - 1)),
+						Payload:        packet,
+					}
+					frame, err := MarshalData(data)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tag := byte(timeBytes<<4 | idBytes)
+					omitted := 0
+					if reserved == 0 {
+						tag |= 0x80
+						omitted = 4
+					}
+					want := make([]byte, 1+idBytes+timeBytes)
+					want[0], want[idBytes], want[idBytes+timeBytes] = tag, 1, 1
+					want = append(want, packet[omitted:]...)
+					if !bytes.Equal(frame.Payload, want) {
+						t.Fatalf("tag %x encoded %x, want %x", tag, frame.Payload, want)
+					}
+					got, err := ConsumeData(frame)
+					if err != nil || !reflect.DeepEqual(got, data) {
+						t.Fatalf("tag %x decoded %+v, %v, want %+v", tag, got, err, data)
+					}
+					if &got.Payload[0] != &frame.Payload[len(want)-len(packet)] {
+						t.Fatalf("tag %x copied the datagram", tag)
+					}
+				}
+			}
 		}
+	})
+
+	packet := make([]byte, 32)
+	packet[0] = 4
+	for _, tt := range []struct {
+		name    string
+		header  []byte
+		payload []byte
+	}{
+		{name: "Empty"},
+		{name: "ZeroIDWidth", header: []byte{0xa0, 1, 0}, payload: packet},
+		{name: "OversizedIDWidth", header: []byte{0xa9, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0}, payload: packet[4:]},
+		{name: "ShortDeadlineWidth", header: []byte{0x91, 1, 1}, payload: packet},
+		{name: "ZeroID", header: []byte{0xa1, 0, 1, 0}, payload: packet[4:]},
+		{name: "ZeroDeadline", header: []byte{0xa1, 1, 0, 0}, payload: packet[4:]},
+		{name: "NonminimalID", header: []byte{0xa2, 1, 0, 1, 0}, payload: packet[4:]},
+		{name: "NonminimalDeadline", header: []byte{0xb1, 1, 1, 1, 0}, payload: packet[4:]},
+		{name: "ExplicitCompactPrefix", header: []byte{0x21, 1, 1, 0}, payload: packet},
+		{name: "ShortDatagram", header: []byte{0x21, 1, 1, 0}, payload: make([]byte, 31)},
+		{name: "ShortCompactDatagram", header: []byte{0xa1, 1, 1, 0}, payload: packet[5:]},
+		{name: "OversizedCompactDatagram", header: []byte{0xa1, 1, 1, 0}, payload: make([]byte, MaxPacketSize-3)},
+		{name: "NonzeroProbeMarker", header: []byte{0, 1}, payload: make([]byte, ProbePayloadSize)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := append(tt.header, tt.payload...)
+			before := bytes.Clone(payload)
+			if _, err := ConsumeData(Frame{Type: FrameData, Payload: payload}); !errors.Is(err, ErrInvalidDataFrame) {
+				t.Fatalf("ConsumeData() error = %v, want %v", err, ErrInvalidDataFrame)
+			}
+			if !bytes.Equal(payload, before) {
+				t.Fatal("rejected payload was modified")
+			}
+		})
 	}
 }
 
 func TestAppendOverlappingPayload(t *testing.T) {
-	wideMetadata := binary.AppendUvarint(nil, math.MaxUint64)
-	wideMetadata = binary.AppendUvarint(wideMetadata, math.MaxUint64/1000)
+	wideMetadata := binary.LittleEndian.AppendUint64([]byte{0x78}, math.MaxUint64)
+	wideMetadata = binary.LittleEndian.AppendUint64(wideMetadata, math.MaxUint64/1000)[:16]
 	for _, tt := range []struct {
 		name      string
 		frameType FrameType
 		metadata  []byte
+		omitted   int
 		sizes     []int
 		append    func([]byte, []byte) ([]byte, error)
 	}{
@@ -667,12 +637,17 @@ func TestAppendOverlappingPayload(t *testing.T) {
 			append: func(destination, payload []byte) ([]byte, error) {
 				return AppendFrame(destination, Frame{Type: FrameDeliveryReport, Payload: payload})
 			}},
-		{name: "Data", frameType: FrameData, metadata: []byte{1, 1}, sizes: []int{0, 5, 6, 2045, 2046, MaxPacketSize},
+		{name: "Data", frameType: FrameData, metadata: []byte{0x21, 1, 1, 0}, sizes: []int{32, 2043, 2044, MaxPacketSize},
+			append: func(destination, payload []byte) ([]byte, error) {
+				return AppendDataFrame(destination, Data{PacketID: 1, DeadlineMicros: 2, Payload: payload})
+			}},
+		{name: "CompactData", frameType: FrameData, metadata: []byte{0xa1, 1, 1, 0}, omitted: 4,
+			sizes: []int{32, 2047, 2048, MaxPacketSize},
 			append: func(destination, payload []byte) ([]byte, error) {
 				return AppendDataFrame(destination, Data{PacketID: 1, DeadlineMicros: 2, Payload: payload})
 			}},
 		{name: "FullWidthData", frameType: FrameData, metadata: wideMetadata,
-			sizes: []int{0, 5, 6, 2029, 2030, MaxPacketSize},
+			sizes: []int{32, 2031, 2032, MaxPacketSize},
 			append: func(destination, payload []byte) ([]byte, error) {
 				return AppendDataFrame(destination, Data{PacketID: math.MaxUint64,
 					DeadlineMicros: math.MaxUint64 - math.MaxUint64%1000, Payload: payload})
@@ -681,7 +656,7 @@ func TestAppendOverlappingPayload(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, size := range tt.sizes {
 				t.Run("Payload"+strconv.Itoa(size), func(t *testing.T) {
-					contentSize := size + len(tt.metadata)
+					contentSize := size + len(tt.metadata) - tt.omitted
 					header := make([]byte, FrameSize(contentSize)-contentSize)
 					putFrameHeader(header, contentSize, tt.frameType)
 					header = append(header, tt.metadata...)
@@ -693,8 +668,11 @@ func TestAppendOverlappingPayload(t *testing.T) {
 									backing[index] = byte(index*17 + 3)
 								}
 								payload := backing[sourceOffset : sourceOffset+size]
+								if tt.omitted != 0 {
+									copy(payload, []byte{4, 0, 0, 0})
+								}
 								want := append(bytes.Clone(backing[:prefixSize]), header...)
-								want = append(want, payload...)
+								want = append(want, payload[tt.omitted:]...)
 								destination := backing[:prefixSize]
 								if grow {
 									destination = destination[:prefixSize:prefixSize]

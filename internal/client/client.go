@@ -838,6 +838,7 @@ func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, g
 		Carrier: accepted.connection, Receiver: receiver, Store: store, Clock: c.config.Clock,
 		Observer: scheduler, LaneID: configured.laneID, Generation: generation,
 		InitialFrames: []protocol.Frame{syncFrame},
+		InitialTiming: &accepted.timing,
 	})
 	if err != nil {
 		return err

@@ -163,13 +163,11 @@ func deliverySampleTransmission(t *testing.T, store *TransmissionStore, packetID
 		deadline = monotime.Time(math.MaxUint64 - math.MaxUint64%protocol.DeadlineResolutionMicros)
 	}
 	transmission := schedulerTransmission(packetID, wgpacket.TransportData, deadline)
-	metadata := transmission.data()
-	metadata.Payload = nil
-	frame, err := protocol.MarshalData(metadata)
+	frame, err := protocol.MarshalData(transmission.data())
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := make([]byte, 4096-3-len(frame.Payload))
+	payload := make([]byte, 4096-3-len(frame.Payload)+len(transmission.packet.Payload))
 	copy(payload, transmission.packet.Payload)
 	transmission.packet.Payload = payload
 	return transmission

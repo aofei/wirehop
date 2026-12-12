@@ -1,6 +1,7 @@
 package datagram
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -182,6 +183,55 @@ func TestRemoteReadBatchCancellation(t *testing.T) {
 			}
 			packets[0].Release()
 		})
+	}
+}
+
+func TestRemoteWriteBatch(t *testing.T) {
+	first, third := listenCandidatePair(t)
+	second := listenUDP(t)
+	firstAddress := first.LocalAddr().(*net.UDPAddr).AddrPort()
+	secondAddress := second.LocalAddr().(*net.UDPAddr).AddrPort()
+	thirdAddress := third.LocalAddr().(*net.UDPAddr).AddrPort()
+	ipv4, ipv6 := listenCandidatePair(t)
+	remote := &Remote{
+		sockets: [2]*net.UDPConn{ipv4, ipv6},
+		current: firstAddress,
+		handshakeRoutes: map[uint32]targetRoute{
+			1: {address: secondAddress},
+		},
+		transportRoutes: map[uint32]targetRoute{
+			1: {address: firstAddress},
+			2: {address: secondAddress},
+			3: {address: thirdAddress},
+		},
+	}
+	payloads := [][]byte{
+		indexedWireGuardPacket(4, 32, 0, 1),
+		indexedWireGuardPacket(4, 160, 0, 1),
+		indexedWireGuardPacket(3, 64, 0, 1),
+		indexedWireGuardPacket(4, 80, 0, 1),
+		indexedWireGuardPacket(4, 48, 0, 2),
+		indexedWireGuardPacket(4, 64, 0, 2),
+		indexedWireGuardPacket(4, 32, 0, 3),
+		indexedWireGuardPacket(4, 48, 0, 3),
+		indexedWireGuardPacket(4, 31, 0, 3),
+	}
+	count, err := remote.WriteBatch(t.Context(), payloads, time.Time{})
+	if count != len(payloads)-1 || err == nil {
+		t.Fatalf("WriteBatch() = %d, %v, want valid prefix and error", count, err)
+	}
+	for index, peer := range []*net.UDPConn{first, first, second, first, second, second, third, third} {
+		if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var buffer [256]byte
+		n, err := peer.Read(buffer[:])
+		if err != nil || !bytes.Equal(buffer[:n], payloads[index]) {
+			t.Fatalf("packet %d = %x, %v, want %x", index, buffer[:n], err, payloads[index])
+		}
+	}
+	if remote.current != thirdAddress || !remote.transportRoutes[3].confirmed {
+		t.Fatal("last transport route was not confirmed")
 	}
 }
 

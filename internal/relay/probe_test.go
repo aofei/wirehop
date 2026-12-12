@@ -395,7 +395,7 @@ func FuzzLaneReadDataBatch(f *testing.F) {
 			wantError = ErrCounterExhausted
 		}
 		beforePackets, beforeBytes := lane.progress.dataFrames, lane.progress.dataBytes
-		if err := lane.readDataBatch(t.Context(), frames); !errors.Is(err, wantError) {
+		if err := lane.readDataBatch(t.Context(), cloneDataFrames(frames)); !errors.Is(err, wantError) {
 			t.Fatalf("mixed batch error = %v, want %v", err, wantError)
 		}
 		if wantError != nil {
@@ -1065,7 +1065,7 @@ func TestLaneWriteDataBatchBudget(t *testing.T) {
 				t.Fatalf("writer committed %d frames, want %d", len(frames), tt.want)
 			}
 			for index, frame := range frames {
-				data, err := protocol.ParseData(frame)
+				data, err := protocol.ConsumeData(frame)
 				if err != nil || data.PacketID != uint64(index+1) || len(data.Payload) != 1452 {
 					t.Fatalf("writer changed frame identity or payload: %+v, %v", data, err)
 				}
@@ -1106,7 +1106,7 @@ func TestLaneWriteDataBatchBudget(t *testing.T) {
 				t.Fatalf("budget %d committed %d frames, want %d", step.budget, len(frames), step.want)
 			}
 			for _, frame := range frames {
-				data, err := protocol.ParseData(frame)
+				data, err := protocol.ConsumeData(frame)
 				if err != nil || data.PacketID != next || len(data.Payload) != 1452 {
 					t.Fatalf("budget %d changed frame %d: %+v, %v", step.budget, next, data, err)
 				}

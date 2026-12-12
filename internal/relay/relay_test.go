@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -715,6 +716,7 @@ func TestLaneReadDataBatch(t *testing.T) {
 			}
 			var frames [datagram.MaximumBatchSize]protocol.Frame
 			var bytes uint64
+			var firstPacket protocol.Data
 			for index := range frames {
 				packet := protocol.Data{
 					PacketID: uint64(index + 1), DeadlineMicros: 1_000_000,
@@ -733,10 +735,13 @@ func TestLaneReadDataBatch(t *testing.T) {
 				if test.widePacketID {
 					packet.PacketID += 1 << 63
 				}
+				if index == 0 {
+					firstPacket = packet
+				}
 				if index == len(frames)-1 {
 					switch test.kind {
 					case "packet":
-						packet.Payload = []byte{0}
+						packet.Payload[0] = 0
 					case "deadline":
 						packet.DeadlineMicros = protocol.MaxPacketLifetimeMicros + 2_000_000
 					}
@@ -757,7 +762,7 @@ func TestLaneReadDataBatch(t *testing.T) {
 			}
 			if test.kind == "integer" {
 				last := &frames[len(frames)-1]
-				last.Payload = append([]byte{0x90, 0}, last.Payload[1:]...)
+				last.Payload = append([]byte{0xa2, last.Payload[1], 0}, last.Payload[2:]...)
 			}
 			if test.kind == "counter" {
 				lane.progress.dataFrames = ^uint64(0) - uint64(len(frames)) + 1
@@ -783,11 +788,7 @@ func TestLaneReadDataBatch(t *testing.T) {
 					if _, changed := lane.progress.reportDelay(time.Now(), time.Second); changed {
 						t.Fatal("rejected batch made the completed prefix reportable again")
 					}
-					packet, err := protocol.ParseData(frames[0])
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := lane.receiver.Deliver(t.Context(), packet); err != nil {
+					if err := lane.receiver.Deliver(t.Context(), firstPacket); err != nil {
 						t.Fatal(err)
 					}
 					if len(endpoint.writes) != 1 {
@@ -872,6 +873,15 @@ func TestLaneReadDataBatchAcknowledgesPrefix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// cloneDataFrames supplies fresh carrier storage for a repeated delivery of the same wire bytes.
+func cloneDataFrames(frames []protocol.Frame) []protocol.Frame {
+	cloned := make([]protocol.Frame, len(frames))
+	for index, frame := range frames {
+		cloned[index] = protocol.Frame{Type: frame.Type, Payload: bytes.Clone(frame.Payload)}
+	}
+	return cloned
 }
 
 func TestLaneReadDataBatchPartialDelivery(t *testing.T) {
@@ -966,7 +976,7 @@ func TestLaneReadDataBatchPartialDelivery(t *testing.T) {
 						frames = append(frames, frame)
 						encodedBytes += uint64(protocol.FrameSize(len(frame.Payload)))
 					}
-					if err := lane.readDataBatch(ctx, frames[:]); !errors.Is(err, test.wantError) ||
+					if err := lane.readDataBatch(ctx, cloneDataFrames(frames)); !errors.Is(err, test.wantError) ||
 						test.wantError != nil && !errors.Is(err, test.failure) {
 						t.Fatalf("partial delivery error = %v, want %v and %v", err, test.wantError, test.failure)
 					}
@@ -981,7 +991,7 @@ func TestLaneReadDataBatchPartialDelivery(t *testing.T) {
 							t.Fatalf("first delivery marker = %d, want %d", payload[4], marker)
 						}
 					}
-					if err := lane.readDataBatch(t.Context(), frames[:]); err != nil {
+					if err := lane.readDataBatch(t.Context(), cloneDataFrames(frames)); err != nil {
 						t.Fatal(err)
 					}
 					if len(endpoint.writes) != len(test.retry) {
@@ -1068,11 +1078,11 @@ func TestLaneReadDataBatchDelivery(t *testing.T) {
 				<-lane.receiver.writeSlot
 			}
 			if test.expired || test.writeFails || test.canceled {
-				packet, err := protocol.ParseData(frames[0])
-				if err != nil {
-					t.Fatal(err)
+				packet := protocol.Data{
+					PacketID:       1,
+					DeadlineMicros: 1_000_000,
+					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				}
-				packet.DeadlineMicros = 1_000_000
 				if err := lane.receiver.Deliver(t.Context(), packet); err != nil {
 					t.Fatal(err)
 				}
@@ -1887,7 +1897,7 @@ func TestLaneProtocolErrorIsPreserved(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- lane.Run(context.Background()) }()
 	frame, err := protocol.MarshalData(protocol.Data{
-		PacketID: 1, DeadlineMicros: 1900, Payload: []byte{0, 0, 0, 0},
+		PacketID: 1, DeadlineMicros: 1900, Payload: make([]byte, 32),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -355,9 +355,11 @@ func BenchmarkSchedulerScheduleCycle(b *testing.B) {
 		name    string
 		lanes   int
 		payload int
+		timed   bool
 	}{
 		{name: "SingleSmall", lanes: 1, payload: 32},
 		{name: "SingleMTU", lanes: 1, payload: 1452},
+		{name: "TimedMTU", lanes: 1, payload: 1452, timed: true},
 		{name: "SixteenSmall", lanes: 16, payload: 32},
 		{name: "SixteenMTU", lanes: 16, payload: 1452},
 	} {
@@ -370,6 +372,16 @@ func BenchmarkSchedulerScheduleCycle(b *testing.B) {
 			deadline := now.Add(time.Second)
 			preferred := protocol.LaneID(1)
 			scheduler := Scheduler{packetID: 1 << 28}
+			var queuedMicros uint64
+			if tt.timed {
+				queue, err := packetqueue.NewWithClock[Packet](store.limits, store.now)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(queue.Close)
+				scheduler.ingress = queue
+				queuedMicros = uint64(now.Add(-time.Millisecond).UnixMicro())
+			}
 			var batch [1]protocol.Data
 			var ownership [1]datagram.Packet
 			var item packetqueue.Item[Packet]
@@ -377,8 +389,12 @@ func BenchmarkSchedulerScheduleCycle(b *testing.B) {
 			b.SetBytes(int64(len(payload)))
 			for b.Loop() {
 				item = packetqueue.Item[Packet]{
-					Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-					Size:  len(payload), Deadline: deadline,
+					Value: Packet{
+						Packet:       datagram.Packet{Kind: wgpacket.TransportData, Payload: payload},
+						queuedMicros: queuedMicros,
+					},
+					Size:     len(payload),
+					Deadline: deadline,
 				}
 				if scheduled, err := scheduler.schedule(lanes, &preferred, &item, now); err != nil || !scheduled {
 					b.Fatalf("schedule() = %t, %v", scheduled, err)

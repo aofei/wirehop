@@ -1015,7 +1015,7 @@ func (s *Scheduler) schedule(lanes map[protocol.LaneID]*scheduledLane, preferred
 		return candidates.available, nil
 	}
 	if s.measurementStarted.IsZero() && !control && !initialKeepalive && item.Value.queuedMicros != 0 && s.transportQueue.drop(
-		now, item.Value.queuedMicros, s.ingress.Bytes(), frameBytes, candidates.lanes[0]) {
+		now, item.Value.queuedMicros, s.ingress.Bytes, frameBytes, candidates.lanes[0]) {
 		item.Release()
 		return true, nil
 	}
@@ -1348,15 +1348,7 @@ func (l *scheduledLane) maybeRefreshTiming(now time.Time, roundTrip uint64) {
 // It returns the validated adjusted RTT, or zero for rejected samples. The scheduler explicitly resets the minimum
 // only after a successful drained timing exchange.
 func (l *scheduledLane) applyTiming(sample clockmap.Sample, revalidated bool) uint64 {
-	if sample.LocalReceiveMicros < sample.LocalSendMicros || sample.RemoteSendMicros < sample.RemoteReceiveMicros {
-		return 0
-	}
-	roundTrip := sample.LocalReceiveMicros - sample.LocalSendMicros
-	processing := sample.RemoteSendMicros - sample.RemoteReceiveMicros
-	if processing > roundTrip {
-		return 0
-	}
-	roundTrip = max(1, roundTrip-processing)
+	roundTrip := adjustedRTTMicros(sample)
 	l.applyRoundTrip(roundTrip, revalidated)
 	return roundTrip
 }

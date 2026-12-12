@@ -65,8 +65,8 @@ func TestLaneWriteDataBatchTLS(t *testing.T) {
 				{name: "MTU", sizes: slices.Repeat([]int{1452}, 16), want: []int{11, 5}},
 				{name: "Small", sizes: slices.Repeat([]int{32}, 16), want: []int{16}},
 				// The first two frames encode to 16384 or 16385 bytes with the IDs and deadlines below.
-				{name: "ExactRecord", sizes: []int{16331, 32, 32}, want: []int{2, 1}},
-				{name: "RecordOverflow", sizes: []int{16332, 32, 32}, want: []int{1, 2}},
+				{name: "ExactRecord", sizes: []int{16339, 32, 32}, want: []int{2, 1}},
+				{name: "RecordOverflow", sizes: []int{16340, 32, 32}, want: []int{1, 2}},
 				{name: "Mixed", sizes: []int{9000, 4000, 3500}, want: []int{2, 1}},
 				{name: "Oversized", sizes: []int{32, 32768, 32}, want: []int{3}},
 				{name: "MaximumDatagram", sizes: []int{protocol.MaxPacketSize, 32}, want: []int{1, 1}},
@@ -175,7 +175,7 @@ func TestLaneWriteDataBatchTLS(t *testing.T) {
 								t.Fatalf("TLS read batch = %d frames, %v, want %d remaining", count, err, want-received)
 							}
 							for _, frame := range frames[:count] {
-								data, err := protocol.ParseData(frame)
+								data, err := protocol.ConsumeData(frame)
 								want := expected[next]
 								if err != nil || data.PacketID != want.PacketID || data.DeadlineMicros != want.DeadlineMicros ||
 									!bytes.Equal(data.Payload, want.Payload) {

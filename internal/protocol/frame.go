@@ -18,8 +18,6 @@ const (
 	MaxFrameContentSize = maximumDataHeaderSize + MaxPacketSize
 	// MaxEncodedFrameSize is the largest valid frame including its common header.
 	MaxEncodedFrameSize = maximumFrameHeaderSize + MaxFrameContentSize
-	// maximumRetainedFrameContentCapacity preserves ordinary packets without retaining exceptional high-water marks.
-	maximumRetainedFrameContentCapacity = 32 * 1024
 )
 
 var (
@@ -68,24 +66,11 @@ func (t FrameType) Valid() bool {
 	return t >= FrameSessionCreated && t <= FrameError
 }
 
-// Frame is one decoded WireHop frame. Callers must treat Payload as read-only and honor the lifetime documented by the
-// decoder that returned it.
+// Frame is one decoded WireHop frame. The decoder determines the payload lifetime. Treat the payload as
+// read-only except when passing an exclusively owned Data frame to [ConsumeData].
 type Frame struct {
 	Type    FrameType
 	Payload []byte
-}
-
-// FrameReader incrementally decodes stream frames with connection-local reusable storage.
-type FrameReader struct {
-	header  [maximumFrameHeaderSize]byte
-	content []byte
-}
-
-// FrameSequence iterates over one completely validated frame sequence without allocating per-frame metadata. The
-// source message must remain unchanged while the sequence or any returned frame is in use.
-type FrameSequence struct {
-	message []byte
-	offset  int
 }
 
 // MarshalFrame returns the typed and length-prefixed binary encoding of frame.
@@ -131,49 +116,72 @@ func putFrameHeader(destination []byte, contentSize int, frameType FrameType) {
 	destination[2] = byte(header >> 15)
 }
 
-// ReadFrame reads one complete typed and length-prefixed frame from reader.
+// ReadFrame reads one complete frame into independent storage.
 func ReadFrame(reader io.Reader) (Frame, error) {
-	var frameReader FrameReader
-	return frameReader.Read(reader)
-}
-
-// Read reads one frame whose payload remains valid until the next Read or Reset call.
-func (r *FrameReader) Read(reader io.Reader) (Frame, error) {
-	r.Reset()
-	if _, err := io.ReadFull(reader, r.header[:2]); err != nil {
+	var header [maximumFrameHeaderSize]byte
+	if _, err := io.ReadFull(reader, header[:2]); err != nil {
 		return Frame{}, err
 	}
-	headerSize := 2
-	if r.header[1]&0x80 != 0 {
-		if _, err := io.ReadFull(reader, r.header[2:3]); err != nil {
-			if errors.Is(err, io.EOF) {
-				err = io.ErrUnexpectedEOF
-			}
-			return Frame{}, err
+	if header[1]&0x80 != 0 {
+		if _, err := io.ReadFull(reader, header[2:]); err != nil {
+			return Frame{}, frameContentError(err)
 		}
-		headerSize++
 	}
-	length, _, err := frameHeader(r.header[:headerSize])
+	length, _, err := frameHeader(header[:])
 	if err != nil {
 		return Frame{}, err
 	}
-	return r.readContent(reader, FrameType(r.header[0]&0x0f), length)
+	return readContent(reader, FrameType(header[0]&0x0f), length)
 }
 
-// readContent reads a validated frame body into reusable connection-local storage.
-func (r *FrameReader) readContent(reader io.Reader, typeID FrameType, length int) (Frame, error) {
-	if cap(r.content) < length {
-		r.content = make([]byte, length)
-	} else {
-		r.content = r.content[:length]
+// ReadBufferedFrame waits for one frame. Its payload borrows the reader's buffer until the next refill or reset
+// unless the payload exceeds the buffer size.
+func ReadBufferedFrame(reader *bufio.Reader) (Frame, error) {
+	header, err := reader.Peek(2)
+	if err == nil && header[1]&0x80 != 0 {
+		header, err = reader.Peek(3)
 	}
-	if _, err := io.ReadFull(reader, r.content); err != nil {
-		if errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF
+	if err != nil {
+		if len(header) > 0 {
+			err = frameContentError(err)
 		}
 		return Frame{}, err
 	}
-	return Frame{Type: typeID, Payload: r.content}, nil
+	length, width, err := frameHeader(header)
+	if err != nil {
+		return Frame{}, err
+	}
+	frameType := FrameType(header[0] & 0x0f)
+	if width+length > reader.Size() {
+		reader.Discard(width)
+		if length > reader.Size() {
+			return readContent(reader, frameType, length)
+		}
+		width = 0
+	}
+	encoded, err := reader.Peek(width + length)
+	if err != nil {
+		return Frame{}, frameContentError(err)
+	}
+	reader.Discard(len(encoded))
+	return Frame{Type: frameType, Payload: encoded[width:]}, nil
+}
+
+// readContent reads a validated frame body into independent storage.
+func readContent(reader io.Reader, frameType FrameType, length int) (Frame, error) {
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		return Frame{}, frameContentError(err)
+	}
+	return Frame{Type: frameType, Payload: payload}, nil
+}
+
+// frameContentError distinguishes a truncated frame from EOF between frames.
+func frameContentError(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // ReadBufferedFrames borrows a complete prefix of up to len(frames) frames without refilling reader. Payloads remain
@@ -210,70 +218,22 @@ func ReadBufferedFrames(reader *bufio.Reader, frames []Frame) (int, error) {
 	return count, err
 }
 
-// Reset invalidates the previous payload and releases exceptional historical capacity while preserving ordinary buffers.
-func (r *FrameReader) Reset() {
-	if cap(r.content) > maximumRetainedFrameContentCapacity {
-		r.content = nil
-	} else {
-		r.content = r.content[:0]
-	}
-}
-
-// ParseFrameSequence validates one complete frame sequence and returns an allocation-free iterator whose frame payloads
-// alias message.
-func ParseFrameSequence(message []byte) (FrameSequence, error) {
-	for remaining := message; len(remaining) > 0; {
-		contentLength, headerSize, err := frameHeader(remaining)
-		if err != nil {
-			return FrameSequence{}, err
-		}
-		encodedLength := headerSize + contentLength
-		if encodedLength > len(remaining) {
-			return FrameSequence{}, ErrTrailingFrameData
-		}
-		remaining = remaining[encodedLength:]
-	}
-	return FrameSequence{message: message}, nil
-}
-
-// Next returns the next frame whose payload aliases the validated message.
-func (s *FrameSequence) Next() (Frame, bool) {
-	if s.offset == len(s.message) {
-		return Frame{}, false
-	}
-	message := s.message[s.offset:]
-	header := uint32(binary.LittleEndian.Uint16(message))
-	headerSize := 2
-	if header&0x8000 != 0 {
-		header = header&0x7fff | uint32(message[2])<<15
-		headerSize = 3
-	}
-	encodedLength := headerSize + int(header>>4)
-	frame := Frame{Type: FrameType(header & 0x0f), Payload: message[headerSize:encodedLength]}
-	s.offset += encodedLength
-	return frame, true
-}
-
 // ParseFrames parses complete frames whose payloads alias message.
 func ParseFrames(message []byte) ([]Frame, error) {
-	frames, err := AppendFrames(nil, message)
-	if err != nil {
-		return nil, err
+	var frames []Frame
+	for len(message) > 0 {
+		contentLength, headerSize, err := frameHeader(message)
+		if err != nil {
+			return nil, err
+		}
+		encodedLength := headerSize + contentLength
+		if encodedLength > len(message) {
+			return nil, ErrTrailingFrameData
+		}
+		frames = append(frames, Frame{Type: FrameType(message[0] & 0x0f), Payload: message[headerSize:encodedLength]})
+		message = message[encodedLength:]
 	}
 	return frames, nil
-}
-
-// AppendFrames appends complete frames whose payloads alias message. On error, it returns destination at its original
-// length.
-func AppendFrames(destination []Frame, message []byte) ([]Frame, error) {
-	sequence, err := ParseFrameSequence(message)
-	if err != nil {
-		return destination, err
-	}
-	for frame, ok := sequence.Next(); ok; frame, ok = sequence.Next() {
-		destination = append(destination, frame)
-	}
-	return destination, nil
 }
 
 // frameHeader validates one bounded header and returns its content length and header size.

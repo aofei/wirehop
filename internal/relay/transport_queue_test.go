@@ -12,6 +12,36 @@ import (
 )
 
 func TestTransportQueueControlDrop(t *testing.T) {
+	backlog := func(bytes int) func() int {
+		return func() int { return bytes }
+	}
+
+	t.Run("ReadBacklogAtTarget", func(t *testing.T) {
+		lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+		now := time.Unix(100, 0)
+		control := transportQueueControl{
+			lane:       protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
+			aboveSince: now.Add(-time.Second),
+			dropping:   true,
+		}
+		reads := 0
+		readBacklog := func() int {
+			reads++
+			return 64 * 1024
+		}
+		queued := uint64(now.Add(-35*time.Millisecond + time.Microsecond).UnixMicro())
+		if control.drop(now, queued, readBacklog, 1500, lane) || reads != 0 {
+			t.Fatal("fresh packet needed a backlog check")
+		}
+		if control.dropping || !control.aboveSince.IsZero() || control.lastDequeue != now || control.packetBytes != 1500 {
+			t.Fatal("fresh packet failed to reset congestion or record its service")
+		}
+		now = now.Add(time.Microsecond)
+		if control.drop(now, queued, readBacklog, 1200, lane) || reads != 1 || control.aboveSince != now {
+			t.Fatal("packet at the target delay did not begin observing the backlog")
+		}
+	})
+
 	t.Run("FeedbackBurstAllowance", func(t *testing.T) {
 		lane := schedulerLaneWithLimits(t, 1, 1, 300_000, 6_250_000,
 			packetqueue.Limits{Packets: 65536, Bytes: 32 << 20})
@@ -20,7 +50,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			lane:       protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
 			aboveSince: now.Add(-2 * time.Second), lastDequeue: now.Add(-time.Millisecond),
 		}
-		if control.drop(now, uint64(now.Add(-25*time.Millisecond).UnixMicro()), 2<<20, 1500, lane) ||
+		if control.drop(now, uint64(now.Add(-25*time.Millisecond).UnixMicro()), backlog(2<<20), 1500, lane) ||
 			!control.aboveSince.IsZero() {
 			t.Fatal("a normal feedback-paced burst inherited persistent congestion")
 		}
@@ -33,12 +63,12 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		start := time.Unix(100, 0)
 		for step := range 13 {
 			now := start.Add(time.Duration(step) * 100 * time.Millisecond)
-			if control.drop(now, uint64(start.Add(-20*time.Millisecond).UnixMicro()), 2<<20, 1500, lane) {
+			if control.drop(now, uint64(start.Add(-20*time.Millisecond).UnixMicro()), backlog(2<<20), 1500, lane) {
 				t.Fatal("a startup burst was dropped before the modeled committed flight could drain")
 			}
 		}
 		now := start.Add(1250 * time.Millisecond)
-		if control.drop(now, uint64(now.UnixMicro()), 0, 1500, lane) || !control.aboveSince.IsZero() {
+		if control.drop(now, uint64(now.UnixMicro()), backlog(0), 1500, lane) || !control.aboveSince.IsZero() {
 			t.Fatal("a drained startup burst left a congestion episode")
 		}
 	})
@@ -49,7 +79,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		start := time.Unix(100, 0)
 		for step := range 51 {
 			now := start.Add(time.Duration(step) * 10 * time.Millisecond)
-			dropped := control.drop(now, uint64(now.Add(-50*time.Millisecond).UnixMicro()), 64*1024, 1500, lane)
+			dropped := control.drop(now, uint64(now.Add(-50*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane)
 			if step < 14 && dropped || step == 14 && !dropped {
 				t.Fatalf("step %d dropped = %t", step, dropped)
 			}
@@ -58,13 +88,13 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			t.Fatal("persistent congestion did not increase the signaling rate")
 		}
 		now := start.Add(510 * time.Millisecond)
-		if control.drop(now, uint64(start.UnixMicro()), minimumDeliveryWindow, 1500, lane) {
+		if control.drop(now, uint64(start.UnixMicro()), backlog(minimumDeliveryWindow), 1500, lane) {
 			t.Fatal("queue control consumed the final useful backlog")
 		}
 		if !control.aboveSince.IsZero() || control.dropping {
 			t.Fatal("draining the queue retained congestion state")
 		}
-		if control.drop(now.Add(time.Millisecond), uint64(start.UnixMicro()), 64*1024, 1500, lane) {
+		if control.drop(now.Add(time.Millisecond), uint64(start.UnixMicro()), backlog(64*1024), 1500, lane) {
 			t.Fatal("a fresh burst inherited the previous congestion episode")
 		}
 	})
@@ -97,12 +127,12 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			start := time.Unix(100, 0)
 			for step := range 100 {
 				now := start.Add(tt.interval * time.Duration(step) / 100)
-				if control.drop(now, uint64(now.Add(-tt.age).UnixMicro()), tt.backlog, tt.frame, lane) {
+				if control.drop(now, uint64(now.Add(-tt.age).UnixMicro()), backlog(tt.backlog), tt.frame, lane) {
 					t.Fatalf("transient queue dropped at step %d", step)
 				}
 			}
 			now := start.Add(tt.interval)
-			if !control.drop(now, uint64(now.Add(-tt.age).UnixMicro()), tt.backlog, tt.frame, lane) {
+			if !control.drop(now, uint64(now.Add(-tt.age).UnixMicro()), backlog(tt.backlog), tt.frame, lane) {
 				t.Fatal("persistent congestion did not signal at the interval boundary")
 			}
 		})
@@ -115,7 +145,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
 			var control transportQueueControl
 			start := time.Unix(100, 0)
-			control.drop(start, uint64(start.Add(-50*time.Millisecond).UnixMicro()), 64*1024, 1500, lane)
+			control.drop(start, uint64(start.Add(-50*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane)
 			now := start.Add(140 * time.Millisecond)
 			queued := uint64(now.Add(-50 * time.Millisecond).UnixMicro())
 			switch change {
@@ -132,7 +162,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			case "ReversedTimestamp":
 				queued = uint64(now.Add(time.Microsecond).UnixMicro())
 			}
-			if control.drop(now, queued, 64*1024, 1500, lane) {
+			if control.drop(now, queued, backlog(64*1024), 1500, lane) {
 				t.Fatal("changed service or a fresh head inherited a congestion drop")
 			}
 		})
@@ -142,8 +172,8 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		lane := schedulerLane(t, 1, 1, math.MaxUint64, 1_250_000)
 		var control transportQueueControl
 		now := time.Unix(100, 0)
-		control.drop(now, uint64(now.Add(-20*time.Millisecond).UnixMicro()), 64*1024, 1500, lane)
-		if control.drop(now.Add(time.Hour), uint64(now.UnixMicro()), 64*1024, 1500, lane) {
+		control.drop(now, uint64(now.Add(-20*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane)
+		if control.drop(now.Add(time.Hour), uint64(now.UnixMicro()), backlog(64*1024), 1500, lane) {
 			t.Fatal("RTT overflow fabricated a short congestion interval")
 		}
 	})
@@ -154,7 +184,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			var control transportQueueControl
 			start := time.Unix(100, 0)
 			queued := uint64(start.Add(-2 * time.Second).UnixMicro())
-			control.drop(start, queued, 64*1024, 1500, lane)
+			control.drop(start, queued, backlog(64*1024), 1500, lane)
 			interval := 2400 * time.Millisecond
 			if scenario == "RTTIncrease" {
 				lane.latestRTTMicros = 1_200_000
@@ -162,10 +192,10 @@ func TestTransportQueueControlDrop(t *testing.T) {
 				lane.deliveryRate = 4000
 				interval = 1500 * time.Millisecond
 			}
-			if control.drop(start.Add(100*time.Millisecond), queued, 64*1024, 1500, lane) {
+			if control.drop(start.Add(100*time.Millisecond), queued, backlog(64*1024), 1500, lane) {
 				t.Fatal("changed path used the previous shorter congestion interval")
 			}
-			if !control.drop(start.Add(interval), queued, 64*1024, 1500, lane) {
+			if !control.drop(start.Add(interval), queued, backlog(64*1024), 1500, lane) {
 				t.Fatal("changed path permanently deferred persistent congestion")
 			}
 		})

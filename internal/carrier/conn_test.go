@@ -71,14 +71,14 @@ func TestStreamConn(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := protocol.Data{
-		PacketID: 1, DeadlineMicros: 1000, Payload: []byte{4, 0, 0, 0, 9},
+		PacketID: 1, DeadlineMicros: 1000, Payload: append([]byte{4, 0, 0, 0, 9}, make([]byte, 27)...),
 	}
 	go func() { writeDone <- left.WriteDataBatch(context.Background(), []protocol.Data{data}) }()
 	frame, err := right.ReadFrame(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := protocol.ParseData(frame)
+	got, err := protocol.ConsumeData(frame)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestWriteDataBatchWithin(t *testing.T) {
 		rightStream.Close()
 	})
 	err := WriteDataBatchWithin(context.Background(), stream, []protocol.Data{{
-		PacketID: 1, DeadlineMicros: 1, Payload: []byte{4, 0, 0, 0},
+		PacketID: 1, DeadlineMicros: 1, Payload: append([]byte{4}, make([]byte, 31)...),
 	}}, time.Millisecond)
 	assertNetworkTimeout(t, err)
 }
@@ -309,7 +309,7 @@ func TestWebSocketConnBoundedWritesPreserveControlFrames(t *testing.T) {
 				defer connection.Close()
 				if tt.data {
 					err = WriteDataBatchWithin(ctx, connection, []protocol.Data{{
-						PacketID: 1, DeadlineMicros: 1, Payload: []byte{4, 0, 0, 0},
+						PacketID: 1, DeadlineMicros: 1, Payload: append([]byte{4}, make([]byte, 31)...),
 					}}, timeout)
 				} else {
 					err = WriteFramesWithin(ctx, connection, []protocol.Frame{{Type: protocol.FramePing}}, timeout)
@@ -364,7 +364,7 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 				var read int
 				read, err = connection.ReadFrames(request.Context(), frames[:len(frames)-count])
 				for index, frame := range frames[:read] {
-					data, parseErr := protocol.ParseData(frame)
+					data, parseErr := protocol.ConsumeData(frame)
 					if parseErr != nil || data.PacketID != math.MaxUint64-uint64(count+index) ||
 						data.DeadlineMicros != math.MaxUint64-math.MaxUint64%protocol.DeadlineResolutionMicros || len(data.Payload) != protocol.MaxPacketSize ||
 						bytes.Count(data.Payload, []byte{byte(count + index + 1)}) != protocol.MaxPacketSize {
@@ -392,8 +392,8 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 			data[index] = protocol.Data{PacketID: math.MaxUint64 - uint64(index), DeadlineMicros: math.MaxUint64 - math.MaxUint64%protocol.DeadlineResolutionMicros,
 				Payload: bytes.Repeat([]byte{byte(index + 1)}, protocol.MaxPacketSize)}
 		}
-		if WebSocketReadLimit != 131_112 {
-			t.Fatalf("message limit = %d, want 131112", WebSocketReadLimit)
+		if WebSocketReadLimit != 131_108 {
+			t.Fatalf("message limit = %d, want 131108", WebSocketReadLimit)
 		}
 		if err := connection.WriteDataBatch(ctx, data[:]); err != nil {
 			t.Fatal(err)
@@ -414,7 +414,7 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 			frame, err := connection.ReadFrame(request.Context())
 			if err == nil {
 				var data protocol.Data
-				data, err = protocol.ParseData(frame)
+				data, err = protocol.ConsumeData(frame)
 				if err == nil && len(data.Payload) != protocol.MaxPacketSize {
 					err = errors.New("large data payload was truncated")
 				}
