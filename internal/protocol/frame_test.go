@@ -233,33 +233,45 @@ func TestFrameReaderReleasesLargeBuffer(t *testing.T) {
 	}
 }
 
-func TestReadBufferedFrame(t *testing.T) {
+func TestReadBufferedFrames(t *testing.T) {
 	encoded, err := MarshalFrame(Frame{Type: FramePing, Payload: []byte{1, 2, 3}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	pair := bytes.Repeat(encoded, 2)
+	malformed := append(bytes.Clone(pair), 0, 0)
 	for _, tt := range []struct {
-		name      string
-		encoded   []byte
-		buffered  int
-		available bool
-		wantErr   error
+		name    string
+		encoded []byte
+		limit   int
+		want    int
+		wantErr error
 	}{
-		{name: "Complete", encoded: encoded, buffered: len(encoded), available: true},
-		{name: "ShortHeader", encoded: encoded[:1], buffered: 1},
-		{name: "ShortContent", encoded: encoded[:len(encoded)-1], buffered: len(encoded) - 1},
-		{name: "TooLarge", encoded: []byte{0x22, 0x81, 0x20}, buffered: 3, wantErr: ErrFrameTooLarge},
+		{name: "EmptyDestination", encoded: pair},
+		{name: "Complete", encoded: pair, limit: 3, want: 2},
+		{name: "ShortHeader", encoded: encoded[:1], limit: 1},
+		{name: "ShortContent", encoded: encoded[:len(encoded)-1], limit: 1},
+		{name: "TooLarge", encoded: []byte{0x22, 0x81, 0x20}, limit: 1, wantErr: ErrFrameTooLarge},
+		{name: "PartialHeaderAfterPrefix", encoded: append(bytes.Clone(pair), 0x01, 0x80), limit: 3, want: 2},
+		{name: "PartialContentAfterPrefix", encoded: pair[:len(pair)-1], limit: 2, want: 1},
+		{name: "InvalidAfterPrefix", encoded: malformed, limit: 3, want: 2, wantErr: ErrInvalidFrameType},
+		{name: "InvalidBeyondLimit", encoded: malformed, limit: 2, want: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			reader := bufio.NewReaderSize(bytes.NewReader(tt.encoded), len(encoded))
-			reader.Peek(tt.buffered)
-			frame, available, err := ReadBufferedFrame(reader)
-			if !errors.Is(err, tt.wantErr) || available != tt.available {
-				t.Fatalf("ReadBufferedFrame() = %#v, %t, %v, want availability %t and error %v", frame, available,
-					err, tt.available, tt.wantErr)
+			reader := bufio.NewReaderSize(bytes.NewReader(tt.encoded), len(tt.encoded))
+			reader.Peek(len(tt.encoded))
+			frames := make([]Frame, tt.limit)
+			count, err := ReadBufferedFrames(reader, frames)
+			if count != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Fatalf("ReadBufferedFrames() = %d, %v, want %d, %v", count, err, tt.want, tt.wantErr)
 			}
-			if available && (frame.Type != FramePing || !bytes.Equal(frame.Payload, []byte{1, 2, 3})) {
-				t.Fatalf("ReadBufferedFrame() frame = %#v", frame)
+			if want := len(tt.encoded) - count*len(encoded); reader.Buffered() != want {
+				t.Fatalf("remaining bytes = %d, want %d", reader.Buffered(), want)
+			}
+			for _, frame := range frames[:count] {
+				if frame.Type != FramePing || !bytes.Equal(frame.Payload, []byte{1, 2, 3}) {
+					t.Fatalf("ReadBufferedFrames() frame = %#v", frame)
+				}
 			}
 		})
 	}
@@ -468,7 +480,7 @@ func TestFrameReaderLengthBoundaries(t *testing.T) {
 	}
 }
 
-func TestReadBufferedFramePartialHeader(t *testing.T) {
+func TestReadBufferedFramesPartialHeader(t *testing.T) {
 	for _, size := range []int{0, 128, 2047, 2048} {
 		t.Run("Content"+strconv.Itoa(size), func(t *testing.T) {
 			encoded, err := MarshalFrame(Frame{Type: FrameData, Payload: make([]byte, size)})
@@ -478,14 +490,15 @@ func TestReadBufferedFramePartialHeader(t *testing.T) {
 			for cut := 0; cut <= len(encoded); cut++ {
 				reader := bufio.NewReaderSize(bytes.NewReader(encoded[:cut]), len(encoded))
 				reader.Peek(cut)
-				frame, ready, err := ReadBufferedFrame(reader)
-				if err != nil || ready != (cut == len(encoded)) {
-					t.Fatalf("cut %d: ready %t, error %v", cut, ready, err)
+				var frames [1]Frame
+				count, err := ReadBufferedFrames(reader, frames[:])
+				if err != nil || (count == 1) != (cut == len(encoded)) {
+					t.Fatalf("cut %d: count %d, error %v", cut, count, err)
 				}
-				if !ready && reader.Buffered() != cut {
+				if count == 0 && reader.Buffered() != cut {
 					t.Fatalf("partial frame consumed bytes at cut %d", cut)
 				}
-				if ready && len(frame.Payload) != size {
+				if count == 1 && len(frames[0].Payload) != size {
 					t.Fatal("complete payload changed")
 				}
 			}
@@ -493,7 +506,7 @@ func TestReadBufferedFramePartialHeader(t *testing.T) {
 	}
 }
 
-func TestReadBufferedFramePreservesBorrowedPrefix(t *testing.T) {
+func TestReadBufferedFramesPreservesBorrowedPrefix(t *testing.T) {
 	want := []Frame{
 		{Type: FrameData, Payload: bytes.Repeat([]byte{0xa5}, 1452)},
 		{Type: FramePing, Payload: bytes.Repeat([]byte{0x5a}, 16)},
@@ -512,18 +525,19 @@ func TestReadBufferedFramePreservesBorrowedPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, ready, err := ReadBufferedFrame(reader)
-	if err != nil || !ready || &first.Payload[0] != &buffered[2] {
-		t.Fatalf("first frame did not borrow buffered content: %t, %v", ready, err)
+	var frames [2]Frame
+	count, err := ReadBufferedFrames(reader, frames[:1])
+	if err != nil || count != 1 || &frames[0].Payload[0] != &buffered[2] {
+		t.Fatalf("first frame did not borrow buffered content: %d, %v", count, err)
 	}
-	second, ready, err := ReadBufferedFrame(reader)
-	if err != nil || !ready {
-		t.Fatalf("second frame: %t, %v", ready, err)
+	count, err = ReadBufferedFrames(reader, frames[1:])
+	if err != nil || count != 1 {
+		t.Fatalf("second frame: %d, %v", count, err)
 	}
-	if _, ready, err := ReadBufferedFrame(reader); err != nil || ready || reader.Buffered() != 2 {
-		t.Fatalf("partial tail: %t, %v, %d bytes", ready, err, reader.Buffered())
+	if count, err := ReadBufferedFrames(reader, frames[:]); err != nil || count != 0 || reader.Buffered() != 2 {
+		t.Fatalf("partial tail: %d, %v, %d bytes", count, err, reader.Buffered())
 	}
-	if !reflect.DeepEqual([]Frame{first, second}, want) {
+	if !reflect.DeepEqual(frames[:], want) {
 		t.Fatal("later buffered operations invalidated the borrowed prefix")
 	}
 }
@@ -556,8 +570,9 @@ func TestFrameCanonicalLength(t *testing.T) {
 			}
 			reader := bufio.NewReader(bytes.NewReader(tt.header))
 			reader.Peek(len(tt.header))
-			if _, _, err := ReadBufferedFrame(reader); !errors.Is(err, tt.want) {
-				t.Fatalf("ReadBufferedFrame() = %v", err)
+			var frames [1]Frame
+			if _, err := ReadBufferedFrames(reader, frames[:]); !errors.Is(err, tt.want) {
+				t.Fatalf("ReadBufferedFrames() = %v", err)
 			}
 		})
 	}

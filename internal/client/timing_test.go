@@ -9,11 +9,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/aofei/wirehop/internal/protocol"
+	"github.com/aofei/wirehop/internal/clockmap"
 	"github.com/aofei/wirehop/internal/relay"
 )
 
-func TestCompleteCreation(t *testing.T) {
+func TestCompleteAdmission(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		receive uint64
@@ -23,13 +23,19 @@ func TestCompleteCreation(t *testing.T) {
 		{name: "ExcessUncertainty", receive: 10_000_003, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, frame, err := completeCreation(1, tt.receive, creationResult{receiveMicros: 1, sendMicros: 1})
+			timing := clockmap.Sample{
+				LocalSendMicros:     1,
+				RemoteReceiveMicros: 1,
+				RemoteSendMicros:    1,
+				LocalReceiveMicros:  tt.receive,
+			}
+			lane, err := completeAdmission(nil, timing)
 			if tt.wantErr {
 				if !errors.Is(err, relay.ErrStaleClockSample) || classifyLaneFailure(err) != failureRetry {
 					t.Fatalf("uncertain admission = %v, want recoverable timing failure", err)
 				}
-			} else if err != nil || frame.Type != protocol.FrameClockSync {
-				t.Fatalf("boundary admission = %v, frame %v", err, frame.Type)
+			} else if err != nil || lane.timing != timing || lane.mapping.UncertaintyMicros != 5_000_000 {
+				t.Fatalf("boundary admission = %+v, %v", lane, err)
 			}
 		})
 	}

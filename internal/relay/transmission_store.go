@@ -366,6 +366,11 @@ func (s *TransmissionStore) pushAt(transmission retainedTransmission, now time.T
 	} else if !transmission.packet.Kind.Accepted() || wgpacket.Classify(transmission.packet.Payload) != transmission.packet.Kind {
 		return ErrInvalidTransmission
 	}
+	return s.pushValidatedAt(transmission, size, now)
+}
+
+// pushValidatedAt admits a transmission whose packet metadata and encoded size have already been validated.
+func (s *TransmissionStore) pushValidatedAt(transmission retainedTransmission, size int, now time.Time) error {
 	transmission.size = uint32(size)
 	transmission.payloadBytes = uint16(len(transmission.packet.Payload))
 	if transmission.budget != nil && transmission.budget != s.budget {

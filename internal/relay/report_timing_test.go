@@ -33,6 +33,51 @@ func (o *reportTimingObserver) RouteDeliveryReport(report protocol.DeliveryRepor
 func TestLaneReport(t *testing.T) {
 	t.Run("IdleAndRetry", testLaneReportIdleAndRetry)
 	t.Run("CompletionAndIdle", testLaneReportCompletionAndIdle)
+	t.Run("ContinuousProgressDuringWrites", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const interval = 10 * time.Millisecond
+			observer := &reportTimingObserver{reports: make(chan pendingTestReport, 1)}
+			lane := &Lane{
+				observer:       observer,
+				laneID:         1,
+				generation:     1,
+				reportInterval: interval,
+				progress:       deliveryProgress{notify: make(chan struct{}, 1)},
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go lane.report(ctx)
+			if err := lane.progress.addData(1, 64); err != nil {
+				t.Fatal(err)
+			}
+			for index := range 3 {
+				synctest.Wait()
+				if len(observer.reports) != 1 {
+					t.Fatal("expected a delivery report")
+				}
+				snapshot := <-observer.reports
+				if snapshot.report.DataFrames != uint64(1+2*index) {
+					t.Fatalf("report = %+v", snapshot.report)
+				}
+				// Both arrivals follow the claimed prefix and precede its write completion.
+				for range 2 {
+					synctest.Sleep(time.Millisecond)
+					if err := lane.progress.addData(1, 64); err != nil {
+						t.Fatal(err)
+					}
+				}
+				snapshot.complete(true)
+				synctest.Wait()
+				synctest.Sleep(interval - time.Millisecond - time.Nanosecond)
+				synctest.Wait()
+				if len(observer.reports) != 0 {
+					t.Fatal("new progress inherited the previous report deadline")
+				}
+				synctest.Sleep(time.Nanosecond)
+			}
+		})
+	})
+
 	t.Run("RoutingRejection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			observer := &reportTimingObserver{reports: make(chan pendingTestReport, 16), rejectFirst: true}

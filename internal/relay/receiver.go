@@ -98,12 +98,17 @@ func (r *Receiver) ValidateDeadline(deadlineMicros uint64) error {
 	return err
 }
 
-// ValidateDeadlines verifies one sender deadline vector against a shared receiver clock sample.
-func (r *Receiver) ValidateDeadlines(deadlines []uint64) error {
+// ValidateDeadlines checks the batch against one mapping and clock sample.
+// Adjacent packets often share a millisecond deadline.
+func (r *Receiver) ValidateDeadlines(data []protocol.Data) error {
 	r.mappingMu.Lock()
 	defer r.mappingMu.Unlock()
 	nowMicros := r.clock.NowMicros()
-	for _, deadlineMicros := range deadlines {
+	for index := range data {
+		deadlineMicros := data[index].DeadlineMicros
+		if index > 0 && deadlineMicros == data[index-1].DeadlineMicros {
+			continue
+		}
 		if _, err := deadlineStatus(r.mapping, nowMicros, deadlineMicros); err != nil {
 			return err
 		}
@@ -218,17 +223,24 @@ func (r *Receiver) writeAcceptedBatch(ctx context.Context, payloads [][]byte, pa
 	for offset < len(payloads) {
 		nowMicros = r.clock.NowMicros()
 		end := offset
+		var expired bool
 		for index := offset; index < len(payloads); index++ {
-			expired, err := deadlineStatus(mapping, nowMicros, deadlines[index])
-			if err != nil {
-				return nowMicros, err
+			if index == offset || deadlines[index] != deadlines[index-1] {
+				var err error
+				expired, err = deadlineStatus(mapping, nowMicros, deadlines[index])
+				if err != nil {
+					return nowMicros, err
+				}
 			}
-			if !expired {
+			if expired {
+				continue
+			}
+			if end != index {
 				payloads[end] = payloads[index]
 				packetIDs[end] = packetIDs[index]
 				deadlines[end] = deadlines[index]
-				end++
 			}
+			end++
 		}
 		payloads = payloads[:end]
 		packetIDs = packetIDs[:end]

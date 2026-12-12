@@ -248,23 +248,32 @@ type creationAttempt struct {
 	generation          uint64
 	nonce               protocol.Nonce
 	unixSeconds         int64
-	monotonicMicros     uint64
 	authenticationClock *authenticationClock
+}
+
+// hello returns the common admission fields for either carrier.
+func (a creationAttempt) hello(mode protocol.HelloMode) protocol.ClientHello {
+	return protocol.ClientHello{
+		Mode:        mode,
+		UnixSeconds: a.unixSeconds,
+		Nonce:       a.nonce,
+		LaneID:      a.laneID,
+		Generation:  a.generation,
+		PathGroupID: a.pathGroupID,
+	}
 }
 
 // creationResult contains authenticated or carrier-protected server admission state.
 type creationResult struct {
 	sessionID     protocol.SessionID
 	sessionSecret protocol.SessionSecret
-	receiveMicros uint64
-	sendMicros    uint64
 }
 
 // acceptedLane is one admitted carrier generation and its clock-bootstrap state.
 type acceptedLane struct {
-	connection   carrier.Conn
-	mapping      clockmap.Mapping
-	initialFrame protocol.Frame
+	connection carrier.Conn
+	mapping    clockmap.Mapping
+	timing     clockmap.Sample
 }
 
 // candidateResult is one completed session admission that has not sent in-session frames.
@@ -609,7 +618,7 @@ func (c *Client) createCandidate(ctx context.Context, index int) candidateResult
 	candidate := candidateResult{index: index, err: err}
 	if err == nil {
 		candidate.accepted, candidate.session, candidate.err = c.openPreparedCreation(
-			attemptContext, configured.spec.URL(), c.newCreationAttempt(configured, 1), connection,
+			attemptContext, configured.spec.URL(), newCreationAttempt(configured, 1), connection,
 		)
 	}
 	if candidate.err != nil && ctx.Err() == nil && errors.Is(attemptContext.Err(), context.DeadlineExceeded) {
@@ -699,12 +708,13 @@ func (c *Client) clearSession() {
 }
 
 // newCreationAttempt generates fresh authentication fields for one stable lane generation.
-func (c *Client) newCreationAttempt(lane clientLane, generation uint64) creationAttempt {
+func newCreationAttempt(lane clientLane, generation uint64) creationAttempt {
 	return creationAttempt{
-		laneID: lane.laneID, pathGroupID: lane.pathGroupID, nonce: protocol.NewNonce(),
-		unixSeconds:         lane.authenticationClock.Unix(),
+		laneID:              lane.laneID,
+		pathGroupID:         lane.pathGroupID,
 		generation:          generation,
-		monotonicMicros:     c.config.Clock.NowMicros(),
+		nonce:               protocol.NewNonce(),
+		unixSeconds:         lane.authenticationClock.Unix(),
 		authenticationClock: lane.authenticationClock,
 	}
 }
@@ -735,7 +745,7 @@ func (c *Client) superviseLane(ctx context.Context, configured clientLane, sessi
 			connection, err := c.prepareLane(preparation, configured.spec)
 			var joined acceptedLane
 			if err == nil {
-				attempt := c.newCreationAttempt(configured, generation)
+				attempt := newCreationAttempt(configured, generation)
 				joined, err = c.openPreparedJoin(preparation, configured.spec.URL(), attempt, session, connection)
 			}
 			if err != nil && errors.Is(context.Cause(preparation), monotime.ErrResumed) {
@@ -759,10 +769,11 @@ func (c *Client) superviseLane(ctx context.Context, configured clientLane, sessi
 				retryAttempt++
 				continue
 			}
+			// The creator installed its mapping before any join could start.
+			receiver.UpdateClock(joined.mapping.Inverse())
 			accepted = &joined
 			attached = true
 		}
-		receiver.UpdateClock(accepted.mapping.Inverse())
 		started := time.Now()
 		result := make(chan error, 1)
 		go func() { result <- c.runLaneGeneration(ctx, configured, generation, *accepted, receiver, scheduler) }()
@@ -809,13 +820,12 @@ func advanceGeneration(generation *uint64) error {
 func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, generation uint64,
 	accepted acceptedLane, receiver *relay.Receiver, scheduler *relay.Scheduler) error {
 	defer accepted.connection.Close()
-	syncFrame, err := protocol.ParseClockSync(accepted.initialFrame)
+	syncFrame, err := protocol.MarshalClockSync(protocol.ClockSync{
+		ClientSendMicros:    accepted.timing.LocalSendMicros,
+		ClientReceiveMicros: accepted.timing.LocalReceiveMicros,
+	})
 	if err != nil {
 		return err
-	}
-	timing := clockmap.Sample{
-		LocalSendMicros: syncFrame.ClientSendMicros, RemoteReceiveMicros: syncFrame.ServerReceiveMicros,
-		RemoteSendMicros: syncFrame.ServerSendMicros, LocalReceiveMicros: syncFrame.ClientReceiveMicros,
 	}
 	store, err := relay.NewTransmissionStoreWithBudget(c.config.LaneLimits, c.retention, c.queue.Now)
 	if err != nil {
@@ -827,14 +837,14 @@ func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, g
 	lane, err := relay.NewLane(relay.LaneConfig{
 		Carrier: accepted.connection, Receiver: receiver, Store: store, Clock: c.config.Clock,
 		Observer: scheduler, LaneID: configured.laneID, Generation: generation,
-		InitialFrames: []protocol.Frame{accepted.initialFrame},
+		InitialFrames: []protocol.Frame{syncFrame},
 	})
 	if err != nil {
 		return err
 	}
 	if err := scheduler.Register(ctx, relay.LaneRegistration{
 		LaneID: configured.laneID, Generation: generation, PathGroupID: configured.pathGroupID, Store: store,
-		InitialTiming: &timing,
+		InitialTiming: &accepted.timing,
 		Abandon:       abandon, SendControl: lane.SendControl,
 		ValidatePingProgress: lane.ValidatePingProgress, SendDeliveryReport: lane.SendDeliveryReport,
 		RequestMeasurement: lane.RequestMeasurement, SendMeasurement: lane.SendMeasurement, MeasurementInitiator: true,
@@ -897,24 +907,19 @@ func (c *Client) prepareLane(ctx context.Context, spec lanespec.Spec) (net.Conn,
 func (c *Client) openPreparedCreation(ctx context.Context, url laneurl.URL, attempt creationAttempt,
 	connection net.Conn) (acceptedLane, creationResult, error) {
 	if url.Scheme().WebSocket() {
-		webSocket, result, mapping, initialFrame, err := c.createWebSocketSession(
-			ctx, url, attempt, connection,
-		)
+		accepted, result, err := c.createWebSocketSession(ctx, url, attempt, connection)
 		if err != nil {
 			connection.Close()
 		}
-		return acceptedLane{connection: webSocket, mapping: mapping, initialFrame: initialFrame}, result, err
+		return accepted, result, err
 	}
 	stopClose := context.AfterFunc(ctx, func() { connection.Close() })
 	defer stopClose()
-	result, mapping, initialFrame, err := c.createRawSession(ctx, connection, attempt)
+	accepted, result, err := c.createRawSession(ctx, connection, attempt)
 	if err != nil {
 		connection.Close()
-		return acceptedLane{}, creationResult{}, err
 	}
-	return acceptedLane{
-		connection: carrier.NewStreamConn(connection), mapping: mapping, initialFrame: initialFrame,
-	}, result, nil
+	return accepted, result, err
 }
 
 // openPreparedJoin authenticates one prepared carrier as an additional or reconnecting generation.
@@ -929,14 +934,11 @@ func (c *Client) openPreparedJoin(ctx context.Context, url laneurl.URL, attempt 
 	}
 	stopClose := context.AfterFunc(ctx, func() { connection.Close() })
 	defer stopClose()
-	mapping, initialFrame, err := c.joinRawSession(ctx, connection, attempt, session)
+	accepted, err := c.joinRawSession(ctx, connection, attempt, session)
 	if err != nil {
 		connection.Close()
-		return acceptedLane{}, err
 	}
-	return acceptedLane{
-		connection: carrier.NewStreamConn(connection), mapping: mapping, initialFrame: initialFrame,
-	}, nil
+	return accepted, err
 }
 
 // dialStream connects and prepares one raw TCP or TLS stream in route-safe order.
@@ -969,76 +971,79 @@ func (c *Client) dialStream(ctx context.Context, spec lanespec.Spec) (net.Conn, 
 
 // createRawSession performs one authenticated raw TCP or TLS creation exchange.
 func (c *Client) createRawSession(ctx context.Context, connection net.Conn,
-	attempt creationAttempt) (creationResult, clockmap.Mapping, protocol.Frame, error) {
-	hello := protocol.ClientHello{
-		Mode: protocol.HelloCreate, UnixSeconds: attempt.unixSeconds, MonotonicMicros: attempt.monotonicMicros,
-		Nonce: attempt.nonce, LaneID: attempt.laneID, Generation: attempt.generation, PathGroupID: attempt.pathGroupID,
-		Target: c.config.Target,
-	}
+	attempt creationAttempt) (acceptedLane, creationResult, error) {
+	hello := attempt.hello(protocol.HelloCreate)
+	hello.Target = c.config.Target
 	if err := protocol.SignClientHello(&hello, c.config.Token); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	if err := connection.SetDeadline(operationDeadline(ctx, c.config.HandshakeTimeout)); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
+	clientSendMicros := c.config.Clock.NowMicros()
 	if err := protocol.WriteClientHello(connection, hello); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	if err := connection.SetReadDeadline(operationDeadline(ctx, netsetup.ResolveTimeout+c.config.HandshakeTimeout)); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	response, err := protocol.ReadServerHello(connection)
 	clientReceiveMicros := c.config.Clock.NowMicros()
 	if err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	if err := protocol.VerifyServerHello(response, c.config.Token); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	if err := observeServerHello(attempt, response); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	if response.Result == protocol.ServerRejected {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, &RejectionError{
+		return acceptedLane{}, creationResult{}, &RejectionError{
 			Code: response.ErrorCode, Class: response.ErrorClass, Scope: response.ErrorScope,
 			Diagnostic: response.Diagnostic,
 		}
 	}
 	if response.Result != protocol.ServerSessionCreated || response.PathGroupID != attempt.pathGroupID {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, ErrUnexpectedServerResponse
+		return acceptedLane{}, creationResult{}, ErrUnexpectedServerResponse
 	}
 	if err := connection.SetDeadline(time.Time{}); err != nil {
-		return creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
-	result := creationResult{
-		sessionID: response.SessionID, sessionSecret: response.SessionSecret,
-		receiveMicros: response.ReceiveMicros, sendMicros: response.SendMicros,
+	lane, err := completeAdmission(carrier.NewStreamConn(connection), clockmap.Sample{
+		LocalSendMicros:     clientSendMicros,
+		RemoteReceiveMicros: response.ReceiveMicros,
+		RemoteSendMicros:    response.SendMicros,
+		LocalReceiveMicros:  clientReceiveMicros,
+	})
+	if err != nil {
+		return acceptedLane{}, creationResult{}, err
 	}
-	mapping, syncFrame, err := completeCreation(attempt.monotonicMicros, clientReceiveMicros, result)
-	return result, mapping, syncFrame, err
+	return lane, creationResult{
+		sessionID:     response.SessionID,
+		sessionSecret: response.SessionSecret,
+	}, nil
 }
 
 // joinRawSession performs one session-secret-authenticated raw stream join.
 func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attempt creationAttempt,
-	session creationResult) (clockmap.Mapping, protocol.Frame, error) {
-	hello := protocol.ClientHello{
-		Mode: protocol.HelloJoin, UnixSeconds: attempt.unixSeconds, MonotonicMicros: attempt.monotonicMicros,
-		Nonce: attempt.nonce, LaneID: attempt.laneID, Generation: attempt.generation,
-		PathGroupID: attempt.pathGroupID, SessionID: session.sessionID,
-	}
+	session creationResult) (acceptedLane, error) {
+	hello := attempt.hello(protocol.HelloJoin)
+	hello.SessionID = session.sessionID
 	if err := protocol.SignClientHello(&hello, session.sessionSecret[:]); err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
 	if err := connection.SetDeadline(operationDeadline(ctx, c.config.HandshakeTimeout)); err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
+	clientSendMicros := c.config.Clock.NowMicros()
 	if err := protocol.WriteClientHello(connection, hello); err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
 	response, err := protocol.ReadServerHello(connection)
 	clientReceiveMicros := c.config.Clock.NowMicros()
 	if err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
 	if err := protocol.VerifyServerHello(response, session.sessionSecret[:]); err != nil {
 		if response.Result == protocol.ServerRejected &&
@@ -1047,14 +1052,14 @@ func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attemp
 			response.ErrorClass == protocol.ErrorSessionGone &&
 			response.ErrorScope == protocol.ErrorScopeSession {
 			if observeErr := observeServerHello(attempt, response); observeErr != nil {
-				return clockmap.Mapping{}, protocol.Frame{}, observeErr
+				return acceptedLane{}, observeErr
 			}
-			return clockmap.Mapping{}, protocol.Frame{}, ErrSessionGone
+			return acceptedLane{}, ErrSessionGone
 		}
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
 	if err := observeServerHello(attempt, response); err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
 	if response.Result == protocol.ServerRejected {
 		rejection := &RejectionError{
@@ -1062,36 +1067,34 @@ func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attemp
 			Diagnostic: response.Diagnostic,
 		}
 		if response.ErrorClass == protocol.ErrorSessionGone {
-			return clockmap.Mapping{}, protocol.Frame{}, fmt.Errorf("%w: %w", ErrSessionGone, rejection)
+			return acceptedLane{}, fmt.Errorf("%w: %w", ErrSessionGone, rejection)
 		}
-		return clockmap.Mapping{}, protocol.Frame{}, rejection
+		return acceptedLane{}, rejection
 	}
 	if response.Result != protocol.ServerLaneAccepted || response.SessionID != session.sessionID ||
 		response.PathGroupID != attempt.pathGroupID {
-		return clockmap.Mapping{}, protocol.Frame{}, ErrUnexpectedServerResponse
+		return acceptedLane{}, ErrUnexpectedServerResponse
 	}
 	if err := connection.SetDeadline(time.Time{}); err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
-	result := creationResult{
-		sessionID:     response.SessionID,
-		receiveMicros: response.ReceiveMicros, sendMicros: response.SendMicros,
-	}
-	return completeCreation(attempt.monotonicMicros, clientReceiveMicros, result)
+	return completeAdmission(carrier.NewStreamConn(connection), clockmap.Sample{
+		LocalSendMicros:     clientSendMicros,
+		RemoteReceiveMicros: response.ReceiveMicros,
+		RemoteSendMicros:    response.SendMicros,
+		LocalReceiveMicros:  clientReceiveMicros,
+	})
 }
 
 // createWebSocketSession performs header admission and reads the session-created frame.
 func (c *Client) createWebSocketSession(ctx context.Context,
 	url laneurl.URL, attempt creationAttempt,
-	prepared net.Conn) (carrier.Conn, creationResult, clockmap.Mapping, protocol.Frame, error) {
-	headers, err := wsheader.Headers(url.EscapedPath(), protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: c.config.Target, LaneID: attempt.laneID,
-		Generation:  attempt.generation,
-		PathGroupID: attempt.pathGroupID, Nonce: attempt.nonce, UnixSeconds: attempt.unixSeconds,
-		MonotonicMicros: attempt.monotonicMicros,
-	}, c.config.Token)
+	prepared net.Conn) (acceptedLane, creationResult, error) {
+	hello := attempt.hello(protocol.HelloCreate)
+	hello.Target = c.config.Target
+	headers, err := wsheader.Headers(url.EscapedPath(), hello, c.config.Token)
 	if err != nil {
-		return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	connection, response, handshakeContext, cancel, clientSendMicros, err := c.dialWebSocket(ctx, url, headers, prepared, netsetup.ResolveTimeout+c.config.HandshakeTimeout)
 	defer cancel()
@@ -1100,16 +1103,16 @@ func (c *Client) createWebSocketSession(ctx context.Context,
 			if rejection := authenticatedWebSocketRejection(
 				response, attempt, c.config.Token, nil,
 			); rejection != nil {
-				return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{}, rejection
+				return acceptedLane{}, creationResult{}, rejection
 			}
 			if permanentHTTPRejection(response.StatusCode) {
-				return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{},
+				return acceptedLane{}, creationResult{},
 					fmt.Errorf("%w: WebSocket admission returned HTTP %d", ErrLaneRejected, response.StatusCode)
 			}
-			return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{},
+			return acceptedLane{}, creationResult{},
 				fmt.Errorf("WebSocket admission returned HTTP %d: %w", response.StatusCode, err)
 		}
-		return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	frameContext, cancelFrame := context.WithTimeout(handshakeContext, c.config.HandshakeTimeout)
 	defer cancelFrame()
@@ -1117,33 +1120,34 @@ func (c *Client) createWebSocketSession(ctx context.Context,
 	clientReceiveMicros := c.config.Clock.NowMicros()
 	if err != nil {
 		connection.Close()
-		return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
 	created, err := protocol.ParseSessionCreated(frame)
 	if err != nil || created.PathGroupID != attempt.pathGroupID {
 		connection.Close()
-		return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{}, ErrUnexpectedServerResponse
+		return acceptedLane{}, creationResult{}, ErrUnexpectedServerResponse
 	}
-	result := creationResult{
-		sessionID: created.SessionID, sessionSecret: created.SessionSecret,
-		receiveMicros: created.ReceiveMicros, sendMicros: created.SendMicros,
-	}
-	mapping, syncFrame, err := completeCreation(clientSendMicros, clientReceiveMicros, result)
+	lane, err := completeAdmission(connection, clockmap.Sample{
+		LocalSendMicros:     clientSendMicros,
+		RemoteReceiveMicros: created.ReceiveMicros,
+		RemoteSendMicros:    created.SendMicros,
+		LocalReceiveMicros:  clientReceiveMicros,
+	})
 	if err != nil {
 		connection.Close()
-		return nil, creationResult{}, clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, creationResult{}, err
 	}
-	return connection, result, mapping, syncFrame, nil
+	return lane, creationResult{
+		sessionID:     created.SessionID,
+		sessionSecret: created.SessionSecret,
+	}, nil
 }
 
 // joinWebSocketSession performs one signed WebSocket lane join.
 func (c *Client) joinWebSocketSession(ctx context.Context, url laneurl.URL, attempt creationAttempt,
 	session creationResult, prepared net.Conn) (acceptedLane, error) {
-	join := protocol.ClientHello{
-		Mode: protocol.HelloJoin, SessionID: session.sessionID, LaneID: attempt.laneID,
-		Generation: attempt.generation, PathGroupID: attempt.pathGroupID, Nonce: attempt.nonce,
-		UnixSeconds: attempt.unixSeconds, MonotonicMicros: attempt.monotonicMicros,
-	}
+	join := attempt.hello(protocol.HelloJoin)
+	join.SessionID = session.sessionID
 	headers, err := wsheader.Headers(url.EscapedPath(), join, session.sessionSecret[:])
 	if err != nil {
 		return acceptedLane{}, err
@@ -1177,16 +1181,17 @@ func (c *Client) joinWebSocketSession(ctx context.Context, url laneurl.URL, atte
 		connection.Close()
 		return acceptedLane{}, ErrUnexpectedServerResponse
 	}
-	result := creationResult{
-		sessionID:     accepted.SessionID,
-		receiveMicros: accepted.ReceiveMicros, sendMicros: accepted.SendMicros,
-	}
-	mapping, initialFrame, err := completeCreation(clientSendMicros, clientReceiveMicros, result)
+	lane, err := completeAdmission(connection, clockmap.Sample{
+		LocalSendMicros:     clientSendMicros,
+		RemoteReceiveMicros: accepted.ReceiveMicros,
+		RemoteSendMicros:    accepted.SendMicros,
+		LocalReceiveMicros:  clientReceiveMicros,
+	})
 	if err != nil {
 		connection.Close()
 		return acceptedLane{}, err
 	}
-	return acceptedLane{connection: connection, mapping: mapping, initialFrame: initialFrame}, nil
+	return lane, nil
 }
 
 // authenticatedWebSocketRejection returns nil for an untrusted response and otherwise validates and classifies it.
@@ -1578,27 +1583,20 @@ func observeServerHello(attempt creationAttempt, response protocol.ServerHello) 
 	return nil
 }
 
-// completeCreation derives the initial clock mapping and ordered synchronization frame.
-func completeCreation(clientSendMicros,
-	clientReceiveMicros uint64, result creationResult) (clockmap.Mapping, protocol.Frame, error) {
-	mapping, err := clockmap.Estimate(clockmap.Sample{
-		LocalSendMicros: clientSendMicros, RemoteReceiveMicros: result.receiveMicros,
-		RemoteSendMicros: result.sendMicros, LocalReceiveMicros: clientReceiveMicros,
-	})
+// completeAdmission validates the four timestamps and keeps the sample with its carrier generation.
+func completeAdmission(connection carrier.Conn, timing clockmap.Sample) (acceptedLane, error) {
+	mapping, err := clockmap.Estimate(timing)
 	if err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
+		return acceptedLane{}, err
 	}
 	if !relay.ClockMappingUsable(mapping) {
-		return clockmap.Mapping{}, protocol.Frame{}, relay.ErrStaleClockSample
+		return acceptedLane{}, relay.ErrStaleClockSample
 	}
-	syncFrame, err := protocol.MarshalClockSync(protocol.ClockSync{
-		ClientSendMicros: clientSendMicros, ServerReceiveMicros: result.receiveMicros,
-		ServerSendMicros: result.sendMicros, ClientReceiveMicros: clientReceiveMicros,
-	})
-	if err != nil {
-		return clockmap.Mapping{}, protocol.Frame{}, err
-	}
-	return mapping, syncFrame, nil
+	return acceptedLane{
+		connection: connection,
+		mapping:    mapping,
+		timing:     timing,
+	}, nil
 }
 
 // buildLanes assigns one stable lane ID per occurrence and one path group per canonical lane route.

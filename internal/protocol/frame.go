@@ -176,31 +176,38 @@ func (r *FrameReader) readContent(reader io.Reader, typeID FrameType, length int
 	return Frame{Type: typeID, Payload: r.content}, nil
 }
 
-// ReadBufferedFrame borrows one complete frame from reader without reading or refilling it. Returned payloads remain
-// valid until an operation refills or resets reader. Further ReadBufferedFrame calls preserve previous payloads.
-func ReadBufferedFrame(reader *bufio.Reader) (Frame, bool, error) {
+// ReadBufferedFrames borrows a complete prefix of up to len(frames) frames without refilling reader. Payloads remain
+// valid until reader is refilled or reset. An incomplete tail stays buffered. An invalid header also stays buffered
+// and returns an error alongside any preceding frames.
+func ReadBufferedFrames(reader *bufio.Reader, frames []Frame) (int, error) {
 	buffered := reader.Buffered()
-	if buffered == 0 {
-		return Frame{}, false, nil
+	if buffered < 2 || len(frames) == 0 {
+		return 0, nil
 	}
 	encoded, err := reader.Peek(buffered)
 	if err != nil {
-		return Frame{}, false, err
+		return 0, err
 	}
-	contentLength, headerSize, err := frameHeader(encoded)
-	if err != nil {
-		if err == ErrTrailingFrameData {
-			return Frame{}, false, nil
+	count := 0
+	for count < len(frames) && len(encoded) >= 2 {
+		var contentLength, headerSize int
+		contentLength, headerSize, err = frameHeader(encoded)
+		if err != nil {
+			if err == ErrTrailingFrameData {
+				err = nil
+			}
+			break
 		}
-		return Frame{}, false, err
+		size := headerSize + contentLength
+		if len(encoded) < size {
+			break
+		}
+		frames[count] = Frame{Type: FrameType(encoded[0] & 0x0f), Payload: encoded[headerSize:size]}
+		count++
+		encoded = encoded[size:]
 	}
-	encodedLength := headerSize + contentLength
-	if buffered < encodedLength {
-		return Frame{}, false, nil
-	}
-	frame := Frame{Type: FrameType(encoded[0] & 0x0f), Payload: encoded[headerSize:encodedLength]}
-	reader.Discard(encodedLength)
-	return frame, true, nil
+	reader.Discard(buffered - len(encoded))
+	return count, err
 }
 
 // Reset invalidates the previous payload and releases exceptional historical capacity while preserving ordinary buffers.

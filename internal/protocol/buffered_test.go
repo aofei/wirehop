@@ -34,6 +34,9 @@ func FuzzReadBufferedFrame(f *testing.F) {
 		}
 		f.Add(encoded)
 	}
+	prefix := bytes.Repeat([]byte{byte(FramePing), 0}, 17)
+	f.Add(append(bytes.Clone(prefix), 0, 0))
+	f.Add(append(bytes.Clone(prefix), 0x03, 0x80))
 	f.Fuzz(func(t *testing.T, encoded []byte) {
 		if len(encoded) > 2*MaxEncodedFrameSize {
 			t.Skip()
@@ -42,37 +45,43 @@ func FuzzReadBufferedFrame(f *testing.F) {
 		reader := bufio.NewReaderSize(source, max(16, len(encoded)))
 		reader.Peek(len(encoded))
 		initialReads := source.reads
+		reference := bytes.NewReader(encoded)
+		var frames [16]Frame
 		var borrowed []Frame
 		var expected []Frame
 		for reader.Buffered() > 0 {
-			before := reader.Buffered()
-			position := len(encoded) - before
-			want, expectedErr := ReadFrame(bytes.NewReader(encoded[position:]))
-			frame, available, err := ReadBufferedFrame(reader)
+			count, err := ReadBufferedFrames(reader, frames[:])
 			if source.reads != initialReads {
 				t.Fatal("buffered decoding read from the underlying source")
 			}
-			if !available {
-				if expectedErr == nil {
-					t.Fatal("buffered decoding did not return a complete frame")
+			for _, frame := range frames[:count] {
+				want, expectedErr := ReadFrame(reference)
+				if expectedErr != nil || frame.Type != want.Type || !bytes.Equal(frame.Payload, want.Payload) {
+					t.Fatalf("buffered and stream decoding differ: %v", expectedErr)
 				}
-				if reader.Buffered() != before {
-					t.Fatal("incomplete or invalid frame consumed buffered bytes")
-				}
+				borrowed = append(borrowed, frame)
+				expected = append(expected, want)
+			}
+			if reader.Buffered() != reference.Len() {
+				t.Fatal("buffered decoding consumed bytes beyond the complete prefix")
+			}
+			if count == len(frames) || reference.Len() == 0 {
 				if err != nil {
-					if !errors.Is(err, expectedErr) {
-						t.Fatalf("buffered error %v differs from stream error %v", err, expectedErr)
-					}
-				} else if !errors.Is(expectedErr, io.ErrUnexpectedEOF) {
-					t.Fatalf("buffered decoding suppressed stream error %v", expectedErr)
+					t.Fatalf("complete batch returned error %v", err)
 				}
-				break
+				continue
 			}
-			if err != nil || expectedErr != nil || frame.Type != want.Type || !bytes.Equal(frame.Payload, want.Payload) {
-				t.Fatalf("buffered and stream decoding differ: %v, %v", err, expectedErr)
+			_, expectedErr := ReadFrame(reference)
+			if expectedErr == nil {
+				t.Fatal("buffered decoding did not return a complete frame")
 			}
-			borrowed = append(borrowed, frame)
-			expected = append(expected, want)
+			if errors.Is(expectedErr, io.ErrUnexpectedEOF) {
+				expectedErr = nil
+			}
+			if !errors.Is(err, expectedErr) {
+				t.Fatalf("buffered error = %v, want %v", err, expectedErr)
+			}
+			break
 		}
 		for index, frame := range borrowed {
 			if !bytes.Equal(frame.Payload, expected[index].Payload) {
@@ -98,17 +107,18 @@ func BenchmarkBufferedDataBatch(b *testing.B) {
 			}
 			source := bytes.NewReader(encoded)
 			reader := bufio.NewReaderSize(source, 32*1024)
+			var frames [16]Frame
 			b.SetBytes(int64(16 * payloadSize))
 			b.ReportAllocs()
 			for b.Loop() {
 				source.Reset(encoded)
 				reader.Reset(source)
 				reader.Peek(len(encoded))
-				for range 16 {
-					frame, ready, err := ReadBufferedFrame(reader)
-					if err != nil || !ready {
-						b.Fatalf("buffered frame: %t, %v", ready, err)
-					}
+				count, err := ReadBufferedFrames(reader, frames[:])
+				if err != nil || count != len(frames) {
+					b.Fatalf("buffered batch: %d, %v", count, err)
+				}
+				for _, frame := range frames[:count] {
 					if _, err := ParseData(frame); err != nil {
 						b.Fatal(err)
 					}

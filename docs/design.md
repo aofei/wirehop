@@ -251,12 +251,10 @@ SOCKS proxy complete tunnel negotiation during preparation. HTTP Upgrade, HTTPS 
 any target-side WSS TLS handshake remain part of authenticated creation or join. One slow or unreachable lane therefore
 cannot block later declarations.
 
-Authentication nonces, wall-clock timestamps, and the monotonic admission-request field are generated only after carrier
-preparation completes. Raw TCP and TLS lanes use that monotonic field as `t1`, excluding DNS, TCP connect, and TLS setup
-from the four-timestamp sample. WebSocket lanes sample their clock-bootstrap `t1` separately when the HTTP transport
-reports that it has written the Upgrade request headers. First-hop DNS, TCP connect, proxy TLS, CONNECT or SOCKS tunnel
-negotiation, and target TLS therefore finish before that clock sample. The earlier monotonic request field remains part
-of admission encoding and join authentication. The later `t1` is sent in the first clock-sync frame.
+The client generates the authentication nonce and Unix timestamp after carrier preparation. It records the monotonic
+send time `t1` just before writing a signed raw hello, or when the HTTP transport reports that it has written the
+WebSocket Upgrade headers. DNS, connection establishment, proxy negotiation, and TLS setup precede the timing sample.
+The client sends `t1` in its first clock-sync frame.
 
 Local validation enforces the configured per-session lane limit before this concurrent work begins. Carrier preparation
 is therefore concurrent across the accepted configuration while remaining bounded by explicit resource policy.
@@ -1275,9 +1273,9 @@ errors are normalized before applying this policy. A target-side network error a
 
 WireHop authenticates every lane with HMAC-SHA256, regardless of carrier. A long-term token signs session creation. The
 server then issues a 128-bit random session identifier and a 256-bit random ephemeral session secret, which signs
-additional and reconnecting lane requests. Every request authenticates the protocol version, operation, target or
-session identifier, lane, generation, path group, nonce, Unix timestamp, and monotonic send timestamp. WebSocket
-admission also binds the HTTP method and exact escaped path.
+additional and reconnecting lane requests. Each request authenticates the protocol version, operation, target or session
+identifier, lane, generation, path group, nonce, and Unix timestamp. WebSocket admission also binds the HTTP method and
+exact escaped path.
 
 The server keeps both session values valid while the session is attached or detached within its reconnect grace period.
 It invalidates them when the session closes and never writes the secret to logs.
@@ -1318,34 +1316,9 @@ reuse nonces deliberately. Timestamp rejection remains retryable `clock_skew` be
 
 ### Authentication for TCP and TLS lanes
 
-For `tcp://` and `tls://`, WireHop needs its own binary client hello.
-
-The client hello contains:
-
-- Magic value
-- Protocol version
-- Mode: create session or join session
-- 96-bit random client nonce
-- Unix timestamp in seconds
-- Client monotonic send timestamp
-- Lane identifier
-- Connection generation
-- Proposed path group identifier
-- Session identifier when joining
-- Target when creating
-- Authentication tag
-
-For session creation:
-
-```text
-auth_tag = HMAC_SHA256(token, canonical_client_hello_without_auth_tag)
-```
-
-For lane join:
-
-```text
-auth_tag = HMAC_SHA256(session_secret, canonical_lane_join_without_auth_tag)
-```
+TCP and TLS lanes send the binary client hello defined in [Admission messages](#admission-messages). The HMAC covers
+all bytes before the tag, including the mode and the body length. Creation uses the long-term token as the HMAC key.
+Join uses the retained session secret.
 
 The server authenticates creation responses and pre-session rejections with the long-term token. Once a join resolves an
 existing session, its acceptance or rejection uses that session's secret. An unknown-session `session_gone` rejection
@@ -1364,38 +1337,16 @@ proof.
 
 ### Authentication for WebSocket lanes
 
-For `ws://` and `wss://`, authentication occurs in HTTP headers during the WebSocket handshake.
-
-The lane that creates a session uses:
+WebSocket clients carry the complete binary client hello in exactly one HTTP request header during Upgrade.
 
 ```text
-Authorization: WireHop-HMAC <auth-tag>
-WireHop-Target: <host:port>
-WireHop-Lane-ID: <lane-id>
-WireHop-Lane-Generation: <generation>
-WireHop-Path-Group-ID: <path-group-id>
-WireHop-Nonce: <nonce>
-WireHop-Timestamp: <unix-seconds>
-WireHop-Monotonic-Send: <monotonic-microseconds>
+Authorization: WireHop-HMAC <base64url-encoded-client-hello>
 ```
 
-Each lane that joins an existing session uses:
-
-```text
-Authorization: WireHop-HMAC <auth-tag>
-WireHop-Session-ID: <session-id>
-WireHop-Lane-ID: <lane-id>
-WireHop-Lane-Generation: <generation>
-WireHop-Path-Group-ID: <path-group-id>
-WireHop-Nonce: <nonce>
-WireHop-Timestamp: <unix-seconds>
-WireHop-Monotonic-Send: <monotonic-microseconds>
-```
-
-Creation and join use the same authentication scheme. Creation uses the long-term token as its HMAC key. Join uses the
-retained session secret. `WireHop-Target` selects creation and `WireHop-Session-ID` selects join. Exactly one of these
-headers must be present. A request containing both, neither, or a duplicated admission header is malformed. Each nonce
-is a 96-bit random value.
+Both creation and join use unpadded base64url with the same strict decoding rules as the rejection header below. The
+350-byte hello limit allows at most 467 encoded characters. The hello's mode selects creation with the long-term token
+or join with the retained session secret. Both operations use the same binary parser and field constraints as raw
+streams.
 
 The HMAC input concatenates the four ASCII bytes `WHOW`, a one-byte method length, method bytes, a two-byte path length,
 escaped path bytes, and the canonical binary client hello without its final 32-byte authentication tag. The embedded
@@ -1410,20 +1361,10 @@ authentication before HTTP Upgrade. It adds no round trip or per-Data-frame over
 the session secret returned after the upgrade or any later control frames. Production traffic over untrusted networks
 requires `wss://`.
 
-Clients encode session IDs, nonces, and HMAC tags as fixed-width lowercase hexadecimal. Receivers accept either
-hexadecimal case. Lane and path group IDs are positive unsigned 64-bit selectors encoded in canonical decimal without
-leading zeroes. The client assigns them in configuration order and preserves them across reconnects. They are not
-credentials. Generations, Unix timestamps, and monotonic microsecond values also use canonical decimal without signs or
-leading zeroes. Generations and Unix timestamps must be positive. Only monotonic send time may be zero. Unix timestamps
-fit signed 64-bit integers, and the remaining numeric headers fit unsigned 64-bit integers. Both creation and join
-parsers enforce these rules before authentication or session reservation. The creation target uses its canonical logical
-`HOST:PORT` form.
-
 WebSocket admission uses HTTP `GET`. Lane URLs and admission requests use an exact path with no query component,
 including an empty trailing query marker. The canonical escaped path is limited to 8 KiB so it fits the direct server's
-16 KiB request-header budget together with the fixed-size authentication tag and bounded admission fields. These rules
-keep the endpoint identity identical to the path covered by authentication. Reverse proxies must preserve that escaped
-path when forwarding the request.
+16 KiB request-header budget together with the authorization value and Upgrade headers. Reverse proxies must preserve
+both the escaped path and `Authorization`.
 
 The server validates the WireHop authentication, target, lane, generation, path-group, nonce, and timestamp fields
 before accepting the WebSocket upgrade. It applies the same creation nonce cache and atomic join timestamp and
@@ -1455,7 +1396,7 @@ and nonce replay remain terminal. Missing, malformed, incorrectly signed, or req
 the authentication clock.
 
 The client does not follow HTTP redirects during WebSocket admission. A lane URL is an exact admission endpoint, and
-forwarding signed admission headers to a redirected URL would weaken that boundary. Unsigned HTTP 408, 429, and 5xx
+forwarding the signed hello to a redirected URL would weaken that boundary. Unsigned HTTP 408, 429, and 5xx
 responses are retryable. Every other unsigned non-upgrade HTTP response permanently rejects only that lane candidate. In
 particular, HTTP 410 triggers session replacement only when its rejection metadata authenticates a `session_gone`
 result.
@@ -1593,7 +1534,7 @@ HTTP/2 connection. A reverse proxy may terminate the client-side connection and 
 WireHop measures the complete carrier instance as one lane. The server marks every admission response
 `Cache-Control: no-store`.
 
-The reverse proxy must preserve the exact request path and WireHop admission headers, forward the HTTP/1.1 Upgrade and
+The reverse proxy must preserve the exact request path and `Authorization` header, forward the HTTP/1.1 Upgrade and
 selected subprotocol, pass the `WireHop-Rejection` response header, permit a long-lived full-duplex upgraded stream, and
 use timeouts compatible with the intended lane lifetime. It must not cache, intercept, or replace WireHop admission
 responses. Redirects and path rewriting are incompatible with authenticated lane joins. TLS termination at the proxy is
@@ -1664,14 +1605,15 @@ HTTP status remains a conventional summary for intermediaries. In-session error 
 scope, lane ID, generation, and bounded diagnostic. The lane ID and generation fields remain present with zero values
 for session scope.
 
-Admission messages use an eight-byte preface followed by a bounded authenticated body. The preface contains four magic
+Each binary hello uses an eight-byte preface followed by a bounded authenticated body. The preface contains four magic
 bytes, a big-endian `u16` version, and a big-endian `u16` body length. The body length includes the HMAC tag and
-excludes the preface. Readers reject an unknown preface or an out-of-bounds body length before reading or allocating the
-body. Fixed-width timestamps use network byte order. Lane IDs, generations, and path group IDs use canonical `uvarint`
-encoding as defined above. Raw rejection error codes use one byte.
+excludes the preface. Raw stream readers reject an unknown preface or an out-of-bounds body length before reading or
+allocating the body. WebSocket readers bound the encoded header before decoding and validating the binary message.
+Fixed-width timestamps use network byte order. Lane IDs, generations, and path group IDs use canonical `uvarint`
+encoding. Raw rejection error codes use one byte.
 
-The raw client hello has this layout. `V` is the combined size of its three variable integers, and `N` is the
-mode-specific suffix length:
+All carriers use the same client hello. `V` is the combined size of its three variable integers, and `N` is the length
+of the mode-specific suffix.
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
@@ -1680,16 +1622,16 @@ mode-specific suffix length:
 | 6 | 2 | Authenticated body length |
 | 8 | 1 | Mode: `1` create or `2` join |
 | 9 | 8 | Unix timestamp in seconds |
-| 17 | 8 | Client monotonic send time in microseconds |
-| 25 | 12 | Nonce |
-| 37 | V | Lane ID, generation, and path group ID as three `uvarint` values |
-| 37 + V | N | Canonical target text for create, or 16-byte session ID for join |
-| 37 + V + N | 32 | HMAC-SHA256 tag |
+| 17 | 12 | Nonce |
+| 29 | V | Lane ID, generation, and path group ID as three `uvarint` values |
+| 29 + V | N | Canonical target text for create, or 16-byte session ID for join |
+| 29 + V + N | 32 | HMAC-SHA256 tag |
 
 The target is canonical ASCII `HOST:PORT` text, limited to 259 bytes. Create omits the unused session ID. Join carries
-exactly its session ID and no target. A hello occupies `69 + V + N` bytes, with an absolute maximum of 358 bytes. An
-ordinary join with single-byte lane, generation, and group values occupies 88 bytes. The HMAC covers every byte before
-the tag, including the preface and body length.
+exactly its session ID and no target. A hello occupies `61 + V + N` bytes, with an absolute maximum of 350 bytes. An
+ordinary join with single-byte lane, generation, and group values occupies 80 bytes. The HMAC covers every byte before
+the tag, including the preface and body length. WebSocket admission prepends the method and path binding described in
+[Authentication for WebSocket lanes](#authentication-for-websocket-lanes) to the HMAC input.
 
 The raw server hello starts with the following common prefix. `U(x)` denotes the shortest unsigned LEB128 size of `x`:
 
@@ -1717,16 +1659,12 @@ unused credentials, path group fields, and monotonic bootstrap timestamps. Its d
 giving the exact maximum server hello size of 576 bytes. Error codes are the defined one-byte enumeration, and unknown
 values are rejected.
 
-Every client hello requires a positive Unix timestamp, nonzero nonce, lane ID, generation, and path group ID. Create
-mode requires a zero session ID and a valid target. Join mode requires a nonzero session ID and a zero target.
+Both hellos require a positive signed 64-bit Unix timestamp in seconds. The client nonce, lane ID, generation, and
+path group ID must be nonzero. All session IDs and session secrets must be nonzero when present.
 
-A created response requires nonzero session ID, session secret, and path group ID with zero error fields. An accepted
-response requires nonzero session and path group IDs with a zero session secret and zero error fields. A rejected
-response requires valid error fields and zero session ID, session secret, and path group ID. Every response requires a
-positive server Unix timestamp and the request nonce being answered. Successful responses also require server receive
-time no later than server send time. Rejections omit these monotonic timestamps and use only the authenticated Unix time
-for admission-clock recovery. An unsupported-version rejection may use a zero request nonce because the server cannot
-trust an unknown request layout. Diagnostics are optional printable ASCII and are limited to 512 bytes.
+The server echoes the request nonce. An unsupported-version rejection may use a zero nonce because the server cannot
+trust an unknown request layout. Successful responses require a nonzero path group ID and a server receive time no
+later than the send time. Rejections use only the authenticated Unix time for admission-clock recovery.
 
 ### Frame format
 
@@ -1761,7 +1699,7 @@ same order:
 | 2 | Lane accepted | 19 to 46 bytes | Server to client, first WebSocket join response |
 | 3 | Data | 34 to 65,553 bytes | Both directions after admission |
 | 4 | Delivery report | 5 to 50 bytes | Both directions after admission |
-| 5 | Clock sync | 4 to 40 bytes | Client to server, first post-admission frame |
+| 5 | Clock sync | 2 to 20 bytes | Client to server, first post-admission frame |
 | 6 | Ping | 1 to 10 bytes | Both directions after admission |
 | 7 | Pong | 3 to 30 bytes | Both directions after admission |
 | 8 | Measurement | 1 to 35 bytes | Direction and phase depend on the measurement operation |
@@ -1837,11 +1775,12 @@ each generation. The report identifies the generation being acknowledged indepen
 
 #### Clock sync
 
-Payload, in wire order: client send, server receive, server send, and client receive times, all in microseconds.
+The payload contains the client's request send time and response receive time in monotonic microseconds, in that order.
+The receive time must be at least the send time.
 
-Exactly one client-to-server Clock sync is required as the first in-session frame of each accepted generation. The
-server never sends this frame. Timestamp pairs cannot run backward. Clock mapping and its uncertainty determine whether
-the sample is usable.
+Each accepted generation requires exactly one client-to-server Clock sync as its first in-session frame. The server
+combines those two fields with the receive and send times from its admission response on the same generation. Clock
+mapping and its uncertainty determine whether the sample is usable.
 
 #### Ping
 
@@ -1970,13 +1909,14 @@ requests immediate feedback, including over an alternate lane, so the same small
 liveness and the cross-lane feedback path. Capacity padding uses the same Data counter and retained FIFO. Ping traffic
 does not estimate capacity.
 
-The receiver still accumulates exact encoded Data bytes internally for its 256 KiB trigger. It reports after 256 newly
-parsed Data frames or 256 KiB. The first change after idle is eager. Sustained smaller changes wait at most the shorter
-of 25 milliseconds and one quarter of the latest usable RTT, with a 1-millisecond minimum timer interval. The timer
-stops when all progress is reported. A pending snapshot retries after four current report intervals if no copy
-completes. The delay field measures time from the newest parse in that snapshot to its construction by the carrying
-lane's writer. It includes report timer and control queue delay, but excludes the following carrier write and network
-propagation.
+Feedback is due immediately after idle or when unreported progress reaches 256 Data frames or 256 KiB of encoded Data.
+For smaller bursts the interval is the shorter of 25 milliseconds and one quarter of the latest usable RTT, with a
+1-millisecond minimum. It starts at the first parse beyond the most recent report snapshot, including progress during
+its write. While a snapshot is pending, further reports wait for a copy to complete or for four report intervals to
+elapse. The next report includes all progress to date. The timer stops when all progress is reported.
+
+The delay field measures time from the newest parse in that snapshot to its construction by the carrying lane's writer.
+It includes report timer and control queue delay, but excludes the following carrier write and network propagation.
 
 A consecutive received Data batch, including any capacity probes, is fully validated before its packet and encoded-byte
 totals enter the progress accumulator under one lock. Feedback can observe the previous prefix or the complete validated
@@ -2048,10 +1988,10 @@ offset_span = abs((t4 - t1) - (t3 - t2))
 initial_uncertainty = ceil(offset_span / 2)
 ```
 
-The client derives the initial mapping, then sends all four timestamps in a clock-sync frame. This is the first
-in-session frame sent from the client on that accepted connection generation, and it occurs exactly once per generation.
-Carrier ordering guarantees that the server parses it before any following data frame. Fresh data can follow in the next
-carrier write or WebSocket message without an acknowledgement or extra round trip.
+The client derives the initial mapping and sends `t1` and `t4` in the first clock-sync frame. The server retains its
+own `t2` and `t3` for that carrier generation, so concurrent joins cannot mix timing samples. Carrier ordering ensures
+that the server completes the sample before parsing any following Data. Fresh data can follow in the next carrier write
+or WebSocket message without an acknowledgement or extra round trip.
 
 Ping and pong frames refresh the session clock mapping and provide lane-local RTT observations. A sample is usable only
 when its uncertainty is at most five seconds. Every usable join or ping sample replaces the current session mapping.
@@ -2419,7 +2359,7 @@ The scheduler does not infer physical independence from carrier scheme, server a
 add lanes only when reachability, failure isolation, or measured capacity justifies their connection and queue cost.
 
 Paths with different RTTs or loss patterns can increase packet reordering and lower inner TCP goodput compared with a
-single path. Evaluate sustained goodput and tail latency in both directions before retaining an additional lane.
+single path.
 
 Mobile carriers may make WSS or TLS more reachable than UDP, but IPv4 and IPv6 commonly share one radio bottleneck.
 Additional lanes can increase radio wakeups, battery use, bufferbloat, and synchronized disruption during mobility.
@@ -2488,8 +2428,7 @@ must set an explicit interface MTU appropriate for their UDP paths.
 TCP carries a byte stream and does not preserve application-write boundaries as segment boundaries, as specified in
 [RFC 9293, section 3.7](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.7). One WireHop frame can span several TCP
 segments even when its size is below the carrier MSS. Carrier overhead affects bandwidth use and buffering, while
-smaller inner packets can change loss recovery and latency. These performance effects require workload measurements and
-do not establish a requirement to fit each frame into one TCP segment.
+smaller inner packets can change loss recovery and latency. A frame need not fit into one TCP segment.
 
 The outer TCP path still has its own PMTU and MSS constraints. TCP segmentation and reassembly carry complete WireHop
 frames across that path without subtracting carrier headers from the final UDP payload budget. A broken TCP PMTU

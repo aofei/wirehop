@@ -15,7 +15,7 @@ const (
 	// helloHeaderSize bounds the magic, version, and authenticated body length.
 	helloHeaderSize = 8
 	// clientHelloUnsignedFixedSize precedes lane selectors and the mode-specific session or target.
-	clientHelloUnsignedFixedSize = helloHeaderSize + 29
+	clientHelloUnsignedFixedSize = helloHeaderSize + 21
 	// clientHelloMinimumSize includes three single-byte integers and an authentication tag.
 	clientHelloMinimumSize = clientHelloUnsignedFixedSize + 3 + sha256.Size
 	// MaxClientHelloSize bounds all client fields and the longest canonical target.
@@ -48,7 +48,7 @@ var (
 )
 
 var (
-	// clientMagic identifies a raw-stream WireHop client hello.
+	// clientMagic identifies a WireHop client hello on every carrier.
 	clientMagic = [4]byte{'W', 'H', 'O', 'P'}
 	// serverMagic identifies a raw-stream WireHop server hello.
 	serverMagic = [4]byte{'W', 'H', 'O', 'R'}
@@ -56,6 +56,13 @@ var (
 
 // AuthTag is an HMAC-SHA256 authentication tag.
 type AuthTag [sha256.Size]byte
+
+// helloTag uses the tag space reserved after the canonical hello prefix.
+func helloTag(unsigned, key []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(unsigned)
+	return mac.Sum(unsigned[len(unsigned):])
+}
 
 // HelloMode distinguishes session creation from lane join.
 type HelloMode uint8
@@ -74,16 +81,15 @@ func (m HelloMode) Valid() bool {
 
 // ClientHello authenticates session creation or a lane connection generation.
 type ClientHello struct {
-	Mode            HelloMode
-	UnixSeconds     int64
-	MonotonicMicros uint64
-	Nonce           Nonce
-	LaneID          LaneID
-	Generation      uint64
-	PathGroupID     PathGroupID
-	SessionID       SessionID
-	Target          target.Endpoint
-	AuthTag         AuthTag
+	Mode        HelloMode
+	UnixSeconds int64
+	Nonce       Nonce
+	LaneID      LaneID
+	Generation  uint64
+	PathGroupID PathGroupID
+	SessionID   SessionID
+	Target      target.Endpoint
+	AuthTag     AuthTag
 }
 
 // SignClientHello validates hello and authenticates its canonical encoding with key.
@@ -95,9 +101,7 @@ func SignClientHello(hello *ClientHello, key []byte) error {
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(encoded)
-	copy(hello.AuthTag[:], mac.Sum(nil))
+	copy(hello.AuthTag[:], helloTag(encoded, key))
 	return nil
 }
 
@@ -110,9 +114,7 @@ func VerifyClientHello(hello ClientHello, key []byte) error {
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(encoded)
-	if !hmac.Equal(hello.AuthTag[:], mac.Sum(nil)) {
+	if !hmac.Equal(hello.AuthTag[:], helloTag(encoded, key)) {
 		return ErrAuthenticationFailed
 	}
 	return nil
@@ -124,10 +126,7 @@ func MarshalClientHello(hello ClientHello) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded := make([]byte, len(unsigned)+sha256.Size)
-	copy(encoded, unsigned)
-	copy(encoded[len(unsigned):], hello.AuthTag[:])
-	return encoded, nil
+	return append(unsigned, hello.AuthTag[:]...), nil
 }
 
 // ParseClientHello parses and validates a canonical variable-width client hello.
@@ -136,10 +135,10 @@ func ParseClientHello(encoded []byte) (ClientHello, error) {
 		return ClientHello{}, err
 	}
 	hello := ClientHello{
-		Mode: HelloMode(encoded[8]), UnixSeconds: int64(binary.BigEndian.Uint64(encoded[9:17])),
-		MonotonicMicros: binary.BigEndian.Uint64(encoded[17:25]),
+		Mode:        HelloMode(encoded[8]),
+		UnixSeconds: int64(binary.BigEndian.Uint64(encoded[9:17])),
 	}
-	copy(hello.Nonce[:], encoded[25:37])
+	copy(hello.Nonce[:], encoded[17:29])
 	unsignedEnd := len(encoded) - sha256.Size
 	remaining, err := parseIntegers(encoded[clientHelloUnsignedFixedSize:unsignedEnd],
 		(*uint64)(&hello.LaneID), &hello.Generation, (*uint64)(&hello.PathGroupID))
@@ -201,12 +200,11 @@ func marshalClientHelloUnsigned(hello ClientHello) ([]byte, error) {
 		suffixSize = len(targetText)
 	}
 	capacity := clientHelloUnsignedFixedSize + uvarintSize(uint64(hello.LaneID)) + uvarintSize(hello.Generation) +
-		uvarintSize(uint64(hello.PathGroupID)) + suffixSize
+		uvarintSize(uint64(hello.PathGroupID)) + suffixSize + sha256.Size
 	encoded := make([]byte, clientHelloUnsignedFixedSize, capacity)
 	encoded[8] = byte(hello.Mode)
 	binary.BigEndian.PutUint64(encoded[9:17], uint64(hello.UnixSeconds))
-	binary.BigEndian.PutUint64(encoded[17:25], hello.MonotonicMicros)
-	copy(encoded[25:37], hello.Nonce[:])
+	copy(encoded[17:29], hello.Nonce[:])
 	encoded = binary.AppendUvarint(encoded, uint64(hello.LaneID))
 	encoded = binary.AppendUvarint(encoded, hello.Generation)
 	encoded = binary.AppendUvarint(encoded, uint64(hello.PathGroupID))
@@ -281,9 +279,7 @@ func SignServerHello(hello *ServerHello, key []byte) error {
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(encoded)
-	copy(hello.AuthTag[:], mac.Sum(nil))
+	copy(hello.AuthTag[:], helloTag(encoded, key))
 	return nil
 }
 
@@ -296,9 +292,7 @@ func VerifyServerHello(hello ServerHello, key []byte) error {
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(encoded)
-	if !hmac.Equal(hello.AuthTag[:], mac.Sum(nil)) {
+	if !hmac.Equal(hello.AuthTag[:], helloTag(encoded, key)) {
 		return ErrAuthenticationFailed
 	}
 	return nil
@@ -310,10 +304,7 @@ func MarshalServerHello(hello ServerHello) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded := make([]byte, len(unsigned)+sha256.Size)
-	copy(encoded, unsigned)
-	copy(encoded[len(unsigned):], hello.AuthTag[:])
-	return encoded, nil
+	return append(unsigned, hello.AuthTag[:]...), nil
 }
 
 // ParseServerHello parses and validates a canonical server hello.
@@ -394,7 +385,7 @@ func marshalServerHelloUnsigned(hello ServerHello) ([]byte, error) {
 	if hello.Result == ServerSessionCreated {
 		suffixSize += len(hello.SessionSecret)
 	}
-	encoded := make([]byte, serverHelloUnsignedFixedSize, serverHelloUnsignedFixedSize+suffixSize)
+	encoded := make([]byte, serverHelloUnsignedFixedSize, serverHelloUnsignedFixedSize+suffixSize+sha256.Size)
 	encoded[8] = byte(hello.Result)
 	copy(encoded[9:21], hello.RequestNonce[:])
 	binary.BigEndian.PutUint64(encoded[21:29], uint64(hello.ServerUnixSeconds))

@@ -30,9 +30,8 @@ func TestControlFrameWireLayout(t *testing.T) {
 			LaneID: testLaneID(1), Generation: 128, DataFrames: 127,
 			PingID: 1, DelayMicros: 16383,
 		}, encoded: "74000180017f01ff7f"},
-		{name: "ClockSync", value: ClockSync{
-			ClientSendMicros: 127, ServerReceiveMicros: 128, ServerSendMicros: 16383, ClientReceiveMicros: 16384,
-		}, encoded: "85007f8001ff7f808001"},
+		{name: "ClockSync", value: ClockSync{ClientSendMicros: 127, ClientReceiveMicros: 16384},
+			encoded: "45007f808001"},
 		{name: "Ping", value: TimingPing{ID: 128}, encoded: "26008001"},
 		{name: "Pong", value: TimingPong{ID: 1, ReceiveMicros: 128, SendMicros: 16384},
 			encoded: "6700018001808001"},
@@ -123,7 +122,7 @@ func TestTimingFrames(t *testing.T) {
 		t.Fatalf("ParseTimingPong() = %#v, %v", got, err)
 	}
 
-	sync := ClockSync{ClientSendMicros: 100, ServerReceiveMicros: 150, ServerSendMicros: 160, ClientReceiveMicros: 220}
+	sync := ClockSync{ClientSendMicros: 100, ClientReceiveMicros: 220}
 	syncFrame, err := MarshalClockSync(sync)
 	if err != nil {
 		t.Fatal(err)
@@ -211,6 +210,15 @@ func TestErrorFrame(t *testing.T) {
 }
 
 func TestControlFrameErrors(t *testing.T) {
+	if _, err := MarshalClockSync(ClockSync{ClientSendMicros: 2, ClientReceiveMicros: 1}); !errors.Is(err, ErrInvalidControlFrame) {
+		t.Fatal("MarshalClockSync() accepted reversed timestamps")
+	}
+	if _, err := ParseClockSync(Frame{Type: FrameClockSync, Payload: []byte{2, 1}}); !errors.Is(err, ErrInvalidControlFrame) {
+		t.Fatal("ParseClockSync() accepted reversed timestamps")
+	}
+	if _, err := ParseClockSync(Frame{Type: FrameClockSync, Payload: []byte{1, 2, 3, 4}}); !errors.Is(err, ErrInvalidControlFrame) {
+		t.Fatal("ParseClockSync() accepted server timestamps")
+	}
 	if _, err := MarshalTimingPing(TimingPing{}); err == nil {
 		t.Fatal("MarshalTimingPing() succeeded with zero ID")
 	}
@@ -289,9 +297,7 @@ func FuzzParseControlFrame(f *testing.F) {
 	}
 	add(MarshalTimingPing(TimingPing{ID: 1}))
 	add(MarshalTimingPong(TimingPong{ID: 1, ReceiveMicros: 3, SendMicros: 4}))
-	add(MarshalClockSync(ClockSync{
-		ClientSendMicros: 1, ServerReceiveMicros: 2, ServerSendMicros: 3, ClientReceiveMicros: 4,
-	}))
+	add(MarshalClockSync(ClockSync{ClientSendMicros: 1, ClientReceiveMicros: 4}))
 	add(MarshalDeliveryReport(DeliveryReport{LaneID: testLaneID(1), Generation: 1}))
 	add(MarshalSessionCreated(SessionCreated{
 		SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: testPathGroupID(3),
@@ -388,9 +394,9 @@ func TestControlIntegerBoundaries(t *testing.T) {
 		},
 			parse: func(f Frame) error { _, err := ParseTimingPong(f); return err }, size: 30},
 		{name: "ClockSync", marshal: func() (Frame, error) {
-			return MarshalClockSync(ClockSync{ClientSendMicros: maximum, ServerReceiveMicros: maximum, ServerSendMicros: maximum, ClientReceiveMicros: maximum})
+			return MarshalClockSync(ClockSync{ClientSendMicros: maximum, ClientReceiveMicros: maximum})
 		},
-			parse: func(f Frame) error { _, err := ParseClockSync(f); return err }, size: 40},
+			parse: func(f Frame) error { _, err := ParseClockSync(f); return err }, size: 20},
 		{name: "DeliveryReport", marshal: func() (Frame, error) {
 			return MarshalDeliveryReport(DeliveryReport{LaneID: LaneID(maximum), Generation: maximum, DataFrames: maximum, PingID: maximum, DelayMicros: maximum})
 		},

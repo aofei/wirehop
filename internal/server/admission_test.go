@@ -5,12 +5,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,21 @@ import (
 	"github.com/coder/websocket"
 )
 
+func mutateAdmissionHello(t *testing.T, headers http.Header, mutate func([]byte)) {
+	t.Helper()
+	const prefix = "WireHop-HMAC "
+	value, ok := strings.CutPrefix(headers.Get("Authorization"), prefix)
+	if !ok {
+		t.Fatal("missing admission scheme")
+	}
+	encoded, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate(encoded)
+	headers.Set("Authorization", prefix+base64.RawURLEncoding.EncodeToString(encoded))
+}
+
 func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 	for _, mode := range []struct {
 		name string
@@ -33,25 +49,17 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			for _, tt := range []struct {
-				name   string
-				mutate func(*http.Request)
+				name    string
+				path    string
+				rawPath string
+				mutate  func([]byte)
 			}{
-				{name: "Path", mutate: func(r *http.Request) { r.URL.Path = "/changed" }},
-				{name: "EscapedPath", mutate: func(r *http.Request) {
-					r.URL.Path, r.URL.RawPath = "/_wirehop", "/%5fwirehop"
-				}},
-				{name: "Generation", mutate: func(r *http.Request) { r.Header.Set("WireHop-Lane-Generation", "2") }},
-				{name: "Timestamp", mutate: func(r *http.Request) { r.Header.Set("WireHop-Timestamp", "1") }},
-				{name: "Nonce", mutate: func(r *http.Request) { r.Header.Set("WireHop-Nonce", protocol.Nonce{2}.String()) }},
-				{name: "Tag", mutate: func(r *http.Request) {
-					value := []byte(r.Header.Get("Authorization"))
-					if value[len(value)-1] == '0' {
-						value[len(value)-1] = '1'
-					} else {
-						value[len(value)-1] = '0'
-					}
-					r.Header.Set("Authorization", string(value))
-				}},
+				{name: "Path", path: "/changed"},
+				{name: "EscapedPath", path: "/_wirehop", rawPath: "/%5fwirehop"},
+				{name: "Generation", mutate: func(b []byte) { b[30] = 2 }},
+				{name: "Timestamp", mutate: func(b []byte) { b[16] ^= 1 }},
+				{name: "Nonce", mutate: func(b []byte) { b[17] = 2 }},
+				{name: "Tag", mutate: func(b []byte) { b[len(b)-1] ^= 1 }},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					endpoint := target.MustParse("127.0.0.1:51820")
@@ -84,7 +92,11 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 					}
 					request := httptest.NewRequest(http.MethodGet, "http://relay.example/_wirehop", nil)
 					request.Header = headers
-					tt.mutate(request)
+					if tt.mutate != nil {
+						mutateAdmissionHello(t, headers, tt.mutate)
+					} else {
+						request.URL.Path, request.URL.RawPath = tt.path, tt.rawPath
+					}
 					writer := httptest.NewRecorder()
 					instance.WebSocketHandler(t.Context()).ServeHTTP(writer, request)
 					if writer.Code != http.StatusUnauthorized {
@@ -122,7 +134,7 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 	}
 }
 
-func TestServerWebSocketRejectsBearerAndAmbiguousOperations(t *testing.T) {
+func TestServerWebSocketRejectsInvalidAuthorization(t *testing.T) {
 	endpoint := target.MustParse("127.0.0.1:51820")
 	instance := newSessionTestServer(t, []byte("test-token"), endpoint, time.Minute)
 	hello := protocol.ClientHello{
@@ -134,8 +146,8 @@ func TestServerWebSocketRejectsBearerAndAmbiguousOperations(t *testing.T) {
 		mutate func(http.Header)
 	}{
 		{name: "Bearer", mutate: func(h http.Header) { h.Set("Authorization", "Bearer test-token") }},
-		{name: "BothOperations", mutate: func(h http.Header) { h.Set("WireHop-Session-ID", protocol.SessionID{1}.String()) }},
-		{name: "NeitherOperation", mutate: func(h http.Header) { h.Del("WireHop-Target") }},
+		{name: "Duplicate", mutate: func(h http.Header) { h.Add("Authorization", h.Get("Authorization")) }},
+		{name: "Missing", mutate: func(h http.Header) { h.Del("Authorization") }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			headers, err := wsheader.Headers("/_wirehop", hello, []byte("test-token"))
@@ -239,8 +251,8 @@ func TestServerCandidateRetention(t *testing.T) {
 					}
 					if behavior == "Confirmed" {
 						frame, err := protocol.MarshalClockSync(protocol.ClockSync{
-							ClientSendMicros: 1, ServerReceiveMicros: receiveMicros,
-							ServerSendMicros: sendMicros, ClientReceiveMicros: sendMicros - receiveMicros + 1000,
+							ClientSendMicros:    1,
+							ClientReceiveMicros: sendMicros - receiveMicros + 1000,
 						})
 						if err != nil {
 							t.Fatal(err)
@@ -466,19 +478,19 @@ func TestCreationDeadlineRequiresAuthorization(t *testing.T) {
 	}
 }
 
-func TestServerWebSocketAdmissionRejectsNoncanonicalNumbers(t *testing.T) {
+func TestServerWebSocketAdmissionRejectsMalformedHello(t *testing.T) {
 	now := time.Now().Unix()
 	endpoint := target.MustParse("wg.example.com:51820")
 	creation, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
 		Mode: protocol.HelloCreate, Target: endpoint, LaneID: 1, Generation: 1, PathGroupID: 1,
-		Nonce: protocol.Nonce{1}, UnixSeconds: now, MonotonicMicros: 1,
+		Nonce: protocol.Nonce{1}, UnixSeconds: now,
 	}, []byte("test-token"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	join := protocol.ClientHello{
 		Mode: protocol.HelloJoin, SessionID: protocol.SessionID{1}, LaneID: 1,
-		Generation: 1, PathGroupID: 1, Nonce: protocol.Nonce{1}, UnixSeconds: now, MonotonicMicros: 1,
+		Generation: 1, PathGroupID: 1, Nonce: protocol.Nonce{1}, UnixSeconds: now,
 	}
 	joining, err := wsheader.Headers("/_wirehop", join, []byte{1})
 	if err != nil {
@@ -494,12 +506,16 @@ func TestServerWebSocketAdmissionRejectsNoncanonicalNumbers(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			for _, field := range []struct {
 				name   string
-				header string
-				value  string
+				offset int
 			}{
-				{name: "Generation", header: "WireHop-Lane-Generation", value: "01"},
-				{name: "Timestamp", header: "WireHop-Timestamp", value: "+" + strconv.FormatInt(now, 10)},
-				{name: "MonotonicSend", header: "WireHop-Monotonic-Send", value: "00"},
+				{name: "Magic", offset: 0},
+				{name: "Version", offset: 5},
+				{name: "BodyLength", offset: 7},
+				{name: "Mode", offset: 8},
+				{name: "Nonce", offset: 17},
+				{name: "Lane", offset: 29},
+				{name: "Generation", offset: 30},
+				{name: "PathGroup", offset: 31},
 			} {
 				t.Run(field.name, func(t *testing.T) {
 					instance := newSessionTestServer(t, []byte("test-token"), endpoint, time.Second)
@@ -507,7 +523,7 @@ func TestServerWebSocketAdmissionRejectsNoncanonicalNumbers(t *testing.T) {
 					instance.config.Resolver = resolver
 					request := httptest.NewRequest(http.MethodGet, "http://relay.example.com/_wirehop", nil)
 					request.Header = mode.headers.Clone()
-					request.Header.Set(field.header, field.value)
+					mutateAdmissionHello(t, request.Header, func(b []byte) { b[field.offset] = 0 })
 					response := httptest.NewRecorder()
 					instance.WebSocketHandler(t.Context()).ServeHTTP(response, request)
 					if response.Code != http.StatusBadRequest || response.Header().Get("WireHop-Rejection") != "" {

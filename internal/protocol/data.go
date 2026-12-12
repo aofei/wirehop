@@ -40,8 +40,9 @@ func MarshalData(data Data) (Frame, error) {
 		return Frame{}, err
 	}
 
-	payload := make([]byte, dataPayloadSize(data))
-	encodeDataPayload(payload, data)
+	millis, size := dataLayout(data)
+	payload := make([]byte, size)
+	encodeDataPayload(payload, data, millis)
 	return Frame{Type: FrameData, Payload: payload}, nil
 }
 
@@ -50,7 +51,8 @@ func DataFrameSize(data Data) (int, error) {
 	if err := validateData(data); err != nil {
 		return 0, err
 	}
-	return FrameSize(dataPayloadSize(data)), nil
+	_, size := dataLayout(data)
+	return FrameSize(size), nil
 }
 
 // MarshalDataFrame returns one complete data-frame encoding without an intermediate payload copy.
@@ -63,14 +65,14 @@ func AppendDataFrame(destination []byte, data Data) ([]byte, error) {
 	if err := validateData(data); err != nil {
 		return destination, err
 	}
-	contentSize := dataPayloadSize(data)
+	millis, contentSize := dataLayout(data)
 	size := FrameSize(contentSize)
 	start := len(destination)
 	destination = slices.Grow(destination, size)
 	destination = destination[:start+size]
 	encoded := destination[start:]
 	headerSize := size - contentSize
-	encodeDataPayload(encoded[headerSize:], data)
+	encodeDataPayload(encoded[headerSize:], data, millis)
 	putFrameHeader(encoded, contentSize, FrameData)
 	return destination, nil
 }
@@ -90,17 +92,19 @@ func validateData(data Data) error {
 	return nil
 }
 
-// encodeDataPayload writes data into a validated payload-sized destination.
-func encodeDataPayload(payload []byte, data Data) {
-	metadataSize := uvarintSize(data.PacketID) + uvarintSize(deadlineMillis(data.DeadlineMicros))
-	copy(payload[metadataSize:], data.Payload)
-	offset := binary.PutUvarint(payload, data.PacketID)
-	binary.PutUvarint(payload[offset:], deadlineMillis(data.DeadlineMicros))
+// dataLayout rounds the deadline up without overflow and sizes the validated Data payload.
+func dataLayout(data Data) (millis uint64, size int) {
+	micros := data.DeadlineMicros
+	millis = micros/DeadlineResolutionMicros + min(micros%DeadlineResolutionMicros, 1)
+	return millis, uvarintSize(data.PacketID) + uvarintSize(millis) + len(data.Payload)
 }
 
-// dataPayloadSize returns the exact content length of validated data.
-func dataPayloadSize(data Data) int {
-	return uvarintSize(data.PacketID) + uvarintSize(deadlineMillis(data.DeadlineMicros)) + len(data.Payload)
+// encodeDataPayload writes data into a validated payload-sized destination.
+func encodeDataPayload(payload []byte, data Data, millis uint64) {
+	// Move the datagram first in case its source overlaps the metadata.
+	copy(payload[len(payload)-len(data.Payload):], data.Payload)
+	offset := binary.PutUvarint(payload, data.PacketID)
+	binary.PutUvarint(payload[offset:], millis)
 }
 
 // ParseData parses and validates one generic data frame.
@@ -108,23 +112,21 @@ func ParseData(frame Frame) (Data, error) {
 	if frame.Type != FrameData {
 		return Data{}, ErrInvalidDataFrame
 	}
-	var data Data
-	payload, err := parseIntegers(frame.Payload, &data.PacketID, &data.DeadlineMicros)
+	id, n, err := parseUvarint(frame.Payload)
 	if err != nil {
 		return Data{}, ErrInvalidDataFrame
 	}
-	if data.DeadlineMicros > math.MaxUint64/DeadlineResolutionMicros {
+	millis, m, err := parseUvarint(frame.Payload[n:])
+	if err != nil || millis > math.MaxUint64/DeadlineResolutionMicros {
 		return Data{}, ErrInvalidDataFrame
 	}
-	data.DeadlineMicros *= DeadlineResolutionMicros
-	data.Payload = payload
+	data := Data{
+		PacketID:       id,
+		DeadlineMicros: millis * DeadlineResolutionMicros,
+		Payload:        frame.Payload[n+m:],
+	}
 	if err := validateData(data); err != nil {
 		return Data{}, err
 	}
 	return data, nil
-}
-
-// deadlineMillis rounds a validated runtime deadline up without unsigned overflow.
-func deadlineMillis(micros uint64) uint64 {
-	return micros/DeadlineResolutionMicros + min(micros%DeadlineResolutionMicros, 1)
 }

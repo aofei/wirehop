@@ -133,7 +133,7 @@ func TestReceiverDeliverBatchDeadlineBounds(t *testing.T) {
 			for index := range data {
 				data[index].Payload[4] = byte(data[index].PacketID)
 			}
-			if err := receiver.ValidateDeadlines([]uint64{liveDeadline, tt.deadline}); err != nil {
+			if err := receiver.ValidateDeadlines(data); err != nil {
 				t.Fatal(err)
 			}
 			if err := receiver.deliverBatch(t.Context(), data); err != nil {

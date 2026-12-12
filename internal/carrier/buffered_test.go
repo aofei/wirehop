@@ -414,26 +414,52 @@ func TestStreamConnTLSRecordPrefix(t *testing.T) {
 	}
 }
 
-func TestStreamConnBorrowedPrefixWithMalformedTail(t *testing.T) {
-	left, right := net.Pipe()
-	stream := NewStreamConn(right)
-	t.Cleanup(func() {
-		left.Close()
-		stream.Close()
-	})
-	want := protocol.Frame{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, 1452)}
-	encoded, err := protocol.MarshalFrame(want)
+func TestReadFramesMalformedTail(t *testing.T) {
+	want := []protocol.Frame{
+		{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, 1452)},
+		{Type: protocol.FramePing, Payload: []byte{1}},
+	}
+	encoded, err := protocol.MarshalFrame(want[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := len(encoded) - 1
+	encoded, err = protocol.AppendFrame(encoded, want[1])
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded = append(encoded, 0, 0)
-	go func() { left.Write(encoded) }()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	var frames [16]protocol.Frame
-	count, err := stream.ReadFrames(ctx, frames[:])
-	if count != 1 || !errors.Is(err, protocol.ErrInvalidFrameType) || !reflect.DeepEqual(frames[0], want) {
-		t.Fatalf("malformed tail lost its valid prefix: %d frames, %v", count, err)
+	for _, tt := range []struct {
+		name      string
+		webSocket bool
+		limit     int
+		reads     int
+	}{
+		{name: "Stream", limit: len(encoded), reads: 1},
+		{name: "StreamFragmented", limit: cut, reads: 2},
+		{name: "WebSocket", webSocket: true, limit: len(encoded), reads: 1},
+		{name: "WebSocketFragmented", webSocket: true, limit: cut, reads: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := &fragmentedReadConn{input: bytes.NewReader(encoded), limit: tt.limit}
+			var stream Conn
+			if tt.webSocket {
+				stream = &WebSocketConn{
+					messageReader: bufio.NewReaderSize(input, streamReadBufferSize),
+					messageOpen:   true,
+				}
+			} else {
+				stream = NewStreamConn(input)
+			}
+			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			count, err := ReadFrames(context.Background(), stream, frames[:])
+			if !errors.Is(err, protocol.ErrInvalidFrameType) || !reflect.DeepEqual(frames[:count], want) {
+				t.Fatalf("malformed tail lost its valid prefix: %d frames, %v", count, err)
+			}
+			if input.reads != tt.reads {
+				t.Fatalf("underlying reads = %d, want %d", input.reads, tt.reads)
+			}
+		})
 	}
 }
 

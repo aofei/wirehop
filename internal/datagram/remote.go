@@ -177,6 +177,9 @@ func (e *Remote) ReadBatch(ctx context.Context, packets []Packet) (int, error) {
 		if result.err != nil {
 			return 0, result.err
 		}
+		if result.count <= len(packets) {
+			return copy(packets, result.packets[:result.count]), nil
+		}
 		e.pending = result
 		e.pendingOffset = 0
 		return e.consumePending(packets), nil

@@ -106,6 +106,54 @@ func BenchmarkDataEncoding(b *testing.B) {
 	})
 }
 
+func BenchmarkDataCodec(b *testing.B) {
+	for _, tt := range []struct {
+		name     string
+		packetID uint64
+		deadline uint64
+		size     int
+	}{
+		{name: "Startup", packetID: 1, deadline: 5_000_000, size: 32},
+		{name: "Small", packetID: 1_000_000_000, deadline: 864_005_000_000, size: 32},
+		{name: "MTU", packetID: 1_000_000_000, deadline: 864_005_000_000, size: 1452},
+		{name: "LongSession", packetID: 8_640_000_000, deadline: 6_048_005_000_000, size: 1452},
+	} {
+		data := Data{
+			PacketID:       tt.packetID,
+			DeadlineMicros: tt.deadline,
+			Payload:        make([]byte, tt.size),
+		}
+		data.Payload[0] = 4
+		b.Run("Append/"+tt.name, func(b *testing.B) {
+			buffer := make([]byte, 0, MaxEncodedFrameSize)
+			b.ReportAllocs()
+			b.SetBytes(int64(tt.size))
+			for b.Loop() {
+				encoded, err := AppendDataFrame(buffer, data)
+				if err != nil {
+					b.Fatal(err)
+				}
+				benchmarkEncodingSink = encoded
+			}
+			b.ReportMetric(float64(len(benchmarkEncodingSink)-tt.size), "overhead-bytes/op")
+		})
+
+		b.Run("Parse/"+tt.name, func(b *testing.B) {
+			frame, err := MarshalData(data)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(tt.size))
+			for b.Loop() {
+				if _, err := ParseData(frame); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkFrameReader(b *testing.B) {
 	encoded, err := MarshalFrame(Frame{Type: FrameDeliveryReport, Payload: make([]byte, 1420)})
 	if err != nil {

@@ -80,6 +80,12 @@ const (
 	protocolErrorWriteTimeout = 200 * time.Millisecond
 )
 
+// AdmissionTiming holds the server timestamps sent in one lane generation's admission response.
+type AdmissionTiming struct {
+	ReceiveMicros uint64
+	SendMicros    uint64
+}
+
 // LaneConfig contains the resources and immutable identity for one connection generation.
 type LaneConfig struct {
 	Carrier  carrier.Conn
@@ -93,6 +99,7 @@ type LaneConfig struct {
 	LaneID           protocol.LaneID
 	Generation       uint64
 	InitialFrames    []protocol.Frame
+	AdmissionTiming  AdmissionTiming
 	ClockSyncTimeout time.Duration
 	ClockSynced      func()
 	ControlCapacity  int
@@ -114,6 +121,7 @@ type Lane struct {
 	laneID            protocol.LaneID
 	generation        uint64
 	initialFrames     []protocol.Frame
+	admissionTiming   AdmissionTiming
 	clockSyncTimeout  time.Duration
 	clockSynced       func()
 	control           chan controlWrite
@@ -197,6 +205,7 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		dataRecordBytes: carrier.DataRecordSize(config.Carrier),
 		observer:        config.Observer, sessionClose: config.SessionClose, sessionFailure: config.SessionFailure,
 		laneID: config.LaneID, generation: config.Generation, initialFrames: initialFrames,
+		admissionTiming:  config.AdmissionTiming,
 		clockSyncTimeout: config.ClockSyncTimeout, clockSynced: config.ClockSynced,
 		control: make(chan controlWrite, config.ControlCapacity), pong: make(chan controlWrite, 1),
 		reportInterval: config.ReportInterval,
@@ -719,7 +728,6 @@ func (l *Lane) read(ctx context.Context) error {
 // readDataBatch validates, acknowledges, and delivers one consecutive data-frame vector.
 func (l *Lane) readDataBatch(ctx context.Context, frames []protocol.Frame) error {
 	var data [datagram.MaximumBatchSize]protocol.Data
-	var deadlines [datagram.MaximumBatchSize]uint64
 	var frameBytes uint64
 	count := 0
 	for _, frame := range frames {
@@ -735,11 +743,10 @@ func (l *Lane) readDataBatch(ctx context.Context, frames []protocol.Frame) error
 			return ErrInvalidWireGuardPacket
 		}
 		data[count] = packet
-		deadlines[count] = packet.DeadlineMicros
 		count++
 	}
 	if count > 0 {
-		if err := l.receiver.ValidateDeadlines(deadlines[:count]); err != nil {
+		if err := l.receiver.ValidateDeadlines(data[:count]); err != nil {
 			return err
 		}
 	}
@@ -838,15 +845,17 @@ func (l *Lane) readControl(ctx context.Context, frame protocol.Frame, clockSyncP
 	}
 }
 
-// readClockSync updates the sender-to-receiver monotonic clock mapping.
+// readClockSync completes the client's sample with this generation's admission timestamps.
 func (l *Lane) readClockSync(frame protocol.Frame) error {
 	syncFrame, err := protocol.ParseClockSync(frame)
 	if err != nil {
 		return err
 	}
 	sample := clockmap.Sample{
-		LocalSendMicros: syncFrame.ClientSendMicros, RemoteReceiveMicros: syncFrame.ServerReceiveMicros,
-		RemoteSendMicros: syncFrame.ServerSendMicros, LocalReceiveMicros: syncFrame.ClientReceiveMicros,
+		LocalSendMicros:     syncFrame.ClientSendMicros,
+		RemoteReceiveMicros: l.admissionTiming.ReceiveMicros,
+		RemoteSendMicros:    l.admissionTiming.SendMicros,
+		LocalReceiveMicros:  syncFrame.ClientReceiveMicros,
 	}
 	mapping, err := clockmap.Estimate(sample)
 	if err != nil {
@@ -1042,10 +1051,11 @@ type reportSnapshot struct {
 	parsedAt  time.Time
 }
 
-// noteParseLocked records the latest progress time and the start of a changed-progress burst.
+// noteParseLocked starts a new reporting interval at the first parse beyond the
+// claimed prefix, even if its carrier write has not finished yet.
 func (p *deliveryProgress) noteParseLocked() {
 	now := time.Now()
-	if p.revision == p.reported {
+	if p.revision == p.reported || p.revision == p.pendingRevision {
 		p.firstChangedAt = now
 		p.eager = p.parsedAt.IsZero() || now.Sub(p.parsedAt) >= defaultReportInterval
 	}

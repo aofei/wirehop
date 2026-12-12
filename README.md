@@ -33,7 +33,7 @@ WebSocket lanes use HTTPS proxy selection and a CONNECT tunnel through HTTP or H
 `socks5h` proxy URLs use native SOCKS tunneling. SOCKS user info requires a 1-255 byte username and a password of at
 most 255 bytes.
 
-A reverse proxy must preserve the exact path, admission request headers, WebSocket Upgrade, selected subprotocol, and
+A reverse proxy must preserve the exact path, `Authorization` header, WebSocket Upgrade, selected subprotocol, and
 `WireHop-Rejection` response header. It must not cache or intercept WireHop admission responses. For nginx, use
 `proxy_intercept_errors off` in the WireHop location.
 

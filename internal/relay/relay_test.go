@@ -1996,9 +1996,7 @@ func TestLaneRequiresInitialClockSync(t *testing.T) {
 }
 
 func TestLaneRejectsUnexpectedClockSync(t *testing.T) {
-	frame, err := protocol.MarshalClockSync(protocol.ClockSync{
-		ClientSendMicros: 1, ServerReceiveMicros: 1, ServerSendMicros: 1, ClientReceiveMicros: 1,
-	})
+	frame, err := protocol.MarshalClockSync(protocol.ClockSync{ClientSendMicros: 1, ClientReceiveMicros: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

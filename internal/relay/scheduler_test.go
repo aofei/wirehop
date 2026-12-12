@@ -408,77 +408,84 @@ func TestSelectCandidatesExhaustiveGroupScores(t *testing.T) {
 }
 
 func TestSchedulerDuplicatesControlAcrossPathGroups(t *testing.T) {
-	deadline := time.Now().Add(time.Second)
-	payload := relayWireGuardPacket(wgpacket.HandshakeInitiation)
-	encodedSize := dataFrameSize(protocol.Data{PacketID: 1, DeadlineMicros: uint64(deadline.UnixMicro()), Payload: payload})
-	budget, err := retention.NewBudget(retention.Limits{Packets: 2, Bytes: 2 * encodedSize})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ingress, err := packetqueue.NewWithBudget[Packet](packetqueue.Limits{
-		Packets: 1, Bytes: len(payload),
-	}, budget, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ingress.Push(packetqueue.Item[Packet]{
-		Value: Packet{
-			Packet: datagram.Packet{Kind: wgpacket.HandshakeInitiation, Payload: payload},
-		},
-		Size: len(payload), Priority: packetqueue.PriorityControl, Deadline: deadline,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var item packetqueue.Item[Packet]
-	err = ingress.TryPop(&item, ingress.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstStore, err := NewTransmissionStoreWithBudget(packetqueue.Limits{
-		Packets: 1, Bytes: encodedSize,
-	}, budget, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondStore, err := NewTransmissionStoreWithBudget(packetqueue.Limits{
-		Packets: 1, Bytes: encodedSize,
-	}, budget, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := &scheduledLane{
-		registration: schedulerRegistration(1, 1, firstStore),
-		rttMicros:    10, deliveryRate: 1_000_000, rttObserved: true,
-	}
-	second := &scheduledLane{
-		registration: schedulerRegistration(2, 2, secondStore),
-		rttMicros:    20, deliveryRate: 1_000_000, rttObserved: true,
-	}
-	lanes := map[protocol.LaneID]*scheduledLane{
-		first.registration.LaneID: first, second.registration.LaneID: second,
-	}
-	scheduler, err := NewScheduler(&Ingress{queue: ingress})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var preferred protocol.LaneID
-	scheduled, err := scheduler.schedule(lanes, &preferred, &item, scheduler.ingress.Now())
-	if err != nil || !scheduled {
-		t.Fatalf("schedule() = %t, %v", scheduled, err)
-	}
-	firstData := takeOneTransmission(t, firstStore)
-	secondData := takeOneTransmission(t, secondStore)
-	if firstData.PacketID != 1 || secondData.PacketID != firstData.PacketID ||
-		!bytes.Equal(firstData.Payload, payload) || !bytes.Equal(secondData.Payload, payload) {
-		t.Fatalf("duplicated control data = %+v and %+v", firstData, secondData)
-	}
-	if got := budget.Usage(); got != (retention.Usage{Packets: 2, Bytes: 2 * encodedSize}) {
-		t.Fatalf("budget usage after duplication = %+v", got)
-	}
-	releaseTransmissions(firstStore.drain())
-	releaseTransmissions(secondStore.drain())
-	if got := budget.Usage(); got != (retention.Usage{}) {
-		t.Fatalf("budget usage after release = %+v", got)
+	for _, tt := range []struct {
+		name   string
+		copies int
+	}{
+		{name: "BothLanes", copies: 2},
+		{name: "NoBudgetForSecondCopy", copies: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := relayWireGuardPacket(wgpacket.HandshakeInitiation)
+			deadline := time.Now().Add(time.Second)
+			encodedSize := dataFrameSize(protocol.Data{
+				PacketID:       1,
+				DeadlineMicros: uint64(deadline.UnixMicro()),
+				Payload:        payload,
+			})
+			budget, err := retention.NewBudget(retention.Limits{Packets: tt.copies, Bytes: tt.copies * encodedSize})
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits := packetqueue.Limits{Packets: 1, Bytes: encodedSize}
+			ingress, err := packetqueue.NewWithBudget[Packet](limits, budget, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ingress.Close()
+			packet := readSchedulerPacket(t, payload)
+			if err := ingress.Push(packetqueue.Item[Packet]{
+				Value:    newPacket(packet),
+				Size:     len(payload),
+				Priority: packetqueue.PriorityControl,
+				Deadline: deadline,
+			}); err != nil {
+				packet.Release()
+				t.Fatal(err)
+			}
+			var item packetqueue.Item[Packet]
+			if err := ingress.TryPop(&item, ingress.Now()); err != nil {
+				t.Fatal(err)
+			}
+			defer item.Release()
+			lanes := make(map[protocol.LaneID]*scheduledLane)
+			for id := byte(1); id <= 2; id++ {
+				store, err := NewTransmissionStoreWithBudget(limits, budget, time.Now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lanes[protocol.LaneID(id)] = &scheduledLane{
+					registration: schedulerRegistration(id, id, store),
+					rttMicros:    uint64(id) * 10,
+					deliveryRate: 1_000_000,
+					rttObserved:  true,
+				}
+			}
+			scheduler, err := NewScheduler(&Ingress{queue: ingress})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var preferred protocol.LaneID
+			scheduled, err := scheduler.schedule(lanes, &preferred, &item, scheduler.ingress.Now())
+			if err != nil || !scheduled || item.Value.Payload != nil {
+				t.Fatalf("schedule() = %t, %v, packet retained %t", scheduled, err, item.Value.Payload != nil)
+			}
+			if got := budget.Usage(); got != (retention.Usage{Packets: tt.copies, Bytes: tt.copies * encodedSize}) {
+				t.Fatalf("budget usage after duplication = %+v", got)
+			}
+			// Drain the first copy before the second writer takes its own reference.
+			for id := 1; id <= tt.copies; id++ {
+				store := lanes[protocol.LaneID(id)].registration.Store
+				data := takeOneTransmission(t, store)
+				if data.PacketID != 1 || !bytes.Equal(data.Payload, payload) {
+					t.Fatalf("lane %d control data = %+v", id, data)
+				}
+				releaseTransmissions(store.drain())
+			}
+			if got := budget.Usage(); got != (retention.Usage{}) {
+				t.Fatalf("budget usage after release = %+v", got)
+			}
+		})
 	}
 }
 
@@ -1519,10 +1526,15 @@ func TestScheduledLaneTransfersAggregateCapacity(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		byteLimit  int
+		closed     bool
+		keepPacket bool
 		wantQueued bool
 	}{
 		{name: "FitsEncodedFrame", byteLimit: encodedSize, wantQueued: true},
+		{name: "FirstCopy", byteLimit: encodedSize, keepPacket: true, wantQueued: true},
 		{name: "CannotGrowReservation", byteLimit: encodedSize - 1},
+		{name: "ClosedStore", byteLimit: encodedSize, closed: true},
+		{name: "ClosedFirstStore", byteLimit: encodedSize, closed: true, keepPacket: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			budget, err := retention.NewBudget(retention.Limits{Packets: 1, Bytes: test.byteLimit})
@@ -1544,10 +1556,14 @@ func TestScheduledLaneTransfersAggregateCapacity(t *testing.T) {
 				t.Fatal(err)
 			}
 			payload := relayWireGuardPacket(wgpacket.TransportData)
+			packet := readSchedulerPacket(t, payload)
 			if err := ingress.Push(packetqueue.Item[Packet]{
-				Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-				Size:  len(payload), Priority: packetqueue.PriorityNormal, Deadline: monotime.Time(10_000),
+				Value:    newPacket(packet),
+				Size:     len(payload),
+				Priority: packetqueue.PriorityNormal,
+				Deadline: monotime.Time(10_000),
 			}); err != nil {
+				packet.Release()
 				t.Fatal(err)
 			}
 			var item packetqueue.Item[Packet]
@@ -1555,9 +1571,19 @@ func TestScheduledLaneTransfersAggregateCapacity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if test.closed {
+				releaseTransmissions(store.drain())
+			}
 			lane := &scheduledLane{registration: LaneRegistration{Store: store}}
-			if queued := lane.enqueue(&item, 1, encodedSize, monotime.Time(1000)); queued != test.wantQueued {
+			if queued := lane.enqueue(&item, 1, encodedSize, monotime.Time(1000), test.keepPacket); queued != test.wantQueued {
 				t.Fatalf("enqueue() = %t, want %t", queued, test.wantQueued)
+			}
+			if test.wantQueued && !test.keepPacket {
+				if item.Value.Payload != nil {
+					t.Fatal("successful transfer retained the ingress packet")
+				}
+			} else if !bytes.Equal(item.Value.Payload, payload) {
+				t.Fatal("enqueue lost the packet needed for retry or duplication")
 			}
 			if test.wantQueued {
 				if got := budget.Usage(); got != (retention.Usage{Packets: 1, Bytes: encodedSize}) {
@@ -1568,8 +1594,8 @@ func TestScheduledLaneTransfersAggregateCapacity(t *testing.T) {
 				if got := budget.Usage(); got != (retention.Usage{Packets: 1, Bytes: payloadSize}) {
 					t.Fatalf("budget usage after failed enqueue = %+v", got)
 				}
-				item.ReleaseRetention()
 			}
+			item.Release()
 			if got := budget.Usage(); got != (retention.Usage{}) {
 				t.Fatalf("budget usage after release = %+v", got)
 			}
@@ -1673,25 +1699,7 @@ func TestSchedulerMigrateTransmissions(t *testing.T) {
 			}
 			defer func() { releaseTransmissions(destinationStore.drain()) }()
 			transmission := schedulerTransmission(1, wgpacket.TransportData, now().Add(time.Second))
-			local, err := datagram.ListenLocal(netip.MustParseAddrPort("127.0.0.1:0"), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer local.Close()
-			peer, err := net.ListenUDP("udp4", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer peer.Close()
-			if _, err := peer.WriteToUDPAddrPort(transmission.packet.Payload, local.LocalAddr()); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			packet, err := local.Read(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			packet := readSchedulerPacket(t, transmission.packet.Payload)
 			transmission.packet = packet
 			wantPayload := string(packet.Payload)
 			if err := sourceStore.push(transmission); err != nil {
@@ -2249,6 +2257,30 @@ func schedulerRegistration(id, group byte, store *TransmissionStore) LaneRegistr
 		SendMeasurement:      func(MeasurementWrite) bool { return true },
 		SendDeliveryReport:   func(protocol.DeliveryReport, time.Time, func()) bool { return true },
 	}
+}
+
+func readSchedulerPacket(t *testing.T, payload []byte) datagram.Packet {
+	t.Helper()
+	local, err := datagram.ListenLocal(netip.MustParseAddrPort("127.0.0.1:0"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	peer, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if _, err := peer.WriteToUDPAddrPort(payload, local.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	packet, err := local.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return packet
 }
 
 func schedulerTransmission(packetID uint64, kind wgpacket.Kind, deadline time.Time) retainedTransmission {

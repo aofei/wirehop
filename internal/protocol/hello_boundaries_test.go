@@ -110,14 +110,14 @@ func TestHelloWireLayout(t *testing.T) {
 		server  *ServerHello
 		encoded string
 	}{
-		{name: "Create", client: &ClientHello{Mode: HelloCreate, UnixSeconds: 1, MonotonicMicros: 2,
+		{name: "Create", client: &ClientHello{Mode: HelloCreate, UnixSeconds: 1,
 			Nonce: testNonce(3), LaneID: 4, Generation: 5, PathGroupID: 6, Target: target.MustParse("a:1")},
-			encoded: "57484f50000100430100000000000000010000000000000002030000000000000000000000040506613a31" +
-				"517d183d41a4c75959d5778ea181523ccecdc7a7b8fbf220a2499cef87e0655e"},
-		{name: "Join", client: &ClientHello{Mode: HelloJoin, UnixSeconds: 1, MonotonicMicros: 2,
+			encoded: "57484f500001003b010000000000000001030000000000000000000000040506613a31" +
+				"424d2339fa20d89c3b476811c490427a19e273329806cd30e3574758f82460a2"},
+		{name: "Join", client: &ClientHello{Mode: HelloJoin, UnixSeconds: 1,
 			Nonce: testNonce(3), LaneID: 4, Generation: 5, PathGroupID: 6, SessionID: testSessionID(7)},
-			encoded: "57484f50000100500200000000000000010000000000000002030000000000000000000000040506" +
-				"07000000000000000000000000000000da592db0707acc468cf2570b4d88d4426a3331bcee5d1e93960b42b7b47e1156"},
+			encoded: "57484f5000010048020000000000000001030000000000000000000000040506" +
+				"07000000000000000000000000000000a8780ecb6bd016166f4c362e23658693d9f210ef72047bfb98405f8cace1a508"},
 		{name: "Created", server: &ServerHello{Result: ServerSessionCreated, ServerUnixSeconds: 1,
 			RequestNonce: testNonce(3), ReceiveMicros: 9, SendMicros: 10, SessionID: testSessionID(7),
 			SessionSecret: testSessionSecret(8), PathGroupID: 6},
@@ -244,9 +244,9 @@ func TestHelloRejectsMalformedSelectors(t *testing.T) {
 		offsets []int
 	}{
 		{name: "Create", client: &ClientHello{Mode: HelloCreate, UnixSeconds: 1, Nonce: testNonce(1),
-			LaneID: 1, Generation: 1, PathGroupID: 1, Target: target.MustParse("a:1")}, offsets: []int{37, 38, 39}},
+			LaneID: 1, Generation: 1, PathGroupID: 1, Target: target.MustParse("a:1")}, offsets: []int{29, 30, 31}},
 		{name: "Join", client: &ClientHello{Mode: HelloJoin, UnixSeconds: 1, Nonce: testNonce(1),
-			LaneID: 1, Generation: 1, PathGroupID: 1, SessionID: testSessionID(1)}, offsets: []int{37, 38, 39}},
+			LaneID: 1, Generation: 1, PathGroupID: 1, SessionID: testSessionID(1)}, offsets: []int{29, 30, 31}},
 		{name: "Created", server: &ServerHello{Result: ServerSessionCreated, ServerUnixSeconds: 1,
 			RequestNonce: testNonce(1), SessionID: testSessionID(1), SessionSecret: testSessionSecret(1),
 			PathGroupID: 1}, offsets: []int{93}},

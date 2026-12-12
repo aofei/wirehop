@@ -492,28 +492,27 @@ func (s *Scheduler) Run(parent context.Context) (result error) {
 				return err
 			}
 			progressed = false
-			if !hasPending {
-				if hasPreempted {
-					pending = preempted
-					preempted = packetqueue.Item[Packet]{}
-					hasPending = true
-					hasPreempted = false
-					progressed = true
-				} else if len(lanes) > 0 {
-					err := s.ingress.TryPop(&pending, now)
-					switch {
-					case err == nil:
-						hasPending = true
-						progressed = true
-					case errors.Is(err, packetqueue.ErrEmpty):
-					case errors.Is(err, packetqueue.ErrClosed):
-						return queueResult(ctx, "dequeue scheduler ingress", err)
-					default:
-						return err
-					}
-				}
+			if !hasPending && hasPreempted {
+				pending = preempted
+				preempted = packetqueue.Item[Packet]{}
+				hasPending = true
+				hasPreempted = false
+				progressed = true
 			}
-			if hasPending && pending.Priority == packetqueue.PriorityNormal {
+			// TryPop already checks control first. Only held packets need a fresh preemption check.
+			if !hasPending && len(lanes) > 0 {
+				err := s.ingress.TryPop(&pending, now)
+				switch {
+				case err == nil:
+					hasPending = true
+					progressed = true
+				case errors.Is(err, packetqueue.ErrEmpty):
+				case errors.Is(err, packetqueue.ErrClosed):
+					return queueResult(ctx, "dequeue scheduler ingress", err)
+				default:
+					return err
+				}
+			} else if hasPending && pending.Priority == packetqueue.PriorityNormal {
 				err := s.ingress.TryPopPriority(packetqueue.PriorityControl, &controlCandidate, now)
 				switch {
 				case err == nil:
@@ -1021,20 +1020,22 @@ func (s *Scheduler) schedule(lanes map[protocol.LaneID]*scheduledLane, preferred
 		return true, nil
 	}
 	scheduled := false
-	for _, lane := range candidates.lanes[:candidates.count] {
-		if lane.enqueue(item, packetID, size, now) {
-			if !control && !initialKeepalive {
-				s.recordTransportAssignment(lanes, *preferred, lane, now)
-				*preferred = lane.registration.LaneID
+	for index, lane := range candidates.lanes[:candidates.count] {
+		if !lane.enqueue(item, packetID, size, now, index+1 < candidates.count) {
+			if scheduled {
+				// The first copy succeeded but the second could not take the remaining reference.
+				item.Release()
 			}
-			scheduled = true
-		} else if !control {
-			return false, nil
+			continue
 		}
+		if !control && !initialKeepalive {
+			s.recordTransportAssignment(lanes, *preferred, lane, now)
+			*preferred = lane.registration.LaneID
+		}
+		scheduled = true
 	}
 	if scheduled {
 		s.packetID = packetID
-		item.Release()
 	}
 	return scheduled, nil
 }
@@ -1185,24 +1186,34 @@ func (l *scheduledLane) retentionDelay(bytes uint64) uint64 {
 	return base + queueMicros
 }
 
-// enqueue retains one newly identified packet using the encoded size already validated by the scheduler.
-func (l *scheduledLane) enqueue(item *packetqueue.Item[Packet], packetID uint64, size int, now time.Time) bool {
-	packet := item.Value.Retain()
+// enqueue transfers the packet on success, retaining a separate reference only when another candidate needs it.
+func (l *scheduledLane) enqueue(item *packetqueue.Item[Packet], packetID uint64, size int, now time.Time,
+	keepPacket bool) bool {
 	budget, ok := item.TakeRetention(size)
 	if !ok {
-		packet.Release()
 		return false
 	}
+	packet := item.Value
+	if keepPacket {
+		packet = packet.Retain()
+	}
 	transmission := retainedTransmission{
-		packetID: packetID, deadlineMicros: uint64(item.Deadline.UnixMicro()),
-		budget: budget, packet: packet.Packet,
+		packetID:       packetID,
+		deadlineMicros: uint64(item.Deadline.UnixMicro()),
+		budget:         budget,
+		packet:         packet.Packet,
 	}
-	if l.registration.Store.pushAt(transmission, now) == nil {
-		return true
+	if err := l.registration.Store.pushValidatedAt(transmission, size, now); err != nil {
+		item.RestoreRetention(budget, size)
+		if keepPacket {
+			packet.Release()
+		}
+		return false
 	}
-	item.RestoreRetention(budget, size)
-	transmission.releasePacket()
-	return false
+	if !keepPacket {
+		item.Value = Packet{}
+	}
+	return true
 }
 
 // enqueueTransmission retains one packet in the lane generation.

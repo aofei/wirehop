@@ -59,7 +59,7 @@ func TestClientHello(t *testing.T) {
 				t.Fatalf("ParseClientHello() = %#v, want %#v", got, hello)
 			}
 
-			encoded[30] ^= 1
+			encoded[18] ^= 1
 			tampered, err := ParseClientHello(encoded)
 			if err != nil {
 				t.Fatal(err)
@@ -410,7 +410,7 @@ func FuzzParseServerHello(f *testing.F) {
 
 func testClientHello(mode HelloMode, sessionID SessionID, endpoint target.Endpoint) ClientHello {
 	return ClientHello{
-		Mode: mode, UnixSeconds: 1_700_000_000, MonotonicMicros: 1234, Nonce: testNonce(1),
+		Mode: mode, UnixSeconds: 1_700_000_000, Nonce: testNonce(1),
 		LaneID: testLaneID(2), Generation: 1, PathGroupID: testPathGroupID(3), SessionID: sessionID, Target: endpoint,
 	}
 }

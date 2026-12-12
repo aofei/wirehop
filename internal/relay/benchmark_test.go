@@ -623,7 +623,6 @@ func BenchmarkReceiverDeliverBatchProtocolClock(b *testing.B) {
 			payload := make([]byte, 1452)
 			copy(payload, relayWireGuardPacket(wgpacket.TransportData))
 			var data [datagram.MaximumBatchSize]protocol.Data
-			var deadlines [datagram.MaximumBatchSize]uint64
 			// Allocate the complete replay bitmap before measuring the steady state.
 			receiver.deduplication.Observe(windowSize - 1)
 			deadline := clock.NowMicros() + uint64(time.Second/time.Microsecond)
@@ -634,10 +633,9 @@ func BenchmarkReceiverDeliverBatchProtocolClock(b *testing.B) {
 				if tt.reordered {
 					data[index].PacketID = uint64(windowSize + tt.count - index)
 				}
-				deadlines[index] = deadline
 			}
 			// Populate the initial packet set before timing duplicate lookups.
-			if err := receiver.ValidateDeadlines(deadlines[:tt.count]); err != nil {
+			if err := receiver.ValidateDeadlines(data[:tt.count]); err != nil {
 				b.Fatal(err)
 			}
 			if err := receiver.deliverBatch(context.Background(), data[:tt.count]); err != nil {
@@ -660,9 +658,8 @@ func BenchmarkReceiverDeliverBatchProtocolClock(b *testing.B) {
 						data[index].PacketID += uint64(tt.count)
 					}
 					data[index].DeadlineMicros = deadline
-					deadlines[index] = deadline
 				}
-				if err := receiver.ValidateDeadlines(deadlines[:tt.count]); err != nil {
+				if err := receiver.ValidateDeadlines(data[:tt.count]); err != nil {
 					b.Fatal(err)
 				}
 				if err := receiver.deliverBatch(context.Background(), data[:tt.count]); err != nil {

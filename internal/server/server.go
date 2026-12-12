@@ -589,7 +589,8 @@ func (s *Server) serveRawCreate(ctx context.Context, connection net.Conn, hello 
 		return fmt.Errorf("clear server handshake deadline: %w", err)
 	}
 	releaseAdmission()
-	return session.runLane(carrier.NewStreamConn(connection), hello.LaneID, hello.Generation, hello.PathGroupID)
+	return session.runLane(carrier.NewStreamConn(connection), hello.LaneID, hello.Generation, hello.PathGroupID,
+		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
 }
 
 // prepareRawSession cancels target preparation when the creator disconnects or sends premature data. The stream has
@@ -678,7 +679,8 @@ func (s *Server) serveRawJoin(connection net.Conn, hello protocol.ClientHello,
 		return err
 	}
 	releaseAdmission()
-	return session.runLane(carrier.NewStreamConn(connection), hello.LaneID, hello.Generation, hello.PathGroupID)
+	return session.runLane(carrier.NewStreamConn(connection), hello.LaneID, hello.Generation, hello.PathGroupID,
+		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
 }
 
 // reject writes one authenticated raw-stream rejection.
@@ -866,10 +868,14 @@ func (s *Server) serveWebSocketCreate(ctx context.Context, writer http.ResponseW
 		session.close()
 		return ErrSessionClosed
 	}
-	created, err := protocol.MarshalSessionCreated(protocol.SessionCreated{
-		SessionID: sessionID, SessionSecret: sessionSecret, PathGroupID: creation.PathGroupID,
-		ReceiveMicros: receiveMicros, SendMicros: s.config.Clock.NowMicros(),
-	})
+	response := protocol.SessionCreated{
+		SessionID:     sessionID,
+		SessionSecret: sessionSecret,
+		PathGroupID:   creation.PathGroupID,
+		ReceiveMicros: receiveMicros,
+		SendMicros:    s.config.Clock.NowMicros(),
+	}
+	created, err := protocol.MarshalSessionCreated(response)
 	if err != nil {
 		session.close()
 		return reportLaneError(fmt.Errorf("marshal session creation response: %w", err))
@@ -881,7 +887,8 @@ func (s *Server) serveWebSocketCreate(ctx context.Context, writer http.ResponseW
 		return err
 	}
 	releaseAdmission()
-	return session.runLane(stream, creation.LaneID, creation.Generation, creation.PathGroupID)
+	return session.runLane(stream, creation.LaneID, creation.Generation, creation.PathGroupID,
+		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
 }
 
 // serveWebSocketJoin authenticates a session-bound join before upgrading.
@@ -914,10 +921,13 @@ func (s *Server) serveWebSocketJoin(ctx context.Context, writer http.ResponseWri
 		return err
 	}
 	defer stream.Close()
-	accepted, err := protocol.MarshalLaneAccepted(protocol.LaneAccepted{
-		SessionID: session.id, PathGroupID: join.PathGroupID, ReceiveMicros: receiveMicros,
-		SendMicros: s.config.Clock.NowMicros(),
-	})
+	response := protocol.LaneAccepted{
+		SessionID:     session.id,
+		PathGroupID:   join.PathGroupID,
+		ReceiveMicros: receiveMicros,
+		SendMicros:    s.config.Clock.NowMicros(),
+	}
+	accepted, err := protocol.MarshalLaneAccepted(response)
 	if err != nil {
 		session.rejectReservedLane()
 		return reportLaneError(fmt.Errorf("marshal lane acceptance response: %w", err))
@@ -929,7 +939,8 @@ func (s *Server) serveWebSocketJoin(ctx context.Context, writer http.ResponseWri
 		return err
 	}
 	releaseAdmission()
-	return session.runLane(stream, join.LaneID, join.Generation, join.PathGroupID)
+	return session.runLane(stream, join.LaneID, join.Generation, join.PathGroupID,
+		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
 }
 
 // rejectWebSocket writes one authenticated WebSocket admission rejection and returns cause.

@@ -230,7 +230,7 @@ func TestSessionLaneCancellationClosesNormally(t *testing.T) {
 	}
 	connection := newCloseModeCarrier()
 	result := make(chan error, 1)
-	go func() { result <- session.runLane(connection, laneID, 1, pathGroupID) }()
+	go func() { result <- session.runLane(connection, laneID, 1, pathGroupID, relay.AdmissionTiming{}) }()
 	waitSessionCondition(t, func() bool {
 		session.mu.Lock()
 		defer session.mu.Unlock()
@@ -264,7 +264,7 @@ func TestSessionCloseRacesLaneAttachment(t *testing.T) {
 		}
 		connection := newCloseModeCarrier()
 		result := make(chan error, 1)
-		go func() { result <- session.runLane(connection, laneID, 1, pathGroupID) }()
+		go func() { result <- session.runLane(connection, laneID, 1, pathGroupID, relay.AdmissionTiming{}) }()
 		session.close()
 		if err := <-result; err == nil {
 			t.Fatal("runLane() succeeded after concurrent session closure")
@@ -954,7 +954,7 @@ func TestRawClockSkewIsRetryable(t *testing.T) {
 	instance := newSessionTestServer(t, token, target, time.Second)
 	instance.config.WallClock = func() time.Time { return time.Unix(2_000, 0) }
 	hello := protocol.ClientHello{
-		Mode: protocol.HelloCreate, UnixSeconds: 3_000, MonotonicMicros: 1,
+		Mode: protocol.HelloCreate, UnixSeconds: 3_000,
 		Nonce: protocol.Nonce{2}, LaneID: protocol.LaneID(1), Generation: 1,
 		PathGroupID: protocol.PathGroupID(1), Target: target,
 	}

@@ -102,6 +102,50 @@ func TestRemote(t *testing.T) {
 	packet.Release()
 }
 
+func TestRemoteReadBatch(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		limit int
+	}{
+		{name: "FullVector", limit: MaximumBatchSize},
+		{name: "PartialVector", limit: 3},
+		{name: "Single", limit: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			remote := &Remote{
+				ctx:   t.Context(),
+				reads: make(chan remoteRead, 1),
+			}
+			defer remote.pending.release()
+			var result remoteRead
+			for index := range MaximumBatchSize {
+				payload := wireGuardPacket(4, 32)
+				payload[4] = byte(index)
+				result.packets[index] = ownPacket(wgpacket.TransportData, payload)
+				result.count++
+			}
+			remote.reads <- result
+			var packets [MaximumBatchSize]Packet
+			for offset := 0; offset < result.count; {
+				count, err := remote.ReadBatch(t.Context(), packets[:tt.limit])
+				if err != nil || count != min(tt.limit, result.count-offset) {
+					t.Fatalf("ReadBatch() at %d returned %d packets, %v", offset, count, err)
+				}
+				for index := range count {
+					if packets[index].Payload[4] != byte(offset+index) || packets[index].buffer != result.packets[offset+index].buffer {
+						t.Fatal("read changed packet order or ownership")
+					}
+					packets[index].Release()
+				}
+				offset += count
+			}
+			if remote.pending.count != 0 || remote.pendingOffset != 0 {
+				t.Fatal("drained read left pending packets")
+			}
+		})
+	}
+}
+
 func TestRemoteReadBatchCancellation(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

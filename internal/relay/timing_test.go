@@ -384,16 +384,14 @@ func TestReceiverWriteBatchInvalidatedDeadlineReleasesBuffers(t *testing.T) {
 				t.Fatal(err)
 			}
 			var data []protocol.Data
-			var deadlines []uint64
 			for index, id := range tt.ids {
 				deadline := uint64(2000)
 				if index == len(tt.ids)-1 {
 					deadline = 1000 + protocol.MaxPacketLifetimeMicros
 				}
 				data = append(data, protocol.Data{PacketID: id, DeadlineMicros: deadline, Payload: []byte{byte(id)}})
-				deadlines = append(deadlines, deadline)
 			}
-			if err := receiver.ValidateDeadlines(deadlines); err != nil {
+			if err := receiver.ValidateDeadlines(data); err != nil {
 				t.Fatal(err)
 			}
 			// Another lane can update the clock mapping between validation and acquisition of the UDP write slot.
@@ -430,7 +428,7 @@ func TestReceiverDeliverBatchDeadlineAfterClockChange(t *testing.T) {
 		{PacketID: 2, DeadlineMicros: 2000, Payload: []byte{2}},
 		{PacketID: 1, DeadlineMicros: 2000 + protocol.MaxPacketLifetimeMicros, Payload: []byte{1}},
 	}
-	if err := receiver.ValidateDeadlines([]uint64{data[0].DeadlineMicros, data[1].DeadlineMicros}); err != nil {
+	if err := receiver.ValidateDeadlines(data); err != nil {
 		t.Fatal(err)
 	}
 	receiver.UpdateClock(clockmap.Mapping{})
@@ -711,11 +709,10 @@ func TestLaneReadValidPrefixBeforeError(t *testing.T) {
 			lane.observer = observer
 			confirmed := false
 			if test.clockSync {
+				lane.admissionTiming = AdmissionTiming{ReceiveMicros: 2, SendMicros: 2}
 				lane.clockSyncTimeout = time.Second
 				lane.clockSynced = func() { confirmed = true }
-				frame, err := protocol.MarshalClockSync(protocol.ClockSync{
-					ClientSendMicros: 1, ServerReceiveMicros: 2, ServerSendMicros: 2, ClientReceiveMicros: 3,
-				})
+				frame, err := protocol.MarshalClockSync(protocol.ClockSync{ClientSendMicros: 1, ClientReceiveMicros: 3})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -785,19 +782,17 @@ func TestLaneReadClockSync(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		sync      protocol.ClockSync
+		timing    AdmissionTiming
 		malformed bool
 		ignoreRTT bool
 		err       error
 	}{
-		{name: "AdmissionSample", sync: protocol.ClockSync{
-			ClientSendMicros: 1000, ServerReceiveMicros: 9000, ServerSendMicros: 11_000, ClientReceiveMicros: 7000,
-		}},
-		{name: "QuantizedZeroRTT", sync: protocol.ClockSync{
-			ClientSendMicros: 1000, ServerReceiveMicros: 2000, ServerSendMicros: 2000, ClientReceiveMicros: 1000,
-		}},
-		{name: "ClockRateDifference", sync: protocol.ClockSync{
-			ClientSendMicros: 100, ServerReceiveMicros: 200, ServerSendMicros: 5_000_201, ClientReceiveMicros: 5_000_100,
-		}, ignoreRTT: true},
+		{name: "AdmissionSample", sync: protocol.ClockSync{ClientSendMicros: 1000, ClientReceiveMicros: 7000},
+			timing: AdmissionTiming{ReceiveMicros: 9000, SendMicros: 11_000}},
+		{name: "QuantizedZeroRTT", sync: protocol.ClockSync{ClientSendMicros: 1000, ClientReceiveMicros: 1000},
+			timing: AdmissionTiming{ReceiveMicros: 2000, SendMicros: 2000}},
+		{name: "ClockRateDifference", sync: protocol.ClockSync{ClientSendMicros: 100, ClientReceiveMicros: 5_000_100},
+			timing: AdmissionTiming{ReceiveMicros: 200, SendMicros: 5_000_201}, ignoreRTT: true},
 		{name: "MalformedSample", malformed: true, err: protocol.ErrInvalidControlFrame},
 		{name: "MaximumUncertainty", sync: protocol.ClockSync{
 			ClientReceiveMicros: 2 * uint64(maximumClockUncertainty/time.Microsecond),
@@ -811,6 +806,7 @@ func TestLaneReadClockSync(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
+			lane.admissionTiming = test.timing
 			observer := &timingSampleObserver{testLaneObserver: &testLaneObserver{}}
 			lane.observer = observer
 			frame, err := protocol.MarshalClockSync(test.sync)
@@ -831,8 +827,10 @@ func TestLaneReadClockSync(t *testing.T) {
 				return
 			}
 			want := clockmap.Sample{
-				LocalSendMicros: test.sync.ClientSendMicros, RemoteReceiveMicros: test.sync.ServerReceiveMicros,
-				RemoteSendMicros: test.sync.ServerSendMicros, LocalReceiveMicros: test.sync.ClientReceiveMicros,
+				LocalSendMicros:     test.sync.ClientSendMicros,
+				RemoteReceiveMicros: test.timing.ReceiveMicros,
+				RemoteSendMicros:    test.timing.SendMicros,
+				LocalReceiveMicros:  test.sync.ClientReceiveMicros,
 			}
 			if test.ignoreRTT {
 				if observer.samples != 0 || lane.reportRTTMicros.Load() != 0 {
@@ -847,6 +845,49 @@ func TestLaneReadClockSync(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("PerGeneration", func(t *testing.T) {
+		clock := &testClock{now: 1200}
+		receiver, err := NewReceiver(ReceiverConfig{Endpoint: newTestEndpoint(), Clock: clock, DeduplicationSize: 64})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Both generations exist before either completes its admission exchange.
+		var lanes [2]*Lane
+		for index, timing := range [...]AdmissionTiming{
+			{ReceiveMicros: 120, SendMicros: 160},
+			{ReceiveMicros: 1120, SendMicros: 1180},
+		} {
+			lanes[index], err = newObservedLane(LaneConfig{
+				Carrier:          newTestCarrier(),
+				Receiver:         receiver,
+				Store:            schedulerStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}),
+				Clock:            clock,
+				LaneID:           1,
+				Generation:       uint64(index + 1),
+				AdmissionTiming:  timing,
+				ClockSyncTimeout: time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		frame, err := protocol.MarshalClockSync(protocol.ClockSync{ClientSendMicros: 100, ClientReceiveMicros: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, want := range [...]clockmap.Mapping{
+			{OffsetMicros: -10, UncertaintyMicros: 30},
+			{OffsetMicros: 1000, UncertaintyMicros: 20},
+		} {
+			if err := lanes[index].readClockSync(frame); err != nil {
+				t.Fatal(err)
+			}
+			if receiver.mapping != want {
+				t.Fatalf("generation %d mapping = %+v, want %+v", index+1, receiver.mapping, want)
+			}
+		}
+	})
 }
 
 func TestLaneReadControlPongUncertainty(t *testing.T) {

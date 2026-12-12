@@ -122,20 +122,18 @@ func ParseDeliveryReport(frame Frame) (DeliveryReport, error) {
 	return report, nil
 }
 
-// ClockSync carries one complete four-timestamp clock sample.
+// ClockSync carries the client's timestamps for the lane's admission exchange.
 type ClockSync struct {
 	ClientSendMicros    uint64
-	ServerReceiveMicros uint64
-	ServerSendMicros    uint64
 	ClientReceiveMicros uint64
 }
 
 // MarshalClockSync returns a clock synchronization frame.
 func MarshalClockSync(sync ClockSync) (Frame, error) {
-	if sync.ClientReceiveMicros < sync.ClientSendMicros || sync.ServerSendMicros < sync.ServerReceiveMicros {
+	if sync.ClientReceiveMicros < sync.ClientSendMicros {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	payload := integerPayload(0, sync.ClientSendMicros, sync.ServerReceiveMicros, sync.ServerSendMicros, sync.ClientReceiveMicros)
+	payload := integerPayload(0, sync.ClientSendMicros, sync.ClientReceiveMicros)
 	return Frame{Type: FrameClockSync, Payload: payload}, nil
 }
 
@@ -145,11 +143,8 @@ func ParseClockSync(frame Frame) (ClockSync, error) {
 		return ClockSync{}, ErrInvalidControlFrame
 	}
 	var sync ClockSync
-	remaining, err := parseIntegers(frame.Payload, &sync.ClientSendMicros, &sync.ServerReceiveMicros, &sync.ServerSendMicros, &sync.ClientReceiveMicros)
-	if err != nil || len(remaining) != 0 {
-		return ClockSync{}, ErrInvalidControlFrame
-	}
-	if sync.ClientReceiveMicros < sync.ClientSendMicros || sync.ServerSendMicros < sync.ServerReceiveMicros {
+	remaining, err := parseIntegers(frame.Payload, &sync.ClientSendMicros, &sync.ClientReceiveMicros)
+	if err != nil || len(remaining) != 0 || sync.ClientReceiveMicros < sync.ClientSendMicros {
 		return ClockSync{}, ErrInvalidControlFrame
 	}
 	return sync, nil

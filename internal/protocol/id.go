@@ -1,11 +1,6 @@
 package protocol
 
-import (
-	"crypto/rand"
-	"encoding/hex"
-	"fmt"
-	"strconv"
-)
+import "crypto/rand"
 
 const (
 	// SessionIDSize is the encoded size of a session identifier.
@@ -52,26 +47,6 @@ func NewNonce() Nonce {
 	return nonce
 }
 
-// String returns the lowercase hexadecimal session identifier.
-func (id SessionID) String() string {
-	return hex.EncodeToString(id[:])
-}
-
-// String returns the canonical decimal lane identifier.
-func (id LaneID) String() string {
-	return strconv.FormatUint(uint64(id), 10)
-}
-
-// String returns the canonical decimal path group identifier.
-func (id PathGroupID) String() string {
-	return strconv.FormatUint(uint64(id), 10)
-}
-
-// String returns the lowercase hexadecimal handshake nonce.
-func (nonce Nonce) String() string {
-	return hex.EncodeToString(nonce[:])
-}
-
 // IsZero reports whether the session identifier is unset.
 func (id SessionID) IsZero() bool {
 	return id == SessionID{}
@@ -87,42 +62,6 @@ func (id PathGroupID) IsZero() bool {
 	return id == 0
 }
 
-// ParseSessionID parses a lowercase or uppercase hexadecimal session identifier.
-func ParseSessionID(value string) (SessionID, error) {
-	var id SessionID
-	if err := decodeHex(value, id[:]); err != nil {
-		return SessionID{}, fmt.Errorf("parse session ID: %w", err)
-	}
-	return id, nil
-}
-
-// ParseLaneID parses a nonzero canonical decimal lane identifier.
-func ParseLaneID(value string) (LaneID, error) {
-	id, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || id == 0 || strconv.FormatUint(id, 10) != value {
-		return 0, fmt.Errorf("invalid lane ID %q", value)
-	}
-	return LaneID(id), nil
-}
-
-// ParsePathGroupID parses a nonzero canonical decimal path group identifier.
-func ParsePathGroupID(value string) (PathGroupID, error) {
-	id, err := strconv.ParseUint(value, 10, 64)
-	if err != nil || id == 0 || strconv.FormatUint(id, 10) != value {
-		return 0, fmt.Errorf("invalid path group ID %q", value)
-	}
-	return PathGroupID(id), nil
-}
-
-// ParseNonce parses a lowercase or uppercase hexadecimal handshake nonce.
-func ParseNonce(value string) (Nonce, error) {
-	var nonce Nonce
-	if err := decodeHex(value, nonce[:]); err != nil {
-		return Nonce{}, fmt.Errorf("parse nonce: %w", err)
-	}
-	return nonce, nil
-}
-
 // fillRandom fills value with a cryptographically secure, nonzero random value.
 func fillRandom(value []byte) {
 	for {
@@ -133,15 +72,4 @@ func fillRandom(value []byte) {
 			}
 		}
 	}
-}
-
-// decodeHex decodes an exact-length hexadecimal value into dst.
-func decodeHex(value string, dst []byte) error {
-	if len(value) != hex.EncodedLen(len(dst)) {
-		return fmt.Errorf("invalid encoded length %d", len(value))
-	}
-	if _, err := hex.Decode(dst, []byte(value)); err != nil {
-		return fmt.Errorf("decode hexadecimal value: %w", err)
-	}
-	return nil
 }

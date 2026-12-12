@@ -1,9 +1,7 @@
 package wsheader
 
 import (
-	"encoding/base64"
 	"net/http"
-	"strings"
 
 	"github.com/aofei/wirehop/internal/protocol"
 )
@@ -22,20 +20,15 @@ func SetRejection(headers http.Header, rejection protocol.ServerHello) error {
 	if err != nil {
 		return err
 	}
-	headers.Set(headerRejection, base64.RawURLEncoding.EncodeToString(encoded))
+	headers.Set(headerRejection, headerEncoding.EncodeToString(encoded))
 	return nil
 }
 
 // ParseRejection decodes one canonical rejection from headers.
 func ParseRejection(headers http.Header) (protocol.ServerHello, error) {
-	value, err := single(headers, headerRejection)
-	if err != nil || len(value) > base64.RawURLEncoding.EncodedLen(protocol.MaxServerHelloSize) ||
-		strings.ContainsAny(value, "\r\n") {
-		return protocol.ServerHello{}, ErrInvalid
-	}
-	encoded, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	encoded, err := decodeHeader(headers, headerRejection, "", protocol.MaxServerHelloSize)
 	if err != nil {
-		return protocol.ServerHello{}, ErrInvalid
+		return protocol.ServerHello{}, err
 	}
 	rejection, err := protocol.ParseServerHello(encoded)
 	if err != nil || rejection.Result != protocol.ServerRejected {

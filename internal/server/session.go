@@ -191,7 +191,7 @@ func (s *serverSession) creationCredentials() (protocol.SessionID, protocol.Sess
 
 // runLane registers and serves one reserved lane generation.
 func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID, generation uint64,
-	pathGroupID protocol.PathGroupID) error {
+	pathGroupID protocol.PathGroupID, timing relay.AdmissionTiming) error {
 	defer s.rejectReservedLane()
 	store, err := relay.NewTransmissionStoreWithBudget(s.owner.config.LaneLimits, s.owner.retention, s.ingressQueue.Now)
 	if err != nil {
@@ -203,7 +203,7 @@ func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID,
 	lane, err := relay.NewLane(relay.LaneConfig{
 		Carrier: connection, Receiver: s.receiver, Store: store, Clock: s.owner.config.Clock,
 		Observer: s.scheduler, SessionClose: func(protocol.CloseReason) { s.close() }, SessionFailure: s.close,
-		LaneID: laneID, Generation: generation,
+		LaneID: laneID, Generation: generation, AdmissionTiming: timing,
 		ClockSyncTimeout: s.owner.config.HandshakeTimeout, ClockSynced: s.confirm,
 	})
 	if err != nil {
