@@ -261,7 +261,7 @@ func TestSchedulerTransportProbeBudgetImmutable(t *testing.T) {
 			if _, stale, err := store.acknowledge(uint64(packets), uint64(now.UnixMicro())+300_000); err != nil || stale {
 				t.Fatalf("initial discovery feedback = stale %t, %v", stale, err)
 			}
-			candidate.probeBytes = limit - uint64(dataFrameSize(protocol.Data{Payload: probePadding[:]}))
+			candidate.probeBytes = limit - protocol.ProbeFrameSize
 			primary.deliveryRate = tt.rate
 			if !scheduler.fillTransportProbe(lanes, 1, now, 0) || candidate.probeBytes != limit {
 				t.Fatal("incumbent rate change altered the captured discovery allowance")

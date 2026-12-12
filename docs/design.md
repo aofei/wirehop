@@ -254,7 +254,7 @@ cannot block later declarations.
 The client generates the authentication nonce and Unix timestamp after carrier preparation. It records the monotonic
 send time `t1` just before writing a signed raw hello, or when the HTTP transport reports that it has written the
 WebSocket Upgrade headers. DNS, connection establishment, proxy negotiation, and TLS setup precede the timing sample.
-The client sends `t1` in its first clock-sync frame.
+The client sends `t1` and the response receive time `t4` in its first clock-sync frame.
 
 Local validation enforces the configured per-session lane limit before this concurrent work begins. Carrier preparation
 is therefore concurrent across the accepted configuration while remaining bounded by explicit resource policy.
@@ -648,7 +648,7 @@ baseline allowance. At most one active period per session direction can instead 
 four feedback cycles at the incumbent's promotion threshold, bounded by the greater of 2 MiB or that lane's hard store
 byte limit. The allowance is captured only after its first frame enters the store and cannot change during that period,
 even when the incumbent or its rate changes. Existing round-robin admission rotates the larger allowance across eligible
-periods. Unknown capacity retains at most one unreported 4101-byte sample frame within the 16 KiB startup window. A
+periods. Unknown capacity retains at most one unreported 4096-byte sample frame within the 16 KiB startup window. A
 measured path with less than half a probe frame per unloaded feedback cycle also keeps at most one unreported probe.
 With no useful packet pending, measured padding credit fits at least one complete encoded probe, subject to the hard
 byte limit. This prevents a small initial estimate from disabling further discovery. Normal flight credit is unchanged.
@@ -1317,9 +1317,9 @@ reuse nonces deliberately. Timestamp rejection remains retryable `clock_skew` be
 
 ### Authentication for TCP and TLS lanes
 
-TCP and TLS lanes send the binary client hello defined in [Admission messages](#admission-messages). The HMAC covers
-all bytes before the tag, including the mode and the body length. Creation uses the long-term token as the HMAC key.
-Join uses the retained session secret.
+TCP and TLS lanes send the binary client hello defined in [Admission messages](#admission-messages). The HMAC covers all
+bytes before the tag, including the mode and the body length. Creation uses the long-term token as the HMAC key. Join
+uses the retained session secret.
 
 The server authenticates creation responses and pre-session rejections with the long-term token. Once a join resolves an
 existing session, its acceptance or rejection uses that session's secret. An unknown-session `session_gone` rejection
@@ -1397,8 +1397,8 @@ and nonce replay remain terminal. Missing, malformed, incorrectly signed, or req
 the authentication clock.
 
 The client does not follow HTTP redirects during WebSocket admission. A lane URL is an exact admission endpoint, and
-forwarding the signed hello to a redirected URL would weaken that boundary. Unsigned HTTP 408, 429, and 5xx
-responses are retryable. Every other unsigned non-upgrade HTTP response permanently rejects only that lane candidate. In
+forwarding the signed hello to a redirected URL would weaken that boundary. Unsigned HTTP 408, 429, and 5xx responses
+are retryable. Every other unsigned non-upgrade HTTP response permanently rejects only that lane candidate. In
 particular, HTTP 410 triggers session replacement only when its rejection metadata authenticates a `session_gone`
 result.
 
@@ -1519,9 +1519,9 @@ stays within the current binary message.
 
 The reader owns each returned Data region exclusively until the next carrier read. It decodes each region once,
 restoring any omitted transport prefix over consumed metadata. UDP submission consumes the resulting contiguous datagram
-synchronously. The connection retains no separate frame buffer between reads and discards encoding buffers larger than
-32 KiB after writing. These buffers, size-class overhead, and kernel socket buffers are separate from the retained
-relay-work budget.
+synchronously. Connections discard private encoding buffers larger than 32 KiB after writing. Batches of two to sixteen
+zero-filled capacity probes share a read-only encoding of up to 64 KiB across connections. These buffers, size-class
+overhead, and kernel socket buffers are separate from the retained relay-work budget.
 
 Adjacent transport packets with the same receiver index share the selected target and socket within one UDP write
 vector. A new vector starts with a fresh lookup. Control packets and changes of receiver index always use their own
@@ -1668,12 +1668,12 @@ unused credentials, path group fields, and monotonic bootstrap timestamps. Its d
 giving the exact maximum server hello size of 576 bytes. Error codes are the defined one-byte enumeration, and unknown
 values are rejected.
 
-Both hellos require a positive signed 64-bit Unix timestamp in seconds. The client nonce, lane ID, generation, and
-path group ID must be nonzero. All session IDs and session secrets must be nonzero when present.
+Both hellos require a positive signed 64-bit Unix timestamp in seconds. The client nonce, lane ID, generation, and path
+group ID must be nonzero. All session IDs and session secrets must be nonzero when present.
 
 The server echoes the request nonce. An unsupported-version rejection may use a zero nonce because the server cannot
-trust an unknown request layout. Successful responses require a nonzero path group ID and a server receive time no
-later than the send time. Rejections use only the authenticated Unix time for admission-clock recovery.
+trust an unknown request layout. Successful responses require a nonzero path group ID and a server receive time no later
+than the send time. Rejections use only the authenticated Unix time for admission-clock recovery.
 
 ### Frame format
 
@@ -1773,9 +1773,10 @@ otherwise. Overhead ranges from 2 to 15 bytes with an implicit prefix and from 6
 For example, layout byte `c4` selects a four-byte packet ID, a four-byte deadline, and an implicit prefix. A 1452-byte
 datagram then occupies 1459 bytes.
 
-The two-byte marker `00 00` followed by exactly 4096 opaque padding bytes denotes a capacity probe. No other content
-starting with a zero byte is valid. The probe represents a zero ID and deadline. Its 4101 encoded bytes count toward
-cumulative Data feedback and byte thresholds. Padding never enters UDP, deduplication, or transport migration.
+The layout byte `00` followed by exactly 4092 opaque padding bytes denotes a capacity probe. No other Data content
+starting with zero is valid. A probe represents a zero ID and deadline. Its three-byte frame header, marker and padding
+total 4096 bytes, so four probes fit one full-sized TLS record and eight fit the carrier read buffer. Each probe counts
+toward cumulative Data feedback and encoded-byte thresholds. Padding never enters UDP, deduplication or migration.
 
 The WireHop protocol accepts at most 65,535 bytes of UDP payload for one datagram. UDP ingress reserves one additional
 receive-buffer byte and drops any larger datagram, so an unsupported IPv6 UDP jumbogram cannot be truncated into an
@@ -2007,10 +2008,10 @@ offset_span = abs((t4 - t1) - (t3 - t2))
 initial_uncertainty = ceil(offset_span / 2)
 ```
 
-The client derives the initial mapping and sends `t1` and `t4` in the first clock-sync frame. The server retains its
-own `t2` and `t3` for that carrier generation, so concurrent joins cannot mix timing samples. Carrier ordering ensures
-that the server completes the sample before parsing any following Data. Fresh data can follow in the next carrier write
-or WebSocket message without an acknowledgement or extra round trip.
+The client derives the initial mapping and sends `t1` and `t4` in the first clock-sync frame. The server retains its own
+`t2` and `t3` for that carrier generation, so concurrent joins cannot mix timing samples. Carrier ordering ensures that
+the server completes the sample before parsing any following Data. Fresh data can follow in the next carrier write or
+WebSocket message without an acknowledgement or extra round trip.
 
 Ping and pong frames refresh the session clock mapping and provide lane-local RTT observations. A sample is usable only
 when its uncertainty is at most five seconds. Every usable join or ping sample replaces the current session mapping.

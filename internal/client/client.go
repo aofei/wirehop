@@ -820,13 +820,6 @@ func advanceGeneration(generation *uint64) error {
 func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, generation uint64,
 	accepted acceptedLane, receiver *relay.Receiver, scheduler *relay.Scheduler) error {
 	defer accepted.connection.Close()
-	syncFrame, err := protocol.MarshalClockSync(protocol.ClockSync{
-		ClientSendMicros:    accepted.timing.LocalSendMicros,
-		ClientReceiveMicros: accepted.timing.LocalReceiveMicros,
-	})
-	if err != nil {
-		return err
-	}
 	store, err := relay.NewTransmissionStoreWithBudget(c.config.LaneLimits, c.retention, c.queue.Now)
 	if err != nil {
 		return err
@@ -837,7 +830,6 @@ func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, g
 	lane, err := relay.NewLane(relay.LaneConfig{
 		Carrier: accepted.connection, Receiver: receiver, Store: store, Clock: c.config.Clock,
 		Observer: scheduler, LaneID: configured.laneID, Generation: generation,
-		InitialFrames: []protocol.Frame{syncFrame},
 		InitialTiming: &accepted.timing,
 	})
 	if err != nil {

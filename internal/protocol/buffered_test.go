@@ -91,6 +91,35 @@ func FuzzReadBufferedFrame(f *testing.F) {
 	})
 }
 
+func TestReadBufferedFramesShortHeaders(t *testing.T) {
+	// Compare every short header with the scalar parser, including invalid types and measurement lengths.
+	var encoded [2 + 2047]byte
+	var frames [1]Frame
+	source := bytes.NewReader(nil)
+	reader := bufio.NewReader(source)
+	for header := range 1 << 15 {
+		encoded[0], encoded[1] = byte(header), byte(header>>8)
+		length, width, wantErr := frameHeader(encoded[:2])
+		source.Reset(encoded[:])
+		reader.Reset(source)
+		reader.Peek(len(encoded))
+		count, err := ReadBufferedFrames(reader, frames[:])
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("header %04x: error = %v, want %v", header, err, wantErr)
+		}
+		if wantErr != nil {
+			if count != 0 || reader.Buffered() != len(encoded) {
+				t.Fatalf("header %04x: consumed an invalid frame", header)
+			}
+			continue
+		}
+		if count != 1 || frames[0].Type != FrameType(header&15) || len(frames[0].Payload) != length ||
+			reader.Buffered() != len(encoded)-width-length {
+			t.Fatalf("header %04x: buffered frame differs from scalar parser", header)
+		}
+	}
+}
+
 func BenchmarkBufferedDataBatch(b *testing.B) {
 	for _, payloadSize := range []int{32, 1452} {
 		b.Run(strconv.Itoa(payloadSize), func(b *testing.B) {

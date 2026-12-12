@@ -52,6 +52,25 @@ func BenchmarkStreamConnWriteDataBatch(b *testing.B) {
 	}
 }
 
+func BenchmarkStreamConnWriteProbeBatch(b *testing.B) {
+	for _, count := range []int{1, 4, 8, 16} {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			stream := NewStreamConn(benchmarkConn{})
+			padding := make([]byte, protocol.ProbePayloadSize)
+			batch := make([]protocol.Data, count)
+			for index := range batch {
+				batch[index].Payload = padding
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := stream.WriteDataBatch(context.Background(), batch); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkStreamConnReadFrame(b *testing.B) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -201,7 +220,7 @@ func BenchmarkWebSocketConnReadBufferedFrames(b *testing.B) {
 						ctx, cancel = context.WithCancel(ctx)
 						b.Cleanup(cancel)
 					}
-					var frames [maximumStreamReadBatchFrames]protocol.Frame
+					var frames [MaximumBatchFrames]protocol.Frame
 					b.ReportAllocs()
 					b.SetBytes(int64(len(message)))
 					for b.Loop() {
@@ -224,7 +243,7 @@ func BenchmarkWebSocketConnReadBufferedFrames(b *testing.B) {
 }
 
 func BenchmarkStreamConnReadBufferedFrames(b *testing.B) {
-	for _, frameCount := range []int{1, maximumStreamReadBatchFrames} {
+	for _, frameCount := range []int{1, MaximumBatchFrames} {
 		b.Run(strconv.Itoa(frameCount), func(b *testing.B) {
 			var encoded []byte
 			payload := make([]byte, 1452)
@@ -240,7 +259,7 @@ func BenchmarkStreamConnReadBufferedFrames(b *testing.B) {
 			}
 			input := &fragmentedReadConn{input: bytes.NewReader(encoded), limit: len(encoded)}
 			stream := NewStreamConn(input)
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			b.SetBytes(int64(frameCount * len(payload)))
 			b.ReportAllocs()
 			for b.Loop() {
@@ -267,7 +286,7 @@ func BenchmarkStreamConnReadFragmentedFrame(b *testing.B) {
 		limit int
 	}{
 		{name: "Complete", size: 1452, count: 1, limit: streamReadBufferSize},
-		{name: "CompleteBatch", size: 1452, count: maximumStreamReadBatchFrames, limit: streamReadBufferSize},
+		{name: "CompleteBatch", size: 1452, count: MaximumBatchFrames, limit: streamReadBufferSize},
 		{name: "TwoReads", size: 1452, count: 1, limit: 1024},
 		{name: "SmallReads", size: 1452, count: 1, limit: 128},
 		{name: "Large", size: 24 * 1024, count: 1, limit: 16 * 1024},
@@ -283,7 +302,7 @@ func BenchmarkStreamConnReadFragmentedFrame(b *testing.B) {
 			encoded = bytes.Repeat(encoded, tt.count)
 			input := &fragmentedReadConn{input: bytes.NewReader(encoded), limit: tt.limit}
 			stream := NewStreamConn(input)
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			b.SetBytes(int64(tt.count * tt.size))
 			b.ReportAllocs()
 			for b.Loop() {
@@ -311,7 +330,7 @@ func BenchmarkStreamConnReadContinuous(b *testing.B) {
 			streamBytes := bytes.Repeat(encoded, batch)
 			source := &fragmentedReadConn{input: bytes.NewReader(streamBytes), limit: limit}
 			stream := NewStreamConn(source)
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			b.SetBytes(int64(len(streamBytes)))
 			b.ReportAllocs()
 			for b.Loop() {

@@ -24,8 +24,11 @@ const (
 	// MaxPacketSize is the largest UDP datagram carried by WireHop.
 	MaxPacketSize = 65_535
 
-	// ProbePayloadSize is the fixed padding size used by capacity probes.
-	ProbePayloadSize = 4096
+	// ProbeFrameSize is the complete encoded size of a capacity probe.
+	ProbeFrameSize = 4096
+
+	// ProbePayloadSize excludes the extended frame header and the zero layout byte.
+	ProbePayloadSize = ProbeFrameSize - maximumFrameHeaderSize - 1
 
 	// MaxPacketLifetimeMicros is the absolute wire-protocol packet lifetime limit.
 	MaxPacketLifetimeMicros = uint64(5 * time.Minute / time.Microsecond)
@@ -100,7 +103,7 @@ func dataLayout(data Data) (dataEncoding, error) {
 		if data.DeadlineMicros != 0 || len(data.Payload) != ProbePayloadSize {
 			return dataEncoding{}, ErrInvalidDataFrame
 		}
-		return dataEncoding{size: 2 + ProbePayloadSize}, nil
+		return dataEncoding{size: 1 + ProbePayloadSize}, nil
 	}
 	if data.DeadlineMicros == 0 || data.DeadlineMicros > math.MaxUint64-math.MaxUint64%DeadlineResolutionMicros ||
 		len(data.Payload) < wgpacket.TransportKeepaliveLength || len(data.Payload) > MaxPacketSize {
@@ -125,8 +128,8 @@ func dataLayout(data Data) (dataEncoding, error) {
 // encode writes the content into an exact-size destination that may overlap the source datagram.
 func (layout dataEncoding) encode(payload []byte, data Data) {
 	if layout.tag == 0 {
-		copy(payload[2:], data.Payload)
-		clear(payload[:2])
+		copy(payload[1:], data.Payload)
+		payload[0] = 0
 		return
 	}
 	packet := data.Payload
@@ -153,10 +156,10 @@ func ConsumeData(frame Frame) (Data, error) {
 	}
 	tag := payload[0]
 	if tag == 0 {
-		if len(payload) != ProbePayloadSize+2 || payload[1] != 0 {
+		if len(payload) != ProbePayloadSize+1 {
 			return Data{}, ErrInvalidDataFrame
 		}
-		return Data{Payload: payload[2:]}, nil
+		return Data{Payload: payload[1:]}, nil
 	}
 	idBytes := int(tag & 15)
 	timeBytes := int(tag >> 4 & 7)

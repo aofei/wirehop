@@ -722,6 +722,7 @@ func TestLaneReadValidPrefixBeforeError(t *testing.T) {
 			for index := 0; index < test.dataFrames; index++ {
 				payload := relayWireGuardPacket(wgpacket.TransportData)
 				payload[4] = byte(index)
+				payload[1] = byte(index % 2)
 				frame, err := protocol.MarshalData(protocol.Data{
 					PacketID: uint64(index + 1), DeadlineMicros: lane.clock.NowMicros() + 1_000_000, Payload: payload,
 				})
@@ -752,15 +753,18 @@ func TestLaneReadValidPrefixBeforeError(t *testing.T) {
 				len(endpoint.writes) != test.dataFrames {
 				t.Fatal("trailing carrier or control error discarded a complete valid prefix")
 			}
-			if test.ping && (lane.progress.pingID != 1) {
-				t.Fatal("interleaved report was omitted or counted as data")
+			if !test.ping && lane.progress.revision != 1 {
+				t.Fatal("consecutive Data frames were split into separate batches")
+			}
+			if test.ping && lane.progress.pingID != 1 {
+				t.Fatal("interleaved Ping was omitted or counted as Data")
 			}
 			if test.clockSync && (!confirmed || observer.samples != 1) {
 				t.Fatal("initial clock synchronization did not confirm and observe the generation")
 			}
 			for index := 0; index < test.dataFrames; index++ {
-				if payload := <-endpoint.writes; payload[4] != byte(index) {
-					t.Fatalf("UDP delivery marker = %d, want %d", payload[4], index)
+				if payload := <-endpoint.writes; payload[4] != byte(index) || payload[1] != byte(index%2) {
+					t.Fatalf("unexpected UDP transport header at index %d: %x", index, payload[:16])
 				}
 			}
 		})
@@ -782,6 +786,7 @@ func TestNewLaneInitialTiming(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		sample   *clockmap.Sample
+		wantErr  error
 		rtt      uint64
 		interval time.Duration
 	}{
@@ -793,6 +798,9 @@ func TestNewLaneInitialTiming(t *testing.T) {
 		{name: "ClockRateDifference", sample: &clockmap.Sample{
 			LocalReceiveMicros: 1000, RemoteSendMicros: 1001,
 		}, interval: defaultReportInterval},
+		{name: "ReversedClientTimes", sample: &clockmap.Sample{
+			LocalSendMicros: 1001, LocalReceiveMicros: 1000,
+		}, wantErr: protocol.ErrInvalidControlFrame},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			clock := &testClock{now: 20_000}
@@ -815,8 +823,11 @@ func TestNewLaneInitialTiming(t *testing.T) {
 				Generation:    1,
 				InitialTiming: tt.sample,
 			})
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("NewLane() error = %v, want %v", err, tt.wantErr)
+			}
 			if err != nil {
-				t.Fatal(err)
+				return
 			}
 			if got := lane.reportRTTMicros.Load(); got != tt.rtt {
 				t.Fatalf("initial feedback RTT = %d, want %d", got, tt.rtt)

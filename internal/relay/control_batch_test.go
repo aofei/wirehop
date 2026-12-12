@@ -14,6 +14,17 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
+func TestLaneSendControlRejectsData(t *testing.T) {
+	lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
+	frame, err := protocol.MarshalData(protocol.Data{Payload: probePadding[:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lane.SendControl(frame, nil) {
+		t.Fatal("SendControl accepted a Data frame")
+	}
+}
+
 func TestLaneWriteControlBatch(t *testing.T) {
 	t.Run("Fairness", func(t *testing.T) {
 		for _, tt := range []struct {

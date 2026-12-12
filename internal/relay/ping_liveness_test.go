@@ -12,7 +12,7 @@ import (
 )
 
 func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
-	for _, name := range []string{"Data", "Ping", "Probe"} {
+	for _, name := range []string{"Data", "Probe", "Ping", "DeliveryReport"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				carrier := newTestCarrier()
@@ -43,10 +43,15 @@ func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
 							PacketID: uint64(index + 1), DeadlineMicros: 1000000,
 							Payload: relayWireGuardPacket(wgpacket.TransportData),
 						})
-					case "Ping":
-						frame, err = protocol.MarshalTimingPing(protocol.TimingPing{ID: uint64(index + 1)})
 					case "Probe":
 						frame, err = protocol.MarshalData(protocol.Data{Payload: probePadding[:]})
+					case "Ping":
+						frame, err = protocol.MarshalTimingPing(protocol.TimingPing{ID: uint64(index + 1)})
+					case "DeliveryReport":
+						frame, err = protocol.MarshalDeliveryReport(protocol.DeliveryReport{
+							LaneID:     lane.laneID,
+							Generation: lane.generation,
+						})
 					}
 					if err != nil {
 						t.Fatal(err)

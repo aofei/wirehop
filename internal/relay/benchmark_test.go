@@ -20,6 +20,35 @@ import (
 
 var benchmarkCandidateSink uint64
 
+func BenchmarkLaneReport(b *testing.B) {
+	observer := &reportTimingObserver{reports: make(chan pendingTestReport, 1)}
+	lane := &Lane{
+		observer:       observer,
+		laneID:         1,
+		generation:     1,
+		reportInterval: defaultReportInterval,
+		progress:       deliveryProgress{notify: make(chan struct{}, 1)},
+	}
+	ctx, cancel := context.WithCancel(b.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lane.report(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := lane.progress.addData(reportFrameThreshold, reportByteThreshold); err != nil {
+			b.Fatal(err)
+		}
+		report := <-observer.reports
+		report.complete(true)
+	}
+}
+
 func BenchmarkSchedulerRouteReport(b *testing.B) {
 	for _, tt := range []struct {
 		name       string

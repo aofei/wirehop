@@ -514,12 +514,13 @@ func TestDeliveryProgressTracksCarrierOrder(t *testing.T) {
 	if err := progress.addData(16, 20); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, changed := progress.claim(1, 2, time.Now(), time.Second)
-	if snapshot.dataBytes != 30 || snapshot.report.DataFrames != 17 || snapshot.revision != 2 || !changed {
-		t.Fatalf("claim() = %+v, changed %t", snapshot, changed)
+	now := time.Now()
+	snapshot, next := progress.claim(1, 2, now, time.Second)
+	if snapshot.dataBytes != 30 || snapshot.report.DataFrames != 17 || snapshot.revision != 2 || next != now.Add(4*time.Second) {
+		t.Fatalf("claim() = %+v, next %v", snapshot, next)
 	}
 	progress.complete(snapshot, true)
-	if _, changed := progress.claim(1, 2, time.Now(), time.Second); changed {
+	if snapshot, next := progress.claim(1, 2, time.Now(), time.Second); snapshot.revision != 0 || !next.IsZero() {
 		t.Fatal("reported progress remained changed")
 	}
 }
@@ -538,8 +539,9 @@ func TestDeliveryProgressRetriesUnsentClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Now()
-			snapshot, changed := progress.claim(protocol.LaneID(1), 1, now, time.Second)
-			if !changed {
+			const interval = time.Second / 4
+			snapshot, next := progress.claim(1, 1, now, interval)
+			if snapshot.revision == 0 || next != now.Add(time.Second) {
 				t.Fatal("initial progress was not claimed")
 			}
 			select {
@@ -563,12 +565,12 @@ func TestDeliveryProgressRetriesUnsentClaim(t *testing.T) {
 				t.Fatal("pending failed claim published an immediate retry notification")
 			default:
 			}
-			if _, changed := progress.claim(protocol.LaneID(1), 1, now.Add(time.Second-time.Nanosecond), time.Second); changed {
+			if early, due := progress.claim(1, 1, next.Add(-time.Nanosecond), interval); early.revision != 0 || due != next {
 				t.Fatal("pending progress was claimed before its retry interval")
 			}
-			retry, changed := progress.claim(protocol.LaneID(1), 1, now.Add(time.Second), time.Second)
-			if !changed || retry.report.DataFrames != uint64(1+test.additionalPackets) {
-				t.Fatalf("retry = %+v, changed %t", retry, changed)
+			retry, due := progress.claim(1, 1, next, interval)
+			if retry.report.DataFrames != uint64(1+test.additionalPackets) || due != next.Add(time.Second) {
+				t.Fatalf("retry = %+v, next %v", retry, due)
 			}
 			progress.complete(retry, true)
 		})
@@ -703,8 +705,8 @@ func TestLaneReadDataBatch(t *testing.T) {
 				if err := lane.readDataBatch(t.Context(), []protocol.Frame{prefix}); err != nil {
 					t.Fatal(err)
 				}
-				snapshot, changed := lane.progress.claim(lane.laneID, lane.generation, time.Now(), time.Second)
-				if !changed || snapshot.report.DataFrames != 1 {
+				snapshot, _ := lane.progress.claim(lane.laneID, lane.generation, time.Now(), time.Second)
+				if snapshot.report.DataFrames != 1 {
 					t.Fatal("accepted prefix was not available for feedback")
 				}
 				lane.progress.complete(snapshot, true)
@@ -785,7 +787,7 @@ func TestLaneReadDataBatch(t *testing.T) {
 					t.Fatal("invalid batch changed parse progress or delivered UDP data")
 				}
 				if test.priorProgress {
-					if _, changed := lane.progress.reportDelay(time.Now(), time.Second); changed {
+					if _, next := lane.progress.claim(lane.laneID, lane.generation, time.Now(), time.Second); !next.IsZero() {
 						t.Fatal("rejected batch made the completed prefix reportable again")
 					}
 					if err := lane.receiver.Deliver(t.Context(), firstPacket); err != nil {
@@ -808,6 +810,7 @@ func TestLaneReadDataBatchAcknowledgesPrefix(t *testing.T) {
 	}{
 		{name: "SingleFrame", batchSize: 1, firstID: 1},
 		{name: "UnevenBatches", batchSize: 7, firstID: 120},
+		{name: "ChangingIDWidth", batchSize: 7, firstID: 1<<32 - 3},
 		{name: "MaximumBatch", batchSize: datagram.MaximumBatchSize, firstID: 1 << 63},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -824,7 +827,8 @@ func TestLaneReadDataBatchAcknowledgesPrefix(t *testing.T) {
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			var frames [packetCount]protocol.Frame
 			var encodedBytes [packetCount + 1]uint64
-			payloadSizes := [...]int{32, 123, 124, 16_379, 16_380, protocol.MaxPacketSize}
+			// With a one-byte ID and a two-byte deadline, 2048 bytes starts the extended frame header.
+			payloadSizes := [...]int{32, 1452, 2047, 2048, protocol.MaxPacketSize}
 			for index := range frames {
 				transmission := schedulerTransmission(test.firstID+uint64(index), wgpacket.TransportData, now.Add(time.Second))
 				transmission.deadlineMicros = 1_000_000
@@ -851,9 +855,9 @@ func TestLaneReadDataBatchAcknowledgesPrefix(t *testing.T) {
 				if err := lane.readDataBatch(t.Context(), frames[offset:end]); err != nil {
 					t.Fatal(err)
 				}
-				snapshot, changed := lane.progress.claim(lane.laneID, lane.generation, now, time.Second)
-				if !changed || snapshot.report.DataFrames != uint64(end) || snapshot.dataBytes != encodedBytes[end] {
-					t.Fatalf("received prefix report = %+v, changed %t", snapshot, changed)
+				snapshot, _ := lane.progress.claim(lane.laneID, lane.generation, time.Now().Add(time.Second), time.Second)
+				if snapshot.report.DataFrames != uint64(end) || snapshot.dataBytes != encodedBytes[end] {
+					t.Fatalf("received prefix report = %+v", snapshot)
 				}
 				if progressed, err := sender.applyReport(snapshot.report, uint64(now.UnixMicro()), now); err != nil || !progressed {
 					t.Fatalf("prefix acknowledgement = %t, %v", progressed, err)
@@ -1276,49 +1280,69 @@ func TestLanePingState(t *testing.T) {
 }
 
 func TestLanePingResumesActiveInterval(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const (
-			pingInterval = 10 * time.Millisecond
-			pingTimeout  = 50 * time.Millisecond
-		)
-		lane := &Lane{
-			clock: &testClock{now: 1000}, laneID: protocol.LaneID(1), generation: 1,
-			control: make(chan controlWrite, 1), pingInterval: pingInterval, pingTimeout: pingTimeout,
-			pingChanged: make(chan struct{}, 1),
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		result := make(chan error, 1)
-		go func() { result <- lane.ping(ctx) }()
+	for _, tt := range []struct {
+		name        string
+		beforeStart bool
+		pings       int
+	}{
+		{name: "BeforeStart", beforeStart: true, pings: 1},
+		{name: "AfterIdle", pings: 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
+				lane.pingInterval = 10 * time.Millisecond
+				lane.pingTimeout = 50 * time.Millisecond
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				writeData := func() {
+					t.Helper()
+					data := []protocol.Data{{
+						PacketID:       1,
+						DeadlineMicros: 1000000,
+						Payload:        relayWireGuardPacket(wgpacket.TransportData),
+					}}
+					if err := lane.writeDataFrames(ctx, data); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tt.beforeStart {
+					writeData()
+				}
+				result := make(chan error, 1)
+				go func() { result <- lane.ping(ctx) }()
 
-		for range 4 {
-			request := awaitControlWrite(t, lane.control)
-			frame, err := request.build(lane.clock.NowMicros())
-			if err != nil {
-				t.Fatal(err)
-			}
-			request.sent()
-			ping, err := protocol.ParseTimingPing(frame)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, matched := lane.completePing(ping.ID); !matched {
-				t.Fatal("matching ping did not complete")
-			}
-			synctest.Wait()
-		}
-		resumedAt := time.Now()
-		lane.dataWrites.Add(1)
-		lane.signalPingChanged()
-		awaitControlWrite(t, lane.control)
-		if elapsed := time.Since(resumedAt); elapsed != pingInterval {
-			t.Fatalf("active ping resumed after %v, want %v", elapsed, pingInterval)
-		}
-		cancel()
-		if err := <-result; !errors.Is(err, context.Canceled) {
-			t.Fatalf("ping() error = %v, want %v", err, context.Canceled)
-		}
-	})
+				for range tt.pings {
+					request := awaitControlWrite(t, lane.control)
+					frame, err := request.build(lane.clock.NowMicros())
+					if err != nil {
+						t.Fatal(err)
+					}
+					request.sent()
+					ping, err := protocol.ParseTimingPing(frame)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, matched := lane.completePing(ping.ID); !matched {
+						t.Fatal("matching ping did not complete")
+					}
+					synctest.Wait()
+				}
+				if !tt.beforeStart {
+					writeData()
+				}
+				resumedAt := time.Now()
+				awaitControlWrite(t, lane.control)
+				if elapsed := time.Since(resumedAt); elapsed != lane.pingInterval {
+					t.Fatalf("active ping resumed after %v, want %v", elapsed, lane.pingInterval)
+				}
+				cancel()
+				if err := <-result; !errors.Is(err, context.Canceled) {
+					t.Fatalf("ping() error = %v, want %v", err, context.Canceled)
+				}
+			})
+		})
+	}
 }
 
 func TestIngress(t *testing.T) {
@@ -2244,13 +2268,10 @@ func TestLanePingTimeoutStartsAfterCarrierWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, err := protocol.MarshalClockSync(protocol.ClockSync{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	initial := clockmap.Sample{LocalSendMicros: 100, LocalReceiveMicros: 900}
 	lane, err := newObservedLane(LaneConfig{
 		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, InitialFrames: []protocol.Frame{initial}, PingInterval: 5 * time.Millisecond,
+		Generation: 1, InitialTiming: &initial, PingInterval: 5 * time.Millisecond,
 		PingTimeout: 15 * time.Millisecond, WriteTimeout: 250 * time.Millisecond,
 	})
 	if err != nil {
@@ -2268,6 +2289,10 @@ func TestLanePingTimeoutStartsAfterCarrierWrite(t *testing.T) {
 	case batch := <-carrier.writes:
 		if len(batch) != 1 || batch[0].Type != protocol.FrameClockSync {
 			t.Fatalf("initial carrier batch = %+v", batch)
+		}
+		sync, err := protocol.ParseClockSync(batch[0])
+		if err != nil || sync.ClientSendMicros != initial.LocalSendMicros || sync.ClientReceiveMicros != initial.LocalReceiveMicros {
+			t.Fatalf("initial clock sync = %+v, %v", sync, err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out releasing the initial carrier write")
@@ -2355,13 +2380,9 @@ func TestLaneWriteTimeout(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidLane) {
 		t.Fatalf("NewLane() error = %v, want %v", err, ErrInvalidLane)
 	}
-	initialFrame, err := protocol.MarshalClockSync(protocol.ClockSync{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	lane, err := newObservedLane(LaneConfig{
 		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, InitialFrames: []protocol.Frame{initialFrame}, WriteTimeout: 10 * time.Millisecond,
+		Generation: 1, InitialTiming: &clockmap.Sample{}, WriteTimeout: 10 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)

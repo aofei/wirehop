@@ -21,7 +21,7 @@ func TestSchedulerPrioritizesRealTrafficOverProbeBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		payload := make([]byte, 5008)
 		copy(payload, relayWireGuardPacket(wgpacket.TransportData))
-		budget, err := retention.NewBudget(retention.Limits{Packets: 4, Bytes: len(payload) + 4101})
+		budget, err := retention.NewBudget(retention.Limits{Packets: 4, Bytes: len(payload) + protocol.ProbeFrameSize})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +45,7 @@ func TestSchedulerPrioritizesRealTrafficOverProbeBudget(t *testing.T) {
 		go func() { done <- scheduler.Run(ctx) }()
 		var target *TransmissionStore
 		for id := byte(1); id <= 2; id++ {
-			store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 4, Bytes: int(id) * 4101}, budget, time.Now)
+			store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 4, Bytes: int(id) * protocol.ProbeFrameSize}, budget, time.Now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,23 +81,19 @@ func TestSchedulerRunRetriesSharedBudgetAfterRelease(t *testing.T) {
 		{name: "SmallLaneAcknowledgment", laneBytes: 2048, release: "Acknowledgment"},
 		{name: "SmallLaneExpiry", laneBytes: 2048, release: "Expiry"},
 		{name: "SmallLaneDrain", laneBytes: 2048, release: "Drain"},
-		{name: "BelowProbeAcknowledgment", laneBytes: 4100, release: "Acknowledgment"},
-		{name: "BelowProbeExpiry", laneBytes: 4100, release: "Expiry"},
-		{name: "BelowProbeDrain", laneBytes: 4100, release: "Drain"},
+		{name: "BelowProbeAcknowledgment", laneBytes: protocol.ProbeFrameSize - 1, release: "Acknowledgment"},
+		{name: "BelowProbeExpiry", laneBytes: protocol.ProbeFrameSize - 1, release: "Expiry"},
+		{name: "BelowProbeDrain", laneBytes: protocol.ProbeFrameSize - 1, release: "Drain"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				payload := make([]byte, 1452)
 				copy(payload, relayWireGuardPacket(wgpacket.TransportData))
-				probeBytes, err := protocol.DataFrameSize(protocol.Data{Payload: probePadding[:]})
+				budget, err := retention.NewBudget(retention.Limits{Packets: 2, Bytes: protocol.ProbeFrameSize + len(payload)})
 				if err != nil {
 					t.Fatal(err)
 				}
-				budget, err := retention.NewBudget(retention.Limits{Packets: 2, Bytes: probeBytes + len(payload)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				external, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 1, Bytes: probeBytes}, budget, time.Now)
+				external, err := NewTransmissionStoreWithBudget(packetqueue.Limits{Packets: 1, Bytes: protocol.ProbeFrameSize}, budget, time.Now)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -150,7 +146,7 @@ func TestSchedulerRunRetriesSharedBudgetAfterRelease(t *testing.T) {
 						t.Fatal("full shared budget admitted a transmission")
 					}
 				}
-				if got := budget.Usage(); got != (retention.Usage{Packets: 2, Bytes: probeBytes + len(payload)}) {
+				if got := budget.Usage(); got != (retention.Usage{Packets: 2, Bytes: protocol.ProbeFrameSize + len(payload)}) {
 					t.Fatalf("blocked packet lost its aggregate ownership: %+v", got)
 				}
 				time.Sleep(time.Millisecond)
@@ -309,6 +305,7 @@ func TestLaneReadDataBatchCapacityProbe(t *testing.T) {
 func FuzzLaneReadDataBatch(f *testing.F) {
 	for _, input := range [][]byte{
 		{0, 0},
+		{1, 0, 66, 1, 0, 0, 1, 2},
 		{1, 0, 0, 0, 1, 0, 1, 1},
 		{2, 0, 1, 0, 0, 0, 1, 1},
 		{0, 0, 1, 0, 3, 1},
@@ -347,6 +344,8 @@ func FuzzLaneReadDataBatch(f *testing.F) {
 				Payload: relayWireGuardPacket(wgpacket.TransportData),
 			}
 			packet.Payload[4] = byte(offset + 1)
+			// Exercise explicit and implicit transport prefixes in the same batch.
+			packet.Payload[1] = selector & 64
 			switch selector % 5 {
 			case 0:
 				padding := make([]byte, protocol.ProbePayloadSize)
@@ -439,6 +438,7 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 	for _, lane := range []*scheduledLane{first, second} {
 		lane.rateObserved = false
 		lane.registration.Store.now = func() time.Time { return now }
+		lane.registration.Store.transportReported.Store(0)
 		t.Cleanup(func() { releaseTransmissions(lane.registration.Store.drain()) })
 	}
 	lanes := map[protocol.LaneID]*scheduledLane{1: first, 2: second}
@@ -450,7 +450,7 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 	}
 	for _, lane := range []*scheduledLane{first, second} {
 		packets, bytes := lane.registration.Store.backlog()
-		if packets != 1 || bytes != 4101 || bytes > initialDeliveryWindow {
+		if packets != 1 || bytes != protocol.ProbeFrameSize || bytes > initialDeliveryWindow {
 			t.Fatalf("startup probe backlog = %d packets, %d bytes", packets, bytes)
 		}
 		var data [16]protocol.Data
@@ -465,8 +465,14 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 			}
 		}
 		releaseBatchOwnership(ownership[:count])
-		if _, stale, err := lane.registration.Store.acknowledge(uint64(count), uint64(now.UnixMicro())+300_000); err != nil || stale {
-			t.Fatalf("probe feedback = stale %t, %v", stale, err)
+		received := now.Add(300 * time.Millisecond)
+		report := protocol.DeliveryReport{DataFrames: uint64(count)}
+		if progressed, err := lane.applyReport(report, uint64(received.UnixMicro()), received); err != nil || !progressed {
+			t.Fatalf("probe feedback = %t, %v", progressed, err)
+		}
+		if !lane.rateObserved || lane.deliveryRate != protocol.ProbeFrameSize*1_000_000/300_000 ||
+			lane.registration.Store.transportReported.Load() != 0 {
+			t.Fatal("one probe did not establish capacity independently of real transport proof")
 		}
 	}
 	if scheduler.packetID != 0 {
@@ -509,13 +515,16 @@ func TestScheduledLaneProbeWindow(t *testing.T) {
 		t.Fatalf("hard-limited probe window = %d", got)
 	}
 	lane.rttMicros = 975_000
-	for _, tt := range []struct{ rate, want uint64 }{
-		{rate: 2050, want: 12_296},
-		{rate: 2051, want: 20_504},
+	for _, tt := range []struct {
+		rate, want uint64
+		single     bool
+	}{
+		{rate: 2047, want: 12_284, single: true},
+		{rate: 2048, want: 20_480},
 	} {
 		lane.deliveryRate = tt.rate
-		if got := lane.probeWindowBytes(0); got != tt.want {
-			t.Fatalf("half-frame boundary at %d bytes/s = %d, want %d", tt.rate, got, tt.want)
+		if got, single := lane.probeAllowance(0); got != tt.want || single != tt.single {
+			t.Fatalf("half-frame boundary at %d bytes/s = %d, single %t, want %d, %t", tt.rate, got, single, tt.want, tt.single)
 		}
 	}
 }
@@ -538,7 +547,7 @@ func TestSchedulerSlowProbeStaysSingleFrameAndRefreshes(t *testing.T) {
 	if _, _, err := second.registration.Store.acknowledge(1, uint64(now.UnixMicro())+5_000_000); err != nil {
 		t.Fatal(err)
 	}
-	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || second.probeBytes != 2*4101 ||
+	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || second.probeBytes != 2*protocol.ProbeFrameSize ||
 		second.probeUntil != until || second.nextProbeAt != next {
 		t.Fatal("single-frame discovery stopped early or changed its original bounds")
 	}
@@ -551,7 +560,7 @@ func TestSchedulerSlowProbeStaysSingleFrameAndRefreshes(t *testing.T) {
 	}
 	now = next
 	scheduler.lastTransportAt = now
-	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || second.probeBytes != 4101 {
+	if !scheduler.fillTransportProbe(lanes, 1, now, 0) || second.probeBytes != protocol.ProbeFrameSize {
 		t.Fatal("slow alternative could not refresh capacity after its cooldown")
 	}
 }
@@ -617,7 +626,7 @@ func TestTransmissionStoreProbeDeadlineAssessment(t *testing.T) {
 	var prefix uint64
 	assessment := store.assessDeadlines(now, func(bytes uint64) uint64 { prefix = bytes; return 0 })
 	if !assessment.retained || assessment.atRisk || uint64(assessment.usefulDeadline.UnixMicro()) != transmission.deadlineMicros ||
-		prefix != uint64(4101+transmission.size) {
+		prefix != uint64(protocol.ProbeFrameSize+transmission.size) {
 		t.Fatalf("padding did not preserve useful carrier order: %+v, prefix %d", assessment, prefix)
 	}
 }
@@ -830,7 +839,7 @@ func TestSchedulerProbeBudgetAndCooldown(t *testing.T) {
 			t.Fatalf("probe feedback retained capacity: %+v", got)
 		}
 	}
-	if second.probeBytes > baseTransportProbeBytes || baseTransportProbeBytes-second.probeBytes >= 4101 {
+	if second.probeBytes != baseTransportProbeBytes {
 		t.Fatalf("probe byte cap = %d", second.probeBytes)
 	}
 	now = second.nextProbeAt.Add(-time.Microsecond)
@@ -1230,7 +1239,7 @@ func TestSchedulerReplacementDiscardsProbeState(t *testing.T) {
 	takeOneTransmission(t, oldStore)
 	old.probeUntil = now.Add(minimumTransportProbeDuration)
 	old.nextProbeAt = old.probeUntil.Add(transportProbeInterval)
-	old.probeBytes = 4101
+	old.probeBytes = protocol.ProbeFrameSize
 	old.probeByteLimit = baseTransportProbeBytes
 	if err := oldStore.push(retainedTransmission{deadlineMicros: uint64(old.probeUntil.UnixMicro()),
 		packet: datagram.Packet{Payload: probePadding[:]}}); err != nil {
@@ -1334,19 +1343,19 @@ func TestSchedulerPromotionPreservesActiveProbe(t *testing.T) {
 	for _, lane := range lanes {
 		lane.probeUntil = until
 		lane.nextProbeAt = until.Add(transportProbeInterval)
-		lane.probeBytes = 4101
+		lane.probeBytes = protocol.ProbeFrameSize
 		lane.registration.Store.now = func() time.Time { return now }
 		t.Cleanup(func() { releaseTransmissions(lane.registration.Store.drain()) })
 	}
 	var scheduler Scheduler
 	scheduler.recordTransportAssignment(lanes, 1, second, now)
 	for _, lane := range lanes {
-		if lane.probeUntil != until || lane.nextProbeAt != until.Add(transportProbeInterval) || lane.probeBytes != 4101 {
+		if lane.probeUntil != until || lane.nextProbeAt != until.Add(transportProbeInterval) || lane.probeBytes != protocol.ProbeFrameSize {
 			t.Fatal("promotion reset the active discovery deadline, cooldown, or byte cap")
 		}
 	}
 	scheduler.lastProbeLane = 1
-	if !scheduler.fillTransportProbe(lanes, 2, now, 0) || second.probeBytes <= 4101 {
+	if !scheduler.fillTransportProbe(lanes, 2, now, 0) || second.probeBytes <= protocol.ProbeFrameSize {
 		t.Fatal("primary selection stopped an incomplete capacity measurement")
 	}
 	if second.probeUntil != until || second.probeBytes > baseTransportProbeBytes {
@@ -1359,10 +1368,6 @@ func TestSchedulerPromotionPreservesActiveProbe(t *testing.T) {
 }
 
 func TestSchedulerSmallRateIdleProbe(t *testing.T) {
-	probeSize, err := protocol.DataFrameSize(protocol.Data{Payload: probePadding[:]})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, test := range []struct {
 		name      string
 		hardBytes int
@@ -1370,9 +1375,10 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 		wantProbe bool
 	}{
 		{name: "Recovery", hardBytes: 65536, wantProbe: true},
-		{name: "HardCapBelowFrame", hardBytes: probeSize - 1},
-		{name: "ExactHardCap", hardBytes: probeSize, wantProbe: true},
-		{name: "PendingUsefulByte", hardBytes: 65536, reserve: 1},
+		{name: "HardCapBelowFrame", hardBytes: protocol.ProbeFrameSize - 1},
+		{name: "ExactHardCap", hardBytes: protocol.ProbeFrameSize, wantProbe: true},
+		{name: "ExactReserve", hardBytes: 65536, reserve: 4, wantProbe: true},
+		{name: "ReserveTooLarge", hardBytes: 65536, reserve: 5},
 		{name: "PendingMTU", hardBytes: 65536, reserve: 1458},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1390,8 +1396,10 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 			if progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 				t.Fatalf("seed report = %t, %v", progressed, err)
 			}
-			if !lane.rateObserved || lane.deliveryRate != 30 || lane.deliveryWindowBytes() != 4100 || probeSize != 4101 {
-				t.Fatalf("seed rate/window/probe frame = %d/%d/%d, want 30/4100/4101", lane.deliveryRate, lane.deliveryWindowBytes(), probeSize)
+			// At 30 bytes/s, four 35 ms feedback cycles provide four bytes beyond the floor.
+			window := min(uint64(test.hardBytes), minimumDeliveryWindow+4)
+			if !lane.rateObserved || lane.deliveryRate != 30 || store.deliveryWindow != window || store.probeWindow != window {
+				t.Fatalf("seed rate/windows = %d/%d/%d, want 30/%d/%d", lane.deliveryRate, store.deliveryWindow, store.probeWindow, window, window)
 			}
 			primaryStore := newRateRecoveryStore(t, &now, 8, 65536)
 			primary := &scheduledLane{registration: schedulerRegistration(1, 1, primaryStore), rateObserved: true, deliveryRate: 1_000_000, rttMicros: 10_000, minimumRTTMicros: 10_000}
@@ -1399,7 +1407,8 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 			scheduler := Scheduler{lastTransportAt: now}
 			progressed := scheduler.fillTransportProbe(lanes, 1, now, test.reserve)
 			if progressed != test.wantProbe {
-				t.Fatalf("idle probe admission=%t, want %t: normal=%d, probe=%d, frame=%d, hard=%d, reserve=%d", progressed, test.wantProbe, lane.deliveryWindowBytes(), lane.probeWindowBytes(test.reserve), probeSize, test.hardBytes, test.reserve)
+				t.Fatalf("idle probe admission=%t, want %t: normal=%d, probe=%d, hard=%d, reserve=%d", progressed,
+					test.wantProbe, window, lane.probeWindowBytes(test.reserve), test.hardBytes, test.reserve)
 			}
 			if !test.wantProbe {
 				if packets, bytes := store.backlog(); packets != 0 || bytes != 0 {
@@ -1407,14 +1416,11 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 				}
 				return
 			}
-			if store.deliveryWindow != 4100 || store.probeWindow != uint64(probeSize) {
-				t.Fatalf("padding allowance changed normal flight credit: normal=%d probe=%d", store.deliveryWindow, store.probeWindow)
-			}
 			if scheduler.fillTransportProbe(lanes, 1, now, 0) {
 				t.Fatal("low-rate discovery admitted a second unreported probe")
 			}
 			assertFlightCreditTake(t, store, 0)
-			now = now.Add(time.Duration(uint64(probeSize)+35_000) * time.Microsecond)
+			now = now.Add((protocol.ProbeFrameSize + 35_000) * time.Microsecond)
 			if progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 2}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 				t.Fatalf("probe report = %t, %v", progressed, err)
 			}

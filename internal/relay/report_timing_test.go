@@ -163,8 +163,9 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 				}
 				now := time.Now()
 				const retryAfter = 100 * time.Millisecond
-				snapshot, changed := own.progress.claim(own.laneID, own.generation, now, retryAfter)
-				if !changed || snapshot.report.DataFrames != 16 {
+				const interval = retryAfter / 4
+				snapshot, due := own.progress.claim(own.laneID, own.generation, now, interval)
+				if due != now.Add(retryAfter) || snapshot.report.DataFrames != 16 {
 					t.Fatal("initial progress was not claimed")
 				}
 				if err := own.progress.addData(1, 64); err != nil {
@@ -247,18 +248,19 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 					t.Fatalf("report completion = %d calls, sent %t, want %d and %t", completed.Load(), sent.Load(), tt.wantCompleted, tt.wantSent)
 				}
 				if !tt.wantSent {
-					if _, changed := own.progress.claim(own.laneID, own.generation, now.Add(retryAfter-time.Nanosecond), retryAfter); changed {
+					if early, _ := own.progress.claim(own.laneID, own.generation, due.Add(-time.Nanosecond), interval); early.revision != 0 {
 						t.Fatal("an unsent report retried before its pending deadline")
 					}
-					now = now.Add(retryAfter)
+				} else {
+					due = now.Add(interval)
 				}
-				next, changed := own.progress.claim(own.laneID, own.generation, now, retryAfter)
-				if !changed || next.report.DataFrames != 17 || next.dataBytes != 16_064 {
-					t.Fatalf("next progress = %+v, changed %t", next, changed)
+				next, _ := own.progress.claim(own.laneID, own.generation, due, interval)
+				if next.report.DataFrames != 17 || next.dataBytes != 16_064 {
+					t.Fatalf("next progress = %+v", next)
 				}
 				own.progress.complete(next, true)
 				own.progress.complete(snapshot, true)
-				if _, changed := own.progress.claim(own.laneID, own.generation, now.Add(retryAfter), retryAfter); changed ||
+				if _, deadline := own.progress.claim(own.laneID, own.generation, due.Add(retryAfter), interval); !deadline.IsZero() ||
 					own.progress.reportedDataFrames != 17 || own.progress.reportedDataBytes != 16_064 {
 					t.Fatal("late completion repeated or rolled back completed progress")
 				}

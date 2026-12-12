@@ -121,7 +121,7 @@ func TestWebSocketConnReadFramesTransportTruncation(t *testing.T) {
 					corrupted := errors.New("transport truncation exposed corrupted frame bytes")
 					receive := func(stream *WebSocketConn) readResult {
 						defer stream.Close()
-						var frames [maximumStreamReadBatchFrames]protocol.Frame
+						var frames [MaximumBatchFrames]protocol.Frame
 						received := 0
 						for {
 							count, err := stream.ReadFrames(ctx, frames[:])

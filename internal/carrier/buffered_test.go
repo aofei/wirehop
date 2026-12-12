@@ -54,7 +54,7 @@ func TestWebSocketConnReadFramesBorrowsBufferedPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			stream := WebSocketConn{messageReader: reader, messageOpen: true}
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			count, err := stream.ReadFrames(context.Background(), frames[:])
 			if err != nil || count != len(want) || !reflect.DeepEqual(frames[:count], want) {
 				t.Fatalf("read batch = %d frames, %v", count, err)
@@ -119,7 +119,7 @@ func TestReadCarrierFrames(t *testing.T) {
 			}
 			// Save the address before refilling. The buffered bytes themselves may change.
 			payloadStart := &buffer[:cap(buffer)][size-tt.size]
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			count, err := readCarrierFrames(reader, frames[:])
 			if err != nil || count == 0 || !reflect.DeepEqual(frames[0], first) {
 				t.Fatalf("fragmented frame = %d frames, %v", count, err)
@@ -260,7 +260,7 @@ func TestWebSocketConnBorrowedBatchStopsBeforeRefill(t *testing.T) {
 	}
 	input := &fragmentedReadConn{input: bytes.NewReader(encoded), limit: len(encoded) - 64}
 	stream := WebSocketConn{messageReader: bufio.NewReaderSize(input, streamReadBufferSize), messageOpen: true}
-	var frames [maximumStreamReadBatchFrames]protocol.Frame
+	var frames [MaximumBatchFrames]protocol.Frame
 	count, err := stream.ReadFrames(context.Background(), frames[:])
 	if err != nil || count != 2 || !reflect.DeepEqual(frames[:count], want[:2]) {
 		t.Fatalf("complete prefix = %d frames, %v", count, err)
@@ -323,7 +323,7 @@ func FuzzCarrierReadFrames(f *testing.F) {
 			},
 		} {
 			reference := bytes.NewReader(encoded)
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			for {
 				count, err := stream.ReadFrames(context.Background(), frames[:1+int(batchSize)%len(frames)])
 				if count == 0 && err == nil {
@@ -455,7 +455,7 @@ func TestStreamConnTLSRecordPrefix(t *testing.T) {
 			if err := client.HandshakeContext(ctx); err != nil {
 				t.Fatal(err)
 			}
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			count, err := stream.ReadFrames(ctx, frames[:])
 			if err != nil || count != 1 || !reflect.DeepEqual(frames[0], want[0]) {
 				t.Fatalf("complete TLS prefix = %d frames, %v", count, err)
@@ -509,7 +509,7 @@ func TestReadFramesMalformedTail(t *testing.T) {
 			} else {
 				stream = NewStreamConn(input)
 			}
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			count, err := ReadFrames(context.Background(), stream, frames[:])
 			if !errors.Is(err, protocol.ErrInvalidFrameType) || !reflect.DeepEqual(frames[:count], want) {
 				t.Fatalf("malformed tail lost its valid prefix: %d frames, %v", count, err)
@@ -616,7 +616,7 @@ func TestWebSocketConnLargeFrameBatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer connection.Close()
-			var frames [maximumStreamReadBatchFrames]protocol.Frame
+			var frames [MaximumBatchFrames]protocol.Frame
 			capacities := [...]int{16, 2, 1, 15}
 			for offset, call := 0, 0; offset < len(want); call++ {
 				readContext, stop := context.WithCancel(ctx)

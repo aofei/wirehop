@@ -339,8 +339,12 @@ func FuzzConsumeData(f *testing.F) {
 	f.Add(probe.Payload)
 	f.Add([]byte(nil))
 	f.Fuzz(func(t *testing.T, payload []byte) {
-		data, err := ConsumeData(Frame{Type: FrameData, Payload: bytes.Clone(payload)})
+		frame := Frame{Type: FrameData, Payload: bytes.Clone(payload)}
+		data, err := ConsumeData(frame)
 		if err != nil {
+			if !bytes.Equal(frame.Payload, payload) {
+				t.Fatal("rejected payload was modified")
+			}
 			return
 		}
 		encoded, err := MarshalData(data)
@@ -607,7 +611,8 @@ func TestConsumeData(t *testing.T) {
 		{name: "ShortDatagram", header: []byte{0x21, 1, 1, 0}, payload: make([]byte, 31)},
 		{name: "ShortCompactDatagram", header: []byte{0xa1, 1, 1, 0}, payload: packet[5:]},
 		{name: "OversizedCompactDatagram", header: []byte{0xa1, 1, 1, 0}, payload: make([]byte, MaxPacketSize-3)},
-		{name: "NonzeroProbeMarker", header: []byte{0, 1}, payload: make([]byte, ProbePayloadSize)},
+		{name: "ShortProbe", header: []byte{0}, payload: make([]byte, ProbePayloadSize-1)},
+		{name: "LongProbe", header: []byte{0}, payload: make([]byte, ProbePayloadSize+1)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := append(tt.header, tt.payload...)

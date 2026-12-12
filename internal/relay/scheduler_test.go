@@ -2362,7 +2362,7 @@ func TestSchedulerScheduleVariableFrameSize(t *testing.T) {
 		{name: "ThreeByteHeader", id: 1, deadline: 128000, payloadSize: 2048, size: 2051},
 		{name: "MediumPayload", id: 1, deadline: 128000, payloadSize: 125, size: 127},
 		{name: "LargePayload", id: 1, deadline: 128000, payloadSize: 16381, size: 16384},
-		{name: "MaximumCompactFrame", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: 65535, size: 65550},
+		{name: "MaximumImplicitPrefixFrame", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: 65535, size: 65550},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, fits := range []bool{true, false} {

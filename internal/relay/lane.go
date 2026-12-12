@@ -71,7 +71,7 @@ const (
 	// defaultCarrierWriteTimeout bounds one blocked stream or WebSocket write operation.
 	defaultCarrierWriteTimeout = 10 * time.Second
 	// maximumDataBatchFrames bounds nonblocking carrier write coalescing.
-	maximumDataBatchFrames = 16
+	maximumDataBatchFrames = carrier.MaximumBatchFrames
 	// targetDataBatchBytes stops nonblocking coalescing after a compact write budget.
 	targetDataBatchBytes = 64 * 1024
 	// maximumConsecutiveControlFrames bounds internal-control priority by frame count while data is ready.
@@ -98,9 +98,8 @@ type LaneConfig struct {
 	SessionFailure func()
 	LaneID         protocol.LaneID
 	Generation     uint64
-	InitialFrames  []protocol.Frame
 
-	// InitialTiming seeds the client's feedback interval before its first Pong.
+	// InitialTiming supplies the client's first ClockSync frame and initial feedback interval.
 	InitialTiming *clockmap.Sample
 
 	AdmissionTiming  AdmissionTiming
@@ -124,7 +123,6 @@ type Lane struct {
 	sessionFailure    func()
 	laneID            protocol.LaneID
 	generation        uint64
-	initialFrames     []protocol.Frame
 	admissionTiming   AdmissionTiming
 	clockSyncTimeout  time.Duration
 	clockSynced       func()
@@ -134,7 +132,6 @@ type Lane struct {
 	pingInterval      time.Duration
 	pingTimeout       time.Duration
 	writeTimeout      time.Duration
-	dataWrites        atomic.Uint64
 	activeData        atomic.Bool
 	exposedPingID     atomic.Uint64
 	reportRTTMicros   atomic.Uint64
@@ -148,7 +145,7 @@ type Lane struct {
 	pendingPingAt     time.Time
 	pendingPingMicros uint64
 	pendingPingBuilt  bool
-	lastReceivedAt    time.Time
+	lastControlAt     time.Time
 	pingChanged       chan struct{}
 	// reportResult belongs to the serial carrier reader and is discarded when that reader exits.
 	reportResult chan error
@@ -203,12 +200,11 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		config.PingTimeout <= config.PingInterval || config.WriteTimeout <= 0 || config.ClockSyncTimeout < 0 {
 		return nil, ErrInvalidLane
 	}
-	initialFrames := append([]protocol.Frame(nil), config.InitialFrames...)
 	lane := &Lane{
 		carrier: config.Carrier, receiver: config.Receiver, store: config.Store, clock: config.Clock,
 		dataRecordBytes: carrier.DataRecordSize(config.Carrier),
 		observer:        config.Observer, sessionClose: config.SessionClose, sessionFailure: config.SessionFailure,
-		laneID: config.LaneID, generation: config.Generation, initialFrames: initialFrames,
+		laneID: config.LaneID, generation: config.Generation,
 		admissionTiming:  config.AdmissionTiming,
 		clockSyncTimeout: config.ClockSyncTimeout, clockSynced: config.ClockSynced,
 		control: make(chan controlWrite, config.ControlCapacity), pong: make(chan controlWrite, 1),
@@ -216,8 +212,17 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		pingInterval:   config.PingInterval, pingTimeout: config.PingTimeout, writeTimeout: config.WriteTimeout,
 		progress: deliveryProgress{notify: make(chan struct{}, 1)}, pingChanged: make(chan struct{}, 1),
 	}
-	if config.InitialTiming != nil {
-		lane.reportRTTMicros.Store(adjustedRTTMicros(*config.InitialTiming))
+	if timing := config.InitialTiming; timing != nil {
+		frame, err := protocol.MarshalClockSync(protocol.ClockSync{
+			ClientSendMicros:    timing.LocalSendMicros,
+			ClientReceiveMicros: timing.LocalReceiveMicros,
+		})
+		if err != nil {
+			return nil, err
+		}
+		// The writer sends ClockSync alone before reusing the batch for queued controls.
+		lane.controlBatch[0] = frame
+		lane.reportRTTMicros.Store(adjustedRTTMicros(*timing))
 	}
 	return lane, nil
 }
@@ -299,8 +304,6 @@ func (l *Lane) ping(ctx context.Context) error {
 	identifier := uint64(0)
 	interval := l.pingInterval
 	maximumInterval := max(l.pingInterval, maximumIdlePingInterval)
-	observedDataWrites := l.dataWrites.Load()
-	dataActive := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -313,11 +316,7 @@ func (l *Lane) ping(ctx context.Context) error {
 		if resume.Resumed() {
 			return monotime.ErrResumed
 		}
-		if currentDataWrites := l.dataWrites.Load(); currentDataWrites != observedDataWrites {
-			observedDataWrites = currentDataWrites
-			dataActive = true
-			l.activeData.Store(true)
-			interval = l.pingInterval
+		if l.activeData.Load() {
 			activePingAt := now.Add(l.pingInterval)
 			if activePingAt.Before(nextPingAt) {
 				nextPingAt = activePingAt
@@ -348,10 +347,8 @@ func (l *Lane) ping(ctx context.Context) error {
 			},
 			sent: func() { l.recordPingWritten(id, time.Now()) },
 		}
-		if dataActive {
+		if l.activeData.Swap(false) {
 			interval = l.pingInterval
-			dataActive = false
-			l.activeData.Store(false)
 		} else {
 			interval = nextIdleInterval(interval, maximumInterval)
 		}
@@ -370,6 +367,11 @@ func (l *Lane) ping(ctx context.Context) error {
 
 // pingState reports whether a request is pending and how long remains in its receive inactivity budget.
 func (l *Lane) pingState(now time.Time) (bool, time.Duration) {
+	// Data and probe batches already record their parse time for delivery feedback.
+	l.progress.mu.Lock()
+	parsedAt := l.progress.parsedAt
+	l.progress.mu.Unlock()
+
 	l.pingMu.Lock()
 	defer l.pingMu.Unlock()
 	if l.pendingPingID == 0 {
@@ -379,16 +381,19 @@ func (l *Lane) pingState(now time.Time) (bool, time.Duration) {
 		return true, l.pingInterval
 	}
 	since := l.pendingPingAt
-	if l.lastReceivedAt.After(since) {
-		since = l.lastReceivedAt
+	if parsedAt.After(since) {
+		since = parsedAt
+	}
+	if l.lastControlAt.After(since) {
+		since = l.lastControlAt
 	}
 	return true, l.pingTimeout - now.Sub(since)
 }
 
-// recordReceive preserves a progressing stream while a timing response waits behind TCP data or retransmissions.
-func (l *Lane) recordReceive() {
+// recordControlReceive extends a pending Ping's inactivity budget on valid control traffic.
+func (l *Lane) recordControlReceive() {
 	l.pingMu.Lock()
-	l.lastReceivedAt = time.Now()
+	l.lastControlAt = time.Now()
 	l.pingMu.Unlock()
 }
 
@@ -489,10 +494,11 @@ func lanePhase(laneID protocol.LaneID, generation uint64, spread time.Duration) 
 // write serializes initial, control, and data frames onto the carrier.
 func (l *Lane) write(ctx context.Context) error {
 	carrierContext := context.WithoutCancel(ctx)
-	if len(l.initialFrames) > 0 {
-		if err := l.writeFrames(carrierContext, l.initialFrames); err != nil {
+	if l.controlBatch[0].Type == protocol.FrameClockSync {
+		if err := l.writeFrames(carrierContext, l.controlBatch[:1]); err != nil {
 			return err
 		}
+		l.controlBatch[0] = protocol.Frame{}
 	}
 	controlFrames := 0
 	for {
@@ -654,8 +660,9 @@ func (l *Lane) writeDataFrames(ctx context.Context, data []protocol.Data) error 
 	if err := carrier.WriteDataBatchWithin(ctx, l.carrier, data, l.writeTimeout); err != nil {
 		return err
 	}
-	l.dataWrites.Add(1)
-	if !l.activeData.Swap(true) {
+	// Only the carrier writer sets this flag. The ping worker consumes it once per request.
+	if !l.activeData.Load() {
+		l.activeData.Store(true)
 		l.signalPingChanged()
 	}
 	return nil
@@ -716,7 +723,7 @@ func (l *Lane) read(ctx context.Context) error {
 			if err := l.readControl(ctx, frame, &clockSyncPending); err != nil {
 				return err
 			}
-			l.recordReceive()
+			l.recordControlReceive()
 			if readContext != carrierContext && !clockSyncPending {
 				cancelSync()
 				readContext = carrierContext
@@ -761,7 +768,6 @@ func (l *Lane) readDataBatch(ctx context.Context, frames []protocol.Frame) error
 	if err := l.progress.addData(uint64(len(frames)), frameBytes); err != nil {
 		return err
 	}
-	l.recordReceive()
 	return l.receiver.deliverBatch(ctx, data[:count])
 }
 
@@ -905,59 +911,31 @@ func (l *Lane) report(ctx context.Context) error {
 	timer := time.NewTimer(l.reportInterval)
 	timer.Stop()
 	defer timer.Stop()
-	var ready <-chan time.Time
 	var due time.Time
 	for {
 		select {
-		case <-ready:
-			due = time.Time{}
-			l.queueDeliveryReport()
-		case <-l.progress.notify:
 		case <-ctx.Done():
 			return ctx.Err()
-		}
-		now := time.Now()
-		delay, changed := l.progress.reportDelay(now, l.effectiveReportInterval())
-		if !changed {
-			timer.Stop()
-			ready = nil
+		case <-timer.C:
 			due = time.Time{}
+		case <-l.progress.notify:
+		}
+		snapshot, next := l.progress.claim(l.laneID, l.generation, time.Now(), l.effectiveReportInterval())
+		if snapshot.revision != 0 {
+			complete := func(sent bool) { l.progress.complete(snapshot, sent) }
+			if !l.observer.RouteDeliveryReport(snapshot.report, snapshot.parsedAt, complete) {
+				complete(false)
+			}
+		}
+		if next == due {
 			continue
 		}
-		next := now.Add(delay)
-		if due.IsZero() || next.Before(due) {
-			due = next
-			timer.Reset(max(0, due.Sub(now)))
-			ready = timer.C
+		due = next
+		if due.IsZero() {
+			timer.Stop()
+		} else {
+			timer.Reset(time.Until(due))
 		}
-	}
-}
-
-// reportDelay describes the next feedback deadline without polling an idle progress accumulator.
-func (p *deliveryProgress) reportDelay(now time.Time, interval time.Duration) (time.Duration, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.revision == p.reported {
-		return 0, false
-	}
-	if p.pendingRevision != 0 {
-		return max(0, 4*interval-now.Sub(p.pendingAt)), true
-	}
-	if p.eager || p.reportedDataFrames == 0 || p.thresholdReachedLocked() {
-		return 0, true
-	}
-	return max(0, interval-now.Sub(p.firstChangedAt)), true
-}
-
-// queueDeliveryReport claims and queues the newest cumulative delivery progress.
-func (l *Lane) queueDeliveryReport() {
-	snapshot, changed := l.progress.claim(l.laneID, l.generation, time.Now(), 4*l.effectiveReportInterval())
-	if !changed {
-		return
-	}
-	complete := func(sent bool) { l.progress.complete(snapshot, sent) }
-	if !l.observer.RouteDeliveryReport(snapshot.report, snapshot.parsedAt, complete) {
-		complete(false)
 	}
 }
 
@@ -996,13 +974,23 @@ func (p *deliveryProgress) addPing(identifier uint64) error {
 	return nil
 }
 
-// claim returns changed cumulative progress and marks it pending for bounded duplicate suppression.
+// claim snapshots due feedback and returns the next reporting or retry deadline under the same lock.
+// A zero revision means nothing is due now. A zero deadline stops the timer until new progress arrives.
 func (p *deliveryProgress) claim(laneID protocol.LaneID, generation uint64, now time.Time,
-	retryAfter time.Duration) (reportSnapshot, bool) {
+	interval time.Duration) (reportSnapshot, time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.revision == p.reported || p.pendingRevision != 0 && now.Sub(p.pendingAt) < retryAfter {
-		return reportSnapshot{}, false
+	if p.revision == p.reported {
+		return reportSnapshot{}, time.Time{}
+	}
+	if p.pendingRevision != 0 {
+		if retry := p.pendingAt.Add(4 * interval); now.Before(retry) {
+			return reportSnapshot{}, retry
+		}
+	} else if !p.eager && p.reportedDataFrames != 0 && !p.thresholdReachedLocked() {
+		if due := p.firstChangedAt.Add(interval); now.Before(due) {
+			return reportSnapshot{}, due
+		}
 	}
 	snapshot := reportSnapshot{
 		report:   protocol.DeliveryReport{LaneID: laneID, Generation: generation, DataFrames: p.dataFrames, PingID: p.pingID},
@@ -1011,7 +999,7 @@ func (p *deliveryProgress) claim(laneID protocol.LaneID, generation uint64, now 
 	p.pendingRevision = p.revision
 	p.pendingAt = now
 	p.eager = false
-	return snapshot, true
+	return snapshot, now.Add(4 * interval)
 }
 
 // complete records whether one claimed report completed a carrier write.

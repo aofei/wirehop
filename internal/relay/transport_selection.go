@@ -11,8 +11,10 @@ import (
 const (
 	// initialDeliveryWindow bounds startup before any delivery-rate sample is available.
 	initialDeliveryWindow = 16 * 1024
-	// minimumDeliveryWindow permits useful rate samples without a large low-rate backlog.
-	minimumDeliveryWindow = 4 * 1024
+
+	// minimumDeliveryWindow allows one full probe even at the lowest measured rates.
+	minimumDeliveryWindow = protocol.ProbeFrameSize
+
 	// minimumTransportQueueBytes bounds startup queueing independently from committed feedback credit.
 	minimumTransportQueueBytes = 16 * 1024
 	// transportQueueHorizon limits ordinary queued admission independently from committed feedback credit.
@@ -156,7 +158,6 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 	if !distinct {
 		return false
 	}
-	size, _ := protocol.DataFrameSize(protocol.Data{Payload: probePadding[:]})
 	var groups map[protocol.PathGroupID]*scheduledLane
 	var first, next *scheduledLane
 	for _, candidate := range lanes {
@@ -167,7 +168,7 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		if candidate.degraded || candidate.abandoning || candidate.registration.LaneID == preferred && !active {
 			continue
 		}
-		if active && saturatingAdd(candidate.probeBytes, uint64(size)) > candidate.probeByteLimit {
+		if active && saturatingAdd(candidate.probeBytes, protocol.ProbeFrameSize) > candidate.probeByteLimit {
 			continue
 		}
 		if !active && (now.Before(candidate.nextProbeAt) || !candidate.nextProbeAt.IsZero() &&
@@ -178,12 +179,12 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		if reserveBytes > 0 && packets >= candidate.registration.Store.limits.Packets-1 {
 			continue
 		}
-		limit := candidate.probeWindowBytes(reserveBytes)
-		if retained > limit || uint64(size) > limit-retained || !candidate.registration.Store.canAccept(uint64(size)) {
+		limit, single := candidate.probeAllowance(reserveBytes)
+		if retained > limit || protocol.ProbeFrameSize > limit-retained ||
+			!candidate.registration.Store.canAccept(protocol.ProbeFrameSize) {
 			continue
 		}
-		if (!candidate.rateObserved || candidate.deliveryWindowBytes() < minimumDeliveryWindow+2*uint64(size)) &&
-			candidate.registration.Store.hasProbe() {
+		if single && candidate.registration.Store.hasProbe() {
 			continue
 		}
 		if !active {
@@ -210,53 +211,50 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 	if probe == nil {
 		return false
 	}
-	if !now.Before(probe.probeUntil) {
-		probe.probeBytes = 0
-	}
-	limit := probe.probeWindowBytes(reserveBytes)
+	limit, single := probe.probeAllowance(reserveBytes)
+	deadline := probe.probeUntil
 	byteBudget := probe.probeByteLimit
-	if !now.Before(probe.probeUntil) {
+	newPeriod := !now.Before(deadline)
+	if newPeriod {
+		probe.probeBytes = 0
 		byteBudget = baseTransportProbeBytes
 		if !boostedPeriod {
 			byteBudget = probe.transportProbeByteBudget(lanes[preferred])
 		}
+		duration := maximumTransportProbeDuration
+		if probe.rttMicros < uint64(maximumTransportProbeDuration/time.Microsecond)/8 {
+			duration = max(minimumTransportProbeDuration, time.Duration(probe.rttMicros*8)*time.Microsecond)
+		}
+		deadline = now.Add(duration)
 	}
-	singleProbe := !probe.rateObserved || probe.deliveryWindowBytes() < minimumDeliveryWindow+2*uint64(size)
 	progressed := false
 	s.lastProbeLane = probe.registration.LaneID
-	duration := minimumTransportProbeDuration
-	if probe.rttMicros < uint64(maximumTransportProbeDuration/time.Microsecond)/8 {
-		duration = max(duration, time.Duration(probe.rttMicros*8)*time.Microsecond)
-	} else {
-		duration = maximumTransportProbeDuration
-	}
-	deadline := probe.probeUntil
-	if !now.Before(deadline) {
-		deadline = now.Add(duration)
+	transmission := retainedTransmission{
+		deadlineMicros: uint64(deadline.UnixMicro()),
+		packet:         datagram.Packet{Payload: probePadding[:]},
 	}
 	for range maximumDataBatchFrames {
 		packets, bytes := probe.registration.Store.backlog()
 		if reserveBytes > 0 && packets >= probe.registration.Store.limits.Packets-1 {
 			break
 		}
-		if bytes > limit || uint64(size) > limit-bytes || !probe.registration.Store.canAccept(uint64(size)) ||
-			saturatingAdd(probe.probeBytes, uint64(size)) > byteBudget {
+		if bytes > limit || protocol.ProbeFrameSize > limit-bytes ||
+			saturatingAdd(probe.probeBytes, protocol.ProbeFrameSize) > byteBudget {
 			break
 		}
-		transmission := retainedTransmission{deadlineMicros: uint64(deadline.UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]}}
-		if err := probe.registration.Store.pushAt(transmission, now); err != nil {
+		if err := probe.registration.Store.pushValidatedAt(transmission, protocol.ProbeFrameSize, now); err != nil {
 			break
 		}
-		if !now.Before(probe.probeUntil) {
-			probe.probeByteLimit = byteBudget
-			probe.probeUntil = deadline
-			probe.nextProbeAt = deadline.Add(transportProbeInterval)
-		}
-		probe.probeBytes += uint64(size)
+		probe.probeBytes += protocol.ProbeFrameSize
 		progressed = true
-		if singleProbe {
+		if single {
 			break
 		}
+	}
+	if progressed && newPeriod {
+		probe.probeByteLimit = byteBudget
+		probe.probeUntil = deadline
+		probe.nextProbeAt = deadline.Add(transportProbeInterval)
 	}
 	return progressed
 }
@@ -341,18 +339,20 @@ func (s *Scheduler) recordTransportAssignment(lanes map[protocol.LaneID]*schedul
 	}
 }
 
-// probeWindowBytes grows measured discovery while preserving useful-traffic byte headroom.
+// probeWindowBytes returns the byte credit available for capacity discovery.
 func (l *scheduledLane) probeWindowBytes(reserveBytes uint64) uint64 {
+	window, _ := l.probeAllowance(reserveBytes)
+	return window
+}
+
+// probeAllowance returns the discovery byte limit and whether only one probe may be outstanding.
+func (l *scheduledLane) probeAllowance(reserveBytes uint64) (uint64, bool) {
 	window := l.deliveryWindowBytes()
-	if l.rateObserved && reserveBytes == 0 {
-		size, _ := protocol.DataFrameSize(protocol.Data{Payload: probePadding[:]})
-		window = max(window, min(uint64(size), uint64(l.registration.Store.limits.Bytes)))
-		capacity := window - min(window, minimumDeliveryWindow)
-		if capacity >= 2*uint64(size) {
-			window = min(uint64(l.registration.Store.limits.Bytes), saturatingAdd(window, capacity))
-		}
+	single := !l.rateObserved || window < minimumDeliveryWindow+2*protocol.ProbeFrameSize
+	if !single && reserveBytes == 0 {
+		window = min(uint64(l.registration.Store.limits.Bytes), saturatingAdd(window, window-minimumDeliveryWindow))
 	}
-	return window - min(window, reserveBytes)
+	return window - min(window, reserveBytes), single
 }
 
 // deliveryWindowBytes bounds committed-unreported flight by four recent feedback cycles and a small sampling allowance.
@@ -381,7 +381,7 @@ func (l *scheduledLane) windowBytes(interval uint64) uint64 {
 		return maximum
 	}
 	bytes := l.deliveryRate * interval / 1_000_000
-	return min(maximum, max(uint64(minimumDeliveryWindow), saturatingAdd(bytes, minimumDeliveryWindow)))
+	return min(maximum, saturatingAdd(bytes, minimumDeliveryWindow))
 }
 
 // deliveryWindowHorizonMicros returns four feedback cycles before byte conversion and the sampling allowance.

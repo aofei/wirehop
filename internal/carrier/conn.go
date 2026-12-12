@@ -3,6 +3,7 @@ package carrier
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -17,14 +18,18 @@ import (
 )
 
 const (
-	// WebSocketReadLimit bounds one carrier message while allowing a full data batch plus framing.
+	// WebSocketReadLimit bounds one carrier message to two maximum-sized frames.
 	WebSocketReadLimit = 2 * protocol.MaxEncodedFrameSize
+
 	// maximumRetainedBufferCapacity preserves ordinary batches without retaining exceptional carrier high-water marks.
 	maximumRetainedBufferCapacity = 32 * 1024
+
 	// streamReadBufferSize captures one ordinary data batch from an ordered byte stream.
 	streamReadBufferSize = 32 * 1024
-	// maximumStreamReadBatchFrames matches the relay's bounded carrier read vector.
-	maximumStreamReadBatchFrames = 16
+
+	// MaximumBatchFrames bounds the relay's carrier read and write vectors.
+	MaximumBatchFrames = 16
+
 	// maximumTLSRecordPayload is the maximum plaintext payload of one TLS record.
 	maximumTLSRecordPayload = 16 * 1024
 )
@@ -153,7 +158,6 @@ type WebSocketConn struct {
 	networkConnection net.Conn
 	messageReader     *bufio.Reader
 	messageOpen       bool
-	messageHasFrames  bool
 	message           webSocketMessageReader
 	writeBuffer       []byte
 	writeMu           sync.Mutex
@@ -163,8 +167,9 @@ type WebSocketConn struct {
 
 // webSocketMessageReader distinguishes a valid message boundary from a truncated underlying TCP connection.
 type webSocketMessageReader struct {
-	reader io.Reader
-	ended  bool
+	reader    io.Reader
+	remaining int
+	ended     bool
 }
 
 // Read tracks message boundaries and discards failed reads whose bytes may still be WebSocket-masked.
@@ -175,6 +180,12 @@ func (r *webSocketMessageReader) Read(buffer []byte) (int, error) {
 	} else if err != nil {
 		return 0, err
 	}
+	// SetReadLimit permits one extra byte to detect the end of a message.
+	// Keep that byte out of any frame delivered before the size error.
+	if count > r.remaining {
+		return r.remaining, websocket.ErrMessageTooBig
+	}
+	r.remaining -= count
 	return count, err
 }
 
@@ -216,11 +227,11 @@ func (c *WebSocketConn) ReadFrames(ctx context.Context, frames []protocol.Frame)
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	frames = frames[:min(len(frames), maximumStreamReadBatchFrames)]
+	frames = frames[:min(len(frames), MaximumBatchFrames)]
 	if c.messageOpen {
 		count, err := protocol.ReadBufferedFrames(c.messageReader, frames)
 		if count > 0 || err != nil {
-			return c.readFrameResult(count, err)
+			return count, c.readFrameError(err)
 		}
 	}
 	if ctx.Done() != nil {
@@ -241,7 +252,7 @@ func (c *WebSocketConn) ReadFrames(ctx context.Context, frames []protocol.Frame)
 			c.messageOpen = false
 			c.messageReader.Reset(nil)
 			c.message.reader = nil
-			if !c.messageHasFrames {
+			if c.message.remaining == WebSocketReadLimit {
 				return 0, ErrInvalidWebSocketMessage
 			}
 			continue
@@ -249,7 +260,7 @@ func (c *WebSocketConn) ReadFrames(ctx context.Context, frames []protocol.Frame)
 		if count == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		return c.readFrameResult(count, err)
+		return count, c.readFrameError(err)
 	}
 }
 
@@ -264,10 +275,9 @@ func (c *WebSocketConn) readMessage() error {
 	if messageType != websocket.MessageBinary {
 		return ErrInvalidWebSocketMessage
 	}
-	c.message = webSocketMessageReader{reader: reader}
+	c.message = webSocketMessageReader{reader: reader, remaining: WebSocketReadLimit}
 	c.messageReader.Reset(&c.message)
 	c.messageOpen = true
-	c.messageHasFrames = false
 	return nil
 }
 
@@ -279,18 +289,15 @@ func webSocketReadError(err error) error {
 	return fmt.Errorf("read WebSocket carrier frame: %w", err)
 }
 
-// readFrameResult records a valid prefix and distinguishes truncation at a message boundary from a transport failure.
-func (c *WebSocketConn) readFrameResult(count int, err error) (int, error) {
-	if count > 0 {
-		c.messageHasFrames = true
-	}
+// readFrameError distinguishes truncation at a message boundary from a transport failure.
+func (c *WebSocketConn) readFrameError(err error) error {
 	if err == nil {
-		return count, nil
+		return nil
 	}
 	if c.message.ended && errors.Is(err, io.ErrUnexpectedEOF) {
-		return count, protocol.ErrTrailingFrameData
+		return protocol.ErrTrailingFrameData
 	}
-	return count, webSocketReadError(err)
+	return webSocketReadError(err)
 }
 
 // WriteFrames writes one nonempty sequence as one binary WebSocket message.
@@ -355,14 +362,9 @@ func (c *WebSocketConn) writeDataBatch(ctx context.Context, data []protocol.Data
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	encoded := c.writeBuffer[:0]
-	defer func() { c.writeBuffer = reusableBuffer(encoded) }()
-	for _, packet := range data {
-		var err error
-		encoded, err = protocol.AppendDataFrame(encoded, packet)
-		if err != nil {
-			return err
-		}
+	encoded, err := encodeDataBatch(&c.writeBuffer, data)
+	if err != nil {
+		return err
 	}
 	return c.writeLocked(ctx, encoded, deadline)
 }
@@ -436,7 +438,7 @@ func (c *StreamConn) ReadFrames(ctx context.Context, frames []protocol.Frame) (i
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	frames = frames[:min(len(frames), maximumStreamReadBatchFrames)]
+	frames = frames[:min(len(frames), MaximumBatchFrames)]
 	count, err := protocol.ReadBufferedFrames(c.reader, frames)
 	if count == 0 && err == nil {
 		if err := c.conn.SetReadDeadline(contextDeadline(ctx)); err != nil {
@@ -504,7 +506,7 @@ func (c *StreamConn) writeFrames(ctx context.Context, frames []protocol.Frame, d
 	return c.writeLocked(deadline, encoded)
 }
 
-// WriteDataBatch writes a nonempty data-frame batch using connection-local reusable storage.
+// WriteDataBatch writes a nonempty data batch without interleaving another writer.
 func (c *StreamConn) WriteDataBatch(ctx context.Context, data []protocol.Data) error {
 	return c.writeDataBatch(ctx, data, contextDeadline(ctx))
 }
@@ -524,17 +526,57 @@ func (c *StreamConn) writeDataBatch(ctx context.Context, data []protocol.Data, d
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	encoded := c.writeBuffer[:0]
-	defer func() { c.writeBuffer = reusableBuffer(encoded) }()
+	encoded, err := encodeDataBatch(&c.writeBuffer, data)
+	if err != nil {
+		return err
+	}
+	return c.writeLocked(deadline, encoded)
+}
+
+// encodeDataBatch borrows a shared encoding for zero-filled probes and uses private storage for other data.
+// The caller holds the connection's write lock until the carrier finishes reading the returned bytes.
+func encodeDataBatch(buffer *[]byte, data []protocol.Data) ([]byte, error) {
+	if len(data) > 1 && len(data) <= MaximumBatchFrames && data[0].PacketID == 0 && zeroProbeBatch(data) {
+		return encodedProbes()[:len(data)*protocol.ProbeFrameSize], nil
+	}
+	encoded := (*buffer)[:0]
 	for _, packet := range data {
 		var err error
 		encoded, err = protocol.AppendDataFrame(encoded, packet)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return c.writeLocked(deadline, encoded)
+	*buffer = reusableBuffer(encoded)
+	return encoded, nil
 }
+
+// zeroProbeBatch recognizes the shared padding used by capacity discovery. Only the first copy of a repeated
+// payload needs a byte scan.
+func zeroProbeBatch(data []protocol.Data) bool {
+	padding := data[0].Payload
+	if !bytes.Equal(padding, zeroPadding[:]) {
+		return false
+	}
+	for _, packet := range data {
+		if packet.PacketID != 0 || packet.DeadlineMicros != 0 || !bytes.Equal(packet.Payload, padding) {
+			return false
+		}
+	}
+	return true
+}
+
+// zeroPadding is the reference payload for an ordinary capacity probe.
+var zeroPadding [protocol.ProbePayloadSize]byte
+
+// encodedProbes provides one immutable vector for all lanes that run capacity discovery.
+var encodedProbes = sync.OnceValue(func() []byte {
+	frame, err := protocol.MarshalDataFrame(protocol.Data{Payload: zeroPadding[:]})
+	if err != nil {
+		panic(err)
+	}
+	return bytes.Repeat(frame, MaximumBatchFrames)
+})
 
 // writeLocked writes one complete encoded frame sequence while writeMu is held.
 func (c *StreamConn) writeLocked(deadline time.Time, encoded []byte) error {

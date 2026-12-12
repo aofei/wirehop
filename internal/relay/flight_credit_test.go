@@ -113,7 +113,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		if err := store.push(control); err != nil {
 			t.Fatal(err)
 		}
-		// The control and ten transport frames fit one record. Four probes exceed the normal window by 20 bytes.
+		// The control and ten transport frames fit one record. Four probes fill the next record exactly.
 		prefixBytes := uint64(control.size) + 10*normalBytes
 		store.setDeliveryWindows(16*1024, prefixBytes+4*probeBytes, 0)
 		take := func(ids ...uint64) {
@@ -137,8 +137,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 			assertTransmissionStoreInvariants(t, store)
 		}
 		take(100, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-		take(0, 0, 0)
-		take(0)
+		take(0, 0, 0, 0)
 		consumeFlightCreditReady(store)
 		take()
 		assertFlightCreditSilent(t, store)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +106,7 @@ func TestStreamConnFrameBatch(t *testing.T) {
 	}
 	writeDone := make(chan error, 1)
 	go func() { writeDone <- left.WriteFrames(context.Background(), want) }()
-	var got [maximumStreamReadBatchFrames]protocol.Frame
+	var got [MaximumBatchFrames]protocol.Frame
 	count, err := right.ReadFrames(context.Background(), got[:])
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +116,59 @@ func TestStreamConnFrameBatch(t *testing.T) {
 	}
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEncodeDataBatch(t *testing.T) {
+	probe := protocol.Data{Payload: make([]byte, protocol.ProbePayloadSize)}
+	opaque := protocol.Data{Payload: bytes.Clone(probe.Payload)}
+	opaque.Payload[len(opaque.Payload)-1] = 1
+	packet := protocol.Data{
+		PacketID:       1,
+		DeadlineMicros: 1000,
+		Payload:        append([]byte{4}, make([]byte, 31)...),
+	}
+	for _, tt := range []struct {
+		name   string
+		batch  []protocol.Data
+		shared bool
+	}{
+		{name: "Single", batch: []protocol.Data{probe}},
+		{name: "Shared", batch: []protocol.Data{probe, probe}, shared: true},
+		{name: "FullBatch", batch: slices.Repeat([]protocol.Data{probe}, MaximumBatchFrames), shared: true},
+		{name: "OversizedBatch", batch: slices.Repeat([]protocol.Data{probe}, MaximumBatchFrames+1)},
+		{name: "OpaqueFirst", batch: []protocol.Data{opaque, probe}},
+		{name: "OpaqueLast", batch: []protocol.Data{probe, opaque}},
+		{name: "Mixed", batch: []protocol.Data{probe, packet, probe}},
+		{name: "InvalidProbe", batch: []protocol.Data{probe, {DeadlineMicros: 1, Payload: probe.Payload}}},
+		{name: "MissingDeadline", batch: []protocol.Data{probe, {PacketID: 1, Payload: probe.Payload}}},
+		{name: "ShortProbe", batch: []protocol.Data{probe, {Payload: probe.Payload[1:]}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var want []byte
+			var wantErr error
+			for _, packet := range tt.batch {
+				want, wantErr = protocol.AppendDataFrame(want, packet)
+				if wantErr != nil {
+					break
+				}
+			}
+			private := make([]byte, 0, protocol.ProbeFrameSize)
+			buffer := private
+			got, err := encodeDataBatch(&buffer, tt.batch)
+			if !errors.Is(err, wantErr) || err == nil && !bytes.Equal(got, want) {
+				t.Fatalf("batch differs from individual frames, error = %v, want %v", err, wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if (&got[0] == &encodedProbes()[0]) != tt.shared {
+				t.Fatal("unexpected use of shared probe storage")
+			}
+			if tt.shared && (cap(buffer) != cap(private) || &buffer[:1][0] != &private[:1][0]) {
+				t.Fatal("shared batch replaced the connection's private write buffer")
+			}
+		})
 	}
 }
 
@@ -350,6 +404,7 @@ func TestWebSocketConnBoundedWritesPreserveControlFrames(t *testing.T) {
 
 func TestWebSocketConnReadLimit(t *testing.T) {
 	t.Run("MaximumMessage", func(t *testing.T) {
+		ping := protocol.Frame{Type: protocol.FramePing, Payload: []byte{1}}
 		result := make(chan error, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			connection, err := AcceptWebSocket(writer, request, nil)
@@ -377,6 +432,13 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 			if err == nil && count != len(frames) {
 				err = errors.New("maximum message lost a frame")
 			}
+			if err == nil {
+				var next protocol.Frame
+				next, err = connection.ReadFrame(request.Context())
+				if err == nil && !reflect.DeepEqual(next, ping) {
+					err = errors.New("unexpected frame after maximum message")
+				}
+			}
 			result <- err
 		}))
 		defer server.Close()
@@ -398,10 +460,14 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 		if err := connection.WriteDataBatch(ctx, data[:]); err != nil {
 			t.Fatal(err)
 		}
+		if err := connection.WriteFrames(ctx, []protocol.Frame{ping}); err != nil {
+			t.Fatal(err)
+		}
 		if err := <-result; err != nil {
 			t.Fatal(err)
 		}
 	})
+
 	t.Run("LargeFrame", func(t *testing.T) {
 		result := make(chan error, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -440,6 +506,15 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 	})
 
 	t.Run("OversizedMessage", func(t *testing.T) {
+		encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FramePing, Payload: []byte{1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed := WebSocketReadLimit / len(encoded)
+		message := bytes.Repeat(encoded, allowed+1)
+		if len(message) != WebSocketReadLimit+1 {
+			t.Fatal("the last frame must cross the message limit by one byte")
+		}
 		result := make(chan error, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			connection, err := AcceptWebSocket(writer, request, nil)
@@ -448,8 +523,15 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 				return
 			}
 			defer connection.Close()
+			var frames [MaximumBatchFrames]protocol.Frame
+			received := 0
 			for err == nil {
-				_, err = connection.ReadFrame(request.Context())
+				var count int
+				count, err = connection.ReadFrames(request.Context(), frames[:])
+				received += count
+			}
+			if received != allowed {
+				t.Errorf("received %d frames before the message limit error, want %d", received, allowed)
 			}
 			result <- err
 		}))
@@ -461,11 +543,6 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer connection.Close()
-		encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 1200)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		message := bytes.Repeat(encoded, WebSocketReadLimit/len(encoded)+1)
 		if err := connection.conn.Write(ctx, websocket.MessageBinary, message); err != nil {
 			t.Fatal(err)
 		}
@@ -711,6 +788,7 @@ func TestReusableBuffer(t *testing.T) {
 }
 
 func TestWebSocketConnWriteBoundary(t *testing.T) {
+	probes := bytes.Clone(encodedProbes())
 	result := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		connection, err := AcceptWebSocket(writer, request, nil)
@@ -730,6 +808,12 @@ func TestWebSocketConnWriteBoundary(t *testing.T) {
 				err = errors.New("WebSocket write did not preserve one two-frame message")
 			}
 		}
+		if err == nil {
+			messageType, message, err = connection.conn.Read(request.Context())
+			if err == nil && (messageType != websocket.MessageBinary || !bytes.Equal(message, probes)) {
+				err = errors.New("WebSocket write changed the probe batch")
+			}
+		}
 		result <- err
 	}))
 	defer server.Close()
@@ -745,6 +829,13 @@ func TestWebSocketConnWriteBoundary(t *testing.T) {
 		{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 8)},
 	}); err != nil {
 		t.Fatal(err)
+	}
+	probe := protocol.Data{Payload: make([]byte, protocol.ProbePayloadSize)}
+	if err := connection.WriteDataBatch(ctx, slices.Repeat([]protocol.Data{probe}, MaximumBatchFrames)); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(encodedProbes(), probes) {
+		t.Fatal("WebSocket client masking modified shared probe storage")
 	}
 	if err := <-result; err != nil {
 		t.Fatal(err)

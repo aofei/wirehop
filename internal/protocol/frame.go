@@ -66,6 +66,17 @@ func (t FrameType) Valid() bool {
 	return t >= FrameSessionCreated && t <= FrameError
 }
 
+// validateSize checks the type and content length before encoding or borrowing a frame.
+func (t FrameType) validateSize(size int) error {
+	if !t.Valid() {
+		return ErrInvalidFrameType
+	}
+	if size > MaxFrameContentSize || t == FrameMeasurement && size > MaxMeasurementContentSize {
+		return ErrFrameTooLarge
+	}
+	return nil
+}
+
 // Frame is one decoded WireHop frame. The decoder determines the payload lifetime. Treat the payload as
 // read-only except when passing an exclusively owned Data frame to [ConsumeData].
 type Frame struct {
@@ -80,11 +91,8 @@ func MarshalFrame(frame Frame) ([]byte, error) {
 
 // AppendFrame appends the typed and length-prefixed binary encoding of frame to destination.
 func AppendFrame(destination []byte, frame Frame) ([]byte, error) {
-	if !frame.Type.Valid() {
-		return destination, ErrInvalidFrameType
-	}
-	if len(frame.Payload) > MaxFrameContentSize || frame.Type == FrameMeasurement && len(frame.Payload) > MaxMeasurementContentSize {
-		return destination, ErrFrameTooLarge
+	if err := frame.Type.validateSize(len(frame.Payload)); err != nil {
+		return destination, err
 	}
 
 	offset := len(destination)
@@ -198,8 +206,15 @@ func ReadBufferedFrames(reader *bufio.Reader, frames []Frame) (int, error) {
 	}
 	count := 0
 	for count < len(frames) && len(encoded) >= 2 {
-		var contentLength, headerSize int
-		contentLength, headerSize, err = frameHeader(encoded)
+		// The complete short header is already buffered. Only extended lengths need another byte.
+		header := binary.LittleEndian.Uint16(encoded)
+		frameType := FrameType(header & 0x0f)
+		contentLength, headerSize := int(header>>4), 2
+		if header&0x8000 == 0 {
+			err = frameType.validateSize(contentLength)
+		} else {
+			contentLength, headerSize, err = frameHeader(encoded)
+		}
 		if err != nil {
 			if err == ErrTrailingFrameData {
 				err = nil
@@ -210,7 +225,7 @@ func ReadBufferedFrames(reader *bufio.Reader, frames []Frame) (int, error) {
 		if len(encoded) < size {
 			break
 		}
-		frames[count] = Frame{Type: FrameType(encoded[0] & 0x0f), Payload: encoded[headerSize:size]}
+		frames[count] = Frame{Type: frameType, Payload: encoded[headerSize:size]}
 		count++
 		encoded = encoded[size:]
 	}
@@ -253,12 +268,9 @@ func frameHeader(message []byte) (int, int, error) {
 		header = header&0x7fff | uint32(message[2])<<15
 		width = 3
 	}
-	if !FrameType(header & 0x0f).Valid() {
-		return 0, 0, ErrInvalidFrameType
+	contentLength := int(header >> 4)
+	if err := FrameType(header & 0x0f).validateSize(contentLength); err != nil {
+		return 0, 0, err
 	}
-	contentLength := header >> 4
-	if contentLength > MaxFrameContentSize || FrameType(header&0x0f) == FrameMeasurement && contentLength > MaxMeasurementContentSize {
-		return 0, 0, ErrFrameTooLarge
-	}
-	return int(contentLength), width, nil
+	return contentLength, width, nil
 }

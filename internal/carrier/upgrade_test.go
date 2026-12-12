@@ -89,7 +89,7 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 							{Type: protocol.FramePing, Payload: []byte{1}},
 							{Type: protocol.FramePong, Payload: []byte{2}},
 						}
-						var frames [maximumStreamReadBatchFrames]protocol.Frame
+						var frames [MaximumBatchFrames]protocol.Frame
 						received := 0
 						for {
 							count, err := connection.ReadFrames(ctx, frames[:])
