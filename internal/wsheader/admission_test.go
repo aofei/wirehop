@@ -105,7 +105,11 @@ func TestVerify(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/_wirehop"}, Header: headers}
+		request := &http.Request{
+			Method: http.MethodGet,
+			URL:    &url.URL{Path: "/_wirehop"},
+			Header: headers,
+		}
 		parsed, err := Parse(request)
 		if err != nil {
 			t.Fatal(err)
@@ -120,20 +124,26 @@ func TestVerify(t *testing.T) {
 			{name: "Nonce", mutate: func(h *protocol.ClientHello) { h.Nonce[0]++ }},
 			{name: "Timestamp", mutate: func(h *protocol.ClientHello) { h.UnixSeconds++ }},
 			{name: "AuthTag", mutate: func(h *protocol.ClientHello) { h.AuthTag[0]++ }},
-			{name: "Destination", mutate: func(h *protocol.ClientHello) {
-				if h.Mode == protocol.HelloCreate {
-					h.Target = target.MustParse("other.example.com:51820")
-				} else {
-					h.SessionID[0]++
-				}
-			}},
-			{name: "Operation", mutate: func(h *protocol.ClientHello) {
-				if h.Mode == protocol.HelloCreate {
-					h.Mode, h.Target, h.SessionID = protocol.HelloJoin, target.Endpoint{}, protocol.SessionID{7}
-				} else {
-					h.Mode, h.Target, h.SessionID = protocol.HelloCreate, target.MustParse("wg.example.com:51820"), protocol.SessionID{}
-				}
-			}},
+			{
+				name: "Destination",
+				mutate: func(h *protocol.ClientHello) {
+					if h.Mode == protocol.HelloCreate {
+						h.Target = target.MustParse("other.example.com:51820")
+					} else {
+						h.SessionID[0]++
+					}
+				},
+			},
+			{
+				name: "Operation",
+				mutate: func(h *protocol.ClientHello) {
+					if h.Mode == protocol.HelloCreate {
+						h.Mode, h.Target, h.SessionID = protocol.HelloJoin, target.Endpoint{}, protocol.SessionID{7}
+					} else {
+						h.Mode, h.Target, h.SessionID = protocol.HelloCreate, target.MustParse("wg.example.com:51820"), protocol.SessionID{}
+					}
+				},
+			},
 		} {
 			t.Run(tt.name+string(rune('0'+mode)), func(t *testing.T) {
 				mutated := parsed
@@ -170,10 +180,18 @@ func TestHeadersWireLayout(t *testing.T) {
 		mode  protocol.HelloMode
 		value string
 	}{
-		{name: "Create", mode: protocol.HelloCreate, value: "WireHop-HMAC V0hPUAABAEwBAAAAAAAAAAUEAAAAAAAAAAAAAAABAgN3Zy5l" +
-			"eGFtcGxlLmNvbTo1MTgyMERKwEAY-AvD4Qs52qW_k46Wv9hyWKleQXr4V-p8g07_"},
-		{name: "Join", mode: protocol.HelloJoin, value: "WireHop-HMAC V0hPUAABAEgCAAAAAAAAAAUEAAAAAAAAAAAAAAABAgMHAAAAAAAA" +
-			"AAAAAAAAAAAApZ7L4iLX15UCQZfe1hJvzZ0ljKnr1Ff2npar_4AP8Og"},
+		{
+			name: "Create",
+			mode: protocol.HelloCreate,
+			value: "WireHop-HMAC V0hPUAABAEwBAAAAAAAAAAUEAAAAAAAAAAAAAAABAgN3Zy5l" +
+				"eGFtcGxlLmNvbTo1MTgyMERKwEAY-AvD4Qs52qW_k46Wv9hyWKleQXr4V-p8g07_",
+		},
+		{
+			name: "Join",
+			mode: protocol.HelloJoin,
+			value: "WireHop-HMAC V0hPUAABAEgCAAAAAAAAAAUEAAAAAAAAAAAAAAABAgMHAAAAAAAA" +
+				"AAAAAAAAAAAApZ7L4iLX15UCQZfe1hJvzZ0ljKnr1Ff2npar_4AP8Og",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			headers, err := Headers("/_wirehop", admissionHello(tt.mode), []byte("test-token"))
@@ -202,7 +220,11 @@ func TestHeadersMaximum(t *testing.T) {
 	if size := len(headers.Get("Authorization")); size != 480 {
 		t.Fatalf("maximum authorization size = %d, want 480", size)
 	}
-	request := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/"}, Header: headers}
+	request := &http.Request{
+		Method: http.MethodGet,
+		URL:    &url.URL{Path: "/"},
+		Header: headers,
+	}
 	parsed, err := Parse(request)
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +260,11 @@ func TestParse(t *testing.T) {
 		{name: "Duplicate", mutate: func(r *http.Request) { r.Header.Add("Authorization", headers.Get("Authorization")) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			request := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/_wirehop"}, Header: headers.Clone()}
+			request := &http.Request{
+				Method: http.MethodGet,
+				URL:    &url.URL{Path: "/_wirehop"},
+				Header: headers.Clone(),
+			}
 			tt.mutate(request)
 			if _, err := Parse(request); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Parse() error = %v, want %v", err, ErrInvalid)
@@ -270,7 +296,11 @@ func TestParse(t *testing.T) {
 		{name: "TooLong", value: authorizationPrefix + strings.Repeat("A", 468)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			request := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/_wirehop"}, Header: make(http.Header)}
+			request := &http.Request{
+				Method: http.MethodGet,
+				URL:    &url.URL{Path: "/_wirehop"},
+				Header: make(http.Header),
+			}
 			request.Header.Set("Authorization", tt.value)
 			if _, err := Parse(request); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Parse() error = %v, want %v", err, ErrInvalid)
@@ -292,7 +322,11 @@ func FuzzParseAdmission(f *testing.F) {
 	}
 	f.Add("")
 	f.Fuzz(func(t *testing.T, value string) {
-		request := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/_wirehop"}, Header: make(http.Header)}
+		request := &http.Request{
+			Method: http.MethodGet,
+			URL:    &url.URL{Path: "/_wirehop"},
+			Header: make(http.Header),
+		}
 		request.Header.Set("Authorization", value)
 		parsed, err := Parse(request)
 		if err != nil {

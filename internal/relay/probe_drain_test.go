@@ -108,6 +108,7 @@ func TestSchedulerTimingDrainPreservesDiscovery(t *testing.T) {
 
 		})
 	})
+
 	t.Run("PausedSessionDoesNotStartDiscovery", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			scheduler, lanes, protocolNow := newProbeDrainRegressionState(t)
@@ -134,6 +135,7 @@ func TestSchedulerTimingDrainPreservesDiscovery(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("WaitingDrainBlocksFreshPeriodsUntilCancellation", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			scheduler, lanes, protocolNow := newProbeDrainRegressionState(t)
@@ -186,6 +188,7 @@ func TestSchedulerTimingDrainPreservesDiscovery(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("CompletedDiscoveryTimerRearmsInSeparateClockDomain", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			scheduler, lanes, protocolNow := newProbeDrainRegressionState(t)

@@ -101,7 +101,7 @@ func TestAppendFrame(t *testing.T) {
 func TestReadBufferedFrameStorage(t *testing.T) {
 	const capacity = 32 * 1024
 	for _, size := range []int{capacity - 3, capacity - 2, capacity - 1, capacity, capacity + 1, MaxFrameContentSize} {
-		t.Run(strconv.Itoa(size), func(t *testing.T) {
+		t.Run("Payload"+strconv.Itoa(size), func(t *testing.T) {
 			payload := bytes.Repeat([]byte{0xa5}, size)
 			encoded, err := MarshalFrame(Frame{Type: FrameData, Payload: payload})
 			if err != nil {
@@ -326,7 +326,9 @@ func FuzzParseFrames(f *testing.F) {
 
 func FuzzConsumeData(f *testing.F) {
 	seed, err := MarshalData(Data{
-		PacketID: 1, DeadlineMicros: 1, Payload: append([]byte{4}, make([]byte, 31)...),
+		PacketID:       1,
+		DeadlineMicros: 1,
+		Payload:        append([]byte{4}, make([]byte, 31)...),
 	})
 	if err != nil {
 		f.Fatal(err)
@@ -527,7 +529,11 @@ func TestDataFullWidthAndReusableEncoding(t *testing.T) {
 		{name: "FullWidth", id: math.MaxUint64, deadline: math.MaxUint64 - math.MaxUint64%1000, payloadSize: MaxPacketSize, overhead: 19},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			data := Data{PacketID: tt.id, DeadlineMicros: tt.deadline, Payload: bytes.Repeat([]byte{0x96}, tt.payloadSize)}
+			data := Data{
+				PacketID:       tt.id,
+				DeadlineMicros: tt.deadline,
+				Payload:        bytes.Repeat([]byte{0x96}, tt.payloadSize),
+			}
 			backing := bytes.Repeat([]byte{0x5a}, MaxEncodedFrameSize+1)
 			encoded, err := AppendDataFrame(backing[:1], data)
 			if err != nil {
@@ -638,25 +644,46 @@ func TestAppendOverlappingPayload(t *testing.T) {
 		sizes     []int
 		append    func([]byte, []byte) ([]byte, error)
 	}{
-		{name: "Frame", frameType: FrameDeliveryReport, sizes: []int{0, 7, 8, 2047, 2048, MaxFrameContentSize},
+		{
+			name:      "Frame",
+			frameType: FrameDeliveryReport,
+			sizes:     []int{0, 7, 8, 2047, 2048, MaxFrameContentSize},
 			append: func(destination, payload []byte) ([]byte, error) {
 				return AppendFrame(destination, Frame{Type: FrameDeliveryReport, Payload: payload})
-			}},
-		{name: "Data", frameType: FrameData, metadata: []byte{0x21, 1, 1, 0}, sizes: []int{32, 2043, 2044, MaxPacketSize},
+			},
+		},
+		{
+			name:      "Data",
+			frameType: FrameData,
+			metadata:  []byte{0x21, 1, 1, 0},
+			sizes:     []int{32, 2043, 2044, MaxPacketSize},
 			append: func(destination, payload []byte) ([]byte, error) {
 				return AppendDataFrame(destination, Data{PacketID: 1, DeadlineMicros: 2, Payload: payload})
-			}},
-		{name: "CompactData", frameType: FrameData, metadata: []byte{0xa1, 1, 1, 0}, omitted: 4,
-			sizes: []int{32, 2047, 2048, MaxPacketSize},
+			},
+		},
+		{
+			name:      "CompactData",
+			frameType: FrameData,
+			metadata:  []byte{0xa1, 1, 1, 0},
+			omitted:   4,
+			sizes:     []int{32, 2047, 2048, MaxPacketSize},
 			append: func(destination, payload []byte) ([]byte, error) {
 				return AppendDataFrame(destination, Data{PacketID: 1, DeadlineMicros: 2, Payload: payload})
-			}},
-		{name: "FullWidthData", frameType: FrameData, metadata: wideMetadata,
-			sizes: []int{32, 2031, 2032, MaxPacketSize},
+			},
+		},
+		{
+			name:      "FullWidthData",
+			frameType: FrameData,
+			metadata:  wideMetadata,
+			sizes:     []int{32, 2031, 2032, MaxPacketSize},
 			append: func(destination, payload []byte) ([]byte, error) {
-				return AppendDataFrame(destination, Data{PacketID: math.MaxUint64,
-					DeadlineMicros: math.MaxUint64 - math.MaxUint64%1000, Payload: payload})
-			}},
+				return AppendDataFrame(destination, Data{
+					PacketID:       math.MaxUint64,
+					DeadlineMicros: math.MaxUint64 - math.MaxUint64%1000,
+					Payload:        payload,
+				})
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, size := range tt.sizes {

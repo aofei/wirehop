@@ -9,14 +9,19 @@ type Kind uint8
 const (
 	// NonWireGuard identifies a datagram without a recognized WireGuard message type.
 	NonWireGuard Kind = iota
+
 	// Malformed identifies a recognized WireGuard message type with an invalid length.
 	Malformed
+
 	// HandshakeInitiation identifies a structurally valid handshake initiation.
 	HandshakeInitiation
+
 	// HandshakeResponse identifies a structurally valid handshake response.
 	HandshakeResponse
+
 	// CookieReply identifies a structurally valid cookie reply.
 	CookieReply
+
 	// TransportData identifies a structurally valid transport data packet.
 	TransportData
 )
@@ -31,10 +36,13 @@ type Header struct {
 const (
 	// handshakeInitiationLength is the exact WireGuard handshake initiation length.
 	handshakeInitiationLength = 148
+
 	// handshakeResponseLength is the exact WireGuard handshake response length.
 	handshakeResponseLength = 92
+
 	// cookieReplyLength is the exact WireGuard cookie reply length.
 	cookieReplyLength = 64
+
 	// TransportKeepaliveLength is the size of an empty WireGuard transport packet and its minimum valid length.
 	TransportKeepaliveLength = 32
 )
@@ -89,7 +97,8 @@ func Inspect(packet []byte) Header {
 	case 2:
 		if len(packet) == handshakeResponseLength {
 			return Header{
-				Kind: HandshakeResponse, SenderIndex: binary.LittleEndian.Uint32(packet[4:8]),
+				Kind:          HandshakeResponse,
+				SenderIndex:   binary.LittleEndian.Uint32(packet[4:8]),
 				ReceiverIndex: binary.LittleEndian.Uint32(packet[8:12]),
 			}
 		}

@@ -80,37 +80,64 @@ func (w channelWriter) Write(value []byte) (int, error) {
 func TestRunUsage(t *testing.T) {
 	for _, test := range []struct {
 		name  string
-		args  []string
 		token string
+		args  []string
 	}{
 		{name: "MissingSubcommand"},
 		{name: "UnknownSubcommand", args: []string{"unknown"}},
-		{name: "ClientMissingToken", args: []string{
-			"client", "--listen", "127.0.0.1:51820", "--target", "127.0.0.1:51820",
-			"--lane", "tls://example.com:443",
-		}},
-		{name: "ClientInsecureDenied", token: "token", args: []string{
-			"client", "--listen", "127.0.0.1:51820", "--target", "127.0.0.1:51820",
-			"--lane", "tcp://example.com:443",
-		}},
-		{name: "ClientMulticastListen", token: "token", args: []string{
-			"client", "--listen", "224.0.0.1:51820", "--target", "127.0.0.1:51820",
-			"--lane", "tls://example.com:443",
-		}},
-		{name: "ClientUnusedTLSServerName", token: "token", args: []string{
-			"client", "--listen", "127.0.0.1:51820", "--target", "127.0.0.1:51820",
-			"--lane", "tcp://example.com:443", "--allow-insecure", "--tls-server-name", "example.com",
-		}},
-		{name: "ServerInsecureDenied", token: "token", args: []string{
-			"server", "--listen", "ws://:8080/_wirehop", "--allow-target", "127.0.0.1:51820",
-		}},
-		{name: "ServerTLSFilesRequired", token: "token", args: []string{
-			"server", "--listen", "wss://:8443/_wirehop", "--allow-target", "127.0.0.1:51820",
-		}},
-		{name: "ServerUnusedTLSFiles", token: "token", args: []string{
-			"server", "--listen", "tcp://:8080", "--allow-insecure", "--allow-target", "127.0.0.1:51820",
-			"--tls-cert", "server.crt", "--tls-key", "server.key",
-		}},
+		{
+			name: "ClientMissingToken",
+			args: []string{
+				"client", "--listen", "127.0.0.1:51820", "--target", "127.0.0.1:51820",
+				"--lane", "tls://example.com:443",
+			},
+		},
+		{
+			name:  "ClientInsecureDenied",
+			token: "token",
+			args: []string{
+				"client", "--listen", "127.0.0.1:51820", "--target", "127.0.0.1:51820",
+				"--lane", "tcp://example.com:443",
+			},
+		},
+		{
+			name:  "ClientMulticastListen",
+			token: "token",
+			args: []string{
+				"client", "--listen", "224.0.0.1:51820", "--target", "127.0.0.1:51820",
+				"--lane", "tls://example.com:443",
+			},
+		},
+		{
+			name:  "ClientUnusedTLSServerName",
+			token: "token",
+			args: []string{
+				"client", "--listen", "127.0.0.1:51820", "--target", "127.0.0.1:51820",
+				"--lane", "tcp://example.com:443", "--allow-insecure", "--tls-server-name", "example.com",
+			},
+		},
+		{
+			name:  "ServerInsecureDenied",
+			token: "token",
+			args: []string{
+				"server", "--listen", "ws://:8080/_wirehop", "--allow-target", "127.0.0.1:51820",
+			},
+		},
+		{
+			name:  "ServerTLSFilesRequired",
+			token: "token",
+			args: []string{
+				"server", "--listen", "wss://:8443/_wirehop", "--allow-target", "127.0.0.1:51820",
+			},
+		},
+		{
+			name:  "ServerUnusedTLSFiles",
+			token: "token",
+			args: []string{
+				"server", "--listen", "tcp://:8080", "--allow-insecure", "--allow-target", "127.0.0.1:51820",
+				"--tls-cert", "server.crt", "--tls-key", "server.key",
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
@@ -357,49 +384,114 @@ func TestRunForwardRejectsUnsupportedFirewallMark(t *testing.T) {
 func TestRunRejectsRepeatedSingleValueOptions(t *testing.T) {
 	for _, test := range []struct {
 		name    string
+		command string
 		args    []string
 		want    string
-		command string
 	}{
-		{name: "ClientListen", command: "client", args: []string{
-			"client", "--listen", "127.0.0.1:1", "--listen", "127.0.0.1:2",
-		}, want: "--listen may be specified only once"},
-		{name: "ClientTarget", command: "client", args: []string{
-			"client", "--target=127.0.0.1:1", "--target=127.0.0.1:2",
-		}, want: "--target may be specified only once"},
-		{name: "ClientReserved", command: "client", args: []string{
-			"client", "--reserved", "AQID", "--reserved", "BAUG",
-		}, want: "--reserved may be specified only once"},
-		{name: "ClientTLSServerName", command: "client", args: []string{
-			"client", "--tls-server-name", "one.example", "--tls-server-name", "two.example",
-		}, want: "--tls-server-name may be specified only once"},
-		{name: "ClientFirewallMark", command: "client", args: []string{
-			"client", "--fwmark", "1", "--fwmark", "2",
-		}, want: "--fwmark may be specified only once"},
-		{name: "ClientAllowInsecure", command: "client", args: []string{
-			"client", "--allow-insecure", "--allow-insecure",
-		}, want: "--allow-insecure may be specified only once"},
-		{name: "ServerTLSCertificate", command: "server", args: []string{
-			"server", "--tls-cert", "one.pem", "--tls-cert", "two.pem",
-		}, want: "--tls-cert may be specified only once"},
-		{name: "ServerTLSKey", command: "server", args: []string{
-			"server", "--tls-key=one.pem", "--tls-key=two.pem",
-		}, want: "--tls-key may be specified only once"},
-		{name: "ServerAllowInsecure", command: "server", args: []string{
-			"server", "--allow-insecure", "--allow-insecure",
-		}, want: "--allow-insecure may be specified only once"},
-		{name: "ForwardListen", command: "forward", args: []string{
-			"forward", "--listen", "127.0.0.1:1", "--listen", "127.0.0.1:2",
-		}, want: "--listen may be specified only once"},
-		{name: "ForwardTarget", command: "forward", args: []string{
-			"forward", "--target=127.0.0.1:1", "--target=127.0.0.1:2",
-		}, want: "--target may be specified only once"},
-		{name: "ForwardReserved", command: "forward", args: []string{
-			"forward", "--reserved", "AQID", "--reserved", "BAUG",
-		}, want: "--reserved may be specified only once"},
-		{name: "ForwardFirewallMark", command: "forward", args: []string{
-			"forward", "--fwmark", "1", "--fwmark", "2",
-		}, want: "--fwmark may be specified only once"},
+		{
+			name:    "ClientListen",
+			command: "client",
+			args: []string{
+				"client", "--listen", "127.0.0.1:1", "--listen", "127.0.0.1:2",
+			},
+			want: "--listen may be specified only once",
+		},
+		{
+			name:    "ClientTarget",
+			command: "client",
+			args: []string{
+				"client", "--target=127.0.0.1:1", "--target=127.0.0.1:2",
+			},
+			want: "--target may be specified only once",
+		},
+		{
+			name:    "ClientReserved",
+			command: "client",
+			args: []string{
+				"client", "--reserved", "AQID", "--reserved", "BAUG",
+			},
+			want: "--reserved may be specified only once",
+		},
+		{
+			name:    "ClientTLSServerName",
+			command: "client",
+			args: []string{
+				"client", "--tls-server-name", "one.example", "--tls-server-name", "two.example",
+			},
+			want: "--tls-server-name may be specified only once",
+		},
+		{
+			name:    "ClientFirewallMark",
+			command: "client",
+			args: []string{
+				"client", "--fwmark", "1", "--fwmark", "2",
+			},
+			want: "--fwmark may be specified only once",
+		},
+		{
+			name:    "ClientAllowInsecure",
+			command: "client",
+			args: []string{
+				"client", "--allow-insecure", "--allow-insecure",
+			},
+			want: "--allow-insecure may be specified only once",
+		},
+		{
+			name:    "ServerTLSCertificate",
+			command: "server",
+			args: []string{
+				"server", "--tls-cert", "one.pem", "--tls-cert", "two.pem",
+			},
+			want: "--tls-cert may be specified only once",
+		},
+		{
+			name:    "ServerTLSKey",
+			command: "server",
+			args: []string{
+				"server", "--tls-key=one.pem", "--tls-key=two.pem",
+			},
+			want: "--tls-key may be specified only once",
+		},
+		{
+			name:    "ServerAllowInsecure",
+			command: "server",
+			args: []string{
+				"server", "--allow-insecure", "--allow-insecure",
+			},
+			want: "--allow-insecure may be specified only once",
+		},
+		{
+			name:    "ForwardListen",
+			command: "forward",
+			args: []string{
+				"forward", "--listen", "127.0.0.1:1", "--listen", "127.0.0.1:2",
+			},
+			want: "--listen may be specified only once",
+		},
+		{
+			name:    "ForwardTarget",
+			command: "forward",
+			args: []string{
+				"forward", "--target=127.0.0.1:1", "--target=127.0.0.1:2",
+			},
+			want: "--target may be specified only once",
+		},
+		{
+			name:    "ForwardReserved",
+			command: "forward",
+			args: []string{
+				"forward", "--reserved", "AQID", "--reserved", "BAUG",
+			},
+			want: "--reserved may be specified only once",
+		},
+		{
+			name:    "ForwardFirewallMark",
+			command: "forward",
+			args: []string{
+				"forward", "--fwmark", "1", "--fwmark", "2",
+			},
+			want: "--fwmark may be specified only once",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
@@ -494,22 +586,30 @@ func TestClientTLSConfigEnablesSessionResumption(t *testing.T) {
 	roots.AddCert(temporary.Certificate())
 	temporary.Close()
 
-	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
-		t.Run(tls.VersionName(version), func(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		version uint16
+	}{
+		{name: "TLS12", version: tls.VersionTLS12},
+		{name: "TLS13", version: tls.VersionTLS13},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			config := newClientTLSConfig("example.com")
 			if config.ServerName != "example.com" || config.ClientSessionCache == nil {
 				t.Fatalf("secure client TLS config = %+v", config)
 			}
 			config.RootCAs = roots
-			config.MinVersion = version
-			config.MaxVersion = version
+			config.MinVersion = tt.version
+			config.MaxVersion = tt.version
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer listener.Close()
 			serverConfig := &tls.Config{
-				Certificates: []tls.Certificate{certificate}, MinVersion: version, MaxVersion: version,
+				Certificates: []tls.Certificate{certificate},
+				MinVersion:   tt.version,
+				MaxVersion:   tt.version,
 			}
 			serverResults := make(chan error, 2)
 			go func() {
@@ -572,7 +672,9 @@ func TestClientTLSLaneReconnectResumesSession(t *testing.T) {
 	listener := &observingTLSListener{
 		Listener: carrier.NewTCPOptionsListener(base),
 		config: &tls.Config{
-			Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+			MinVersion:   tls.VersionTLS12,
+			MaxVersion:   tls.VersionTLS12,
 		},
 		observations: observations,
 	}
@@ -598,14 +700,18 @@ func TestClientTLSLaneReconnectResumesSession(t *testing.T) {
 	clientTLS.MinVersion = tls.VersionTLS12
 	clientTLS.MaxVersion = tls.VersionTLS12
 	relayClient, err := client.Start(context.Background(), client.Config{
-		Lanes: []lanespec.Spec{spec}, Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: commandTestTarget(t, targetAddress),
-		Token:  []byte("test-token"), TLSConfig: clientTLS, HandshakeTimeout: time.Second,
-		SessionAttemptTimeout: 3 * time.Second, MaxLanes: 1,
-		IngressLimits:       packetqueue.Limits{Packets: 4, Bytes: 8192},
-		LaneLimits:          packetqueue.Limits{Packets: 4, Bytes: 8192},
-		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-		DeduplicationWindow: 16,
+		Lanes:                 []lanespec.Spec{spec},
+		Listen:                netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:                commandTestTarget(t, targetAddress),
+		Token:                 []byte("test-token"),
+		TLSConfig:             clientTLS,
+		HandshakeTimeout:      time.Second,
+		SessionAttemptTimeout: 3 * time.Second,
+		MaxLanes:              1,
+		IngressLimits:         packetqueue.Limits{Packets: 4, Bytes: 8192},
+		LaneLimits:            packetqueue.Limits{Packets: 4, Bytes: 8192},
+		Deadlines:             relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:   16,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1015,6 +1121,7 @@ func TestCanceledCommandsSkipRuntimeStartup(t *testing.T) {
 			t.Fatalf("Execute() = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 		}
 	})
+
 	t.Run("Server", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -1029,6 +1136,7 @@ func TestCanceledCommandsSkipRuntimeStartup(t *testing.T) {
 			t.Fatalf("Execute() = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 		}
 	})
+
 	t.Run("Forward", func(t *testing.T) {
 		listener, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
 		if err != nil {
@@ -1311,7 +1419,9 @@ func TestServeListenersWSS(t *testing.T) {
 		}
 	}()
 	probe := tls.Client(dialTCPEventually(t, address), &tls.Config{
-		RootCAs: roots, ServerName: "127.0.0.1", NextProtos: []string{"http/1.1"},
+		RootCAs:    roots,
+		NextProtos: []string{"http/1.1"},
+		ServerName: "127.0.0.1",
 	})
 	if err := probe.Handshake(); err != nil {
 		t.Fatal(err)
@@ -1327,14 +1437,18 @@ func TestServeListenersWSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	relayClient, err := client.Start(context.Background(), client.Config{
-		Lanes: []lanespec.Spec{spec}, Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: commandTestTarget(t, targetAddress),
-		Token:  []byte("test-token"), TLSConfig: &tls.Config{RootCAs: roots}, HandshakeTimeout: time.Second,
-		SessionAttemptTimeout: 3 * time.Second, MaxLanes: 1,
-		IngressLimits:       packetqueue.Limits{Packets: 4, Bytes: 8192},
-		LaneLimits:          packetqueue.Limits{Packets: 4, Bytes: 8192},
-		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-		DeduplicationWindow: 16,
+		Lanes:                 []lanespec.Spec{spec},
+		Listen:                netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:                commandTestTarget(t, targetAddress),
+		Token:                 []byte("test-token"),
+		TLSConfig:             &tls.Config{RootCAs: roots},
+		HandshakeTimeout:      time.Second,
+		SessionAttemptTimeout: 3 * time.Second,
+		MaxLanes:              1,
+		IngressLimits:         packetqueue.Limits{Packets: 4, Bytes: 8192},
+		LaneLimits:            packetqueue.Limits{Packets: 4, Bytes: 8192},
+		Deadlines:             relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:   16,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1376,13 +1490,17 @@ func TestServeListenersWebSocketAdmissionBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	relayClient, err := client.Start(context.Background(), client.Config{
-		Lanes: []lanespec.Spec{spec}, Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: commandTestTarget(t, target),
-		Token:  []byte(token), HandshakeTimeout: time.Second, SessionAttemptTimeout: 3 * time.Second, MaxLanes: 1,
-		IngressLimits:       packetqueue.Limits{Packets: 4, Bytes: 8192},
-		LaneLimits:          packetqueue.Limits{Packets: 4, Bytes: 8192},
-		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-		DeduplicationWindow: 16,
+		Lanes:                 []lanespec.Spec{spec},
+		Listen:                netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:                commandTestTarget(t, target),
+		Token:                 []byte(token),
+		HandshakeTimeout:      time.Second,
+		SessionAttemptTimeout: 3 * time.Second,
+		MaxLanes:              1,
+		IngressLimits:         packetqueue.Limits{Packets: 4, Bytes: 8192},
+		LaneLimits:            packetqueue.Limits{Packets: 4, Bytes: 8192},
+		Deadlines:             relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:   16,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1436,14 +1554,20 @@ func newCommandTestServerForTokenAndTarget(t *testing.T, token string, target ne
 		t.Fatal(err)
 	}
 	instance, err := server.New(server.Config{
-		Token: []byte(token), Targets: targets, AuthenticationSkew: time.Minute,
-		HandshakeTimeout: time.Second, ReplayEntries: 16, MaxSessions: 4,
-		MaxLanesPerSession: 4, MaxPendingAdmissions: 1, ReconnectGrace: reconnectGrace,
-		IngressLimits:       packetqueue.Limits{Packets: 4, Bytes: 8192},
-		LaneLimits:          packetqueue.Limits{Packets: 4, Bytes: 8192},
-		RetentionLimits:     retention.Limits{Packets: 16, Bytes: 32 * 1024},
-		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-		DeduplicationWindow: 16,
+		Token:                []byte(token),
+		Targets:              targets,
+		AuthenticationSkew:   time.Minute,
+		HandshakeTimeout:     time.Second,
+		ReplayEntries:        16,
+		MaxSessions:          4,
+		MaxLanesPerSession:   4,
+		MaxPendingAdmissions: 1,
+		ReconnectGrace:       reconnectGrace,
+		IngressLimits:        packetqueue.Limits{Packets: 4, Bytes: 8192},
+		LaneLimits:           packetqueue.Limits{Packets: 4, Bytes: 8192},
+		RetentionLimits:      retention.Limits{Packets: 16, Bytes: 32 * 1024},
+		Deadlines:            relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:  16,
 	})
 	if err != nil {
 		t.Fatal(err)

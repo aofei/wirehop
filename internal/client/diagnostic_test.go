@@ -31,10 +31,18 @@ import (
 
 func TestRemoteErrorDiagnostics(t *testing.T) {
 	for _, err := range []error{
-		&RejectionError{Code: protocol.ErrorAuthentication, Class: protocol.ErrorSessionRejected,
-			Scope: protocol.ErrorScopeSession, Diagnostic: "private diagnostic"},
-		&relay.RemoteError{Value: protocol.ErrorFrame{Code: protocol.ErrorAuthentication,
-			Class: protocol.ErrorSessionRejected, Scope: protocol.ErrorScopeSession, Diagnostic: "private diagnostic"}},
+		&RejectionError{
+			Code:       protocol.ErrorAuthentication,
+			Class:      protocol.ErrorSessionRejected,
+			Scope:      protocol.ErrorScopeSession,
+			Diagnostic: "private diagnostic",
+		},
+		&relay.RemoteError{Value: protocol.ErrorFrame{
+			Code:       protocol.ErrorAuthentication,
+			Class:      protocol.ErrorSessionRejected,
+			Scope:      protocol.ErrorScopeSession,
+			Diagnostic: "private diagnostic",
+		}},
 	} {
 		if text := fmt.Errorf("runtime failure: %w", err).Error(); strings.Contains(text, "private diagnostic") {
 			t.Errorf("runtime error exposed a peer diagnostic: %s", text)
@@ -49,7 +57,8 @@ func TestLogDisabledLaneRedactsWebSocketClose(t *testing.T) {
 		lanes:  []clientLane{{spec: testLaneSpec(t, "wss://relay.example/_wirehop")}},
 	}
 	instance.logDisabledLane(0, fmt.Errorf("read carrier: %w", websocket.CloseError{
-		Code: websocket.StatusServiceRestart, Reason: "private diagnostic",
+		Code:   websocket.StatusServiceRestart,
+		Reason: "private diagnostic",
 	}))
 	if text := output.String(); strings.Contains(text, "private diagnostic") || !strings.Contains(text, "close_code=1012") {
 		t.Fatalf("WebSocket close diagnostic was not reduced to its status: %s", text)
@@ -77,15 +86,20 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 					stream.Flush()
 				}))
 				t.Cleanup(server.Close)
+				clock := monotime.New()
 				instance := &Client{
 					config: Config{
-						Dialer: &net.Dialer{}, Clock: monotime.New(), HandshakeTimeout: time.Second,
-						SessionAttemptTimeout: 2 * time.Second, Token: []byte("test-token"),
-						Target: target.MustParse("127.0.0.1:51820"),
+						Target:                target.MustParse("127.0.0.1:51820"),
+						Token:                 []byte("test-token"),
+						Clock:                 clock,
+						Dialer:                &net.Dialer{},
+						HandshakeTimeout:      time.Second,
+						SessionAttemptTimeout: 2 * time.Second,
 					},
 					lanes: []clientLane{{
-						spec:   testLaneSpec(t, "ws"+strings.TrimPrefix(server.URL, "http")),
-						laneID: protocol.LaneID(1), pathGroupID: protocol.PathGroupID(1),
+						spec:                testLaneSpec(t, "ws"+strings.TrimPrefix(server.URL, "http")),
+						laneID:              protocol.LaneID(1),
+						pathGroupID:         protocol.PathGroupID(1),
 						authenticationClock: newAuthenticationClock(time.Now),
 					}},
 				}
@@ -107,9 +121,12 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 		template := &x509.Certificate{
-			SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			DNSNames: []string{"private diagnostic\x1b[31m\n.example"},
+			SerialNumber: big.NewInt(1),
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			DNSNames:     []string{"private diagnostic\x1b[31m\n.example"},
 		}
 		encoded, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 		if err != nil {
@@ -124,16 +141,22 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 				t.Cleanup(remote.Close)
 				roots := x509.NewCertPool()
 				roots.AddCert(remote.Certificate())
+				clock := monotime.New()
 				instance := &Client{
 					config: Config{
-						Dialer: &net.Dialer{}, Clock: monotime.New(), HandshakeTimeout: time.Second,
-						SessionAttemptTimeout: 2 * time.Second, Token: []byte("test-token"),
-						Target:    target.MustParse("127.0.0.1:51820"),
-						TLSConfig: &tls.Config{RootCAs: roots, ServerName: "relay.example"},
+						Target:                target.MustParse("127.0.0.1:51820"),
+						Token:                 []byte("test-token"),
+						Clock:                 clock,
+						Dialer:                &net.Dialer{},
+						TLSConfig:             &tls.Config{RootCAs: roots, ServerName: "relay.example"},
+						HandshakeTimeout:      time.Second,
+						SessionAttemptTimeout: 2 * time.Second,
 					},
 					lanes: []clientLane{{
-						spec:   testLaneSpec(t, strings.ToLower(scheme)+strings.TrimPrefix(remote.URL, "https")),
-						laneID: 1, pathGroupID: 1, authenticationClock: newAuthenticationClock(time.Now),
+						spec:                testLaneSpec(t, strings.ToLower(scheme)+strings.TrimPrefix(remote.URL, "https")),
+						laneID:              1,
+						pathGroupID:         1,
+						authenticationClock: newAuthenticationClock(time.Now),
 					}},
 				}
 				candidate := instance.createCandidate(t.Context(), 0)

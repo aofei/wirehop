@@ -242,15 +242,20 @@ func TestLinuxUDPBatchReadReleasesStagingBeforePoll(t *testing.T) {
 				scalarRetained bool
 			}
 			polling := make(chan observation, 1)
-			connection.raw = &observedUDPRead{RawConn: connection.raw, after: func(done bool) {
-				if !done {
-					select {
-					case polling <- observation{len(linuxReadBatches.permits),
-						connection.scalar.storage != nil || connection.scalar.vector.Base != nil}:
-					default:
+			connection.raw = &observedUDPRead{
+				RawConn: connection.raw,
+				after: func(done bool) {
+					if !done {
+						select {
+						case polling <- observation{
+							permits:        len(linuxReadBatches.permits),
+							scalarRetained: connection.scalar.storage != nil || connection.scalar.vector.Base != nil,
+						}:
+						default:
+						}
 					}
-				}
-			}}
+				},
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			finished := make(chan error, 1)

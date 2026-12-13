@@ -159,7 +159,10 @@ func TestTransmissionStoreRecoveryProofExcludesPaddingAndControls(t *testing.T) 
 		{kind: wgpacket.TransportData, size: 2048, want: minimumTransportProofBytes},
 		{kind: wgpacket.TransportData, size: 32, want: minimumTransportProofBytes},
 	} {
-		transmission := retainedTransmission{deadlineMicros: uint64(now.Add(time.Second).UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]}}
+		transmission := retainedTransmission{
+			deadlineMicros: uint64(now.Add(time.Second).UnixMicro()),
+			packet:         datagram.Packet{Payload: probePadding[:]},
+		}
 		if tt.kind != wgpacket.NonWireGuard {
 			transmission = schedulerTransmission(uint64(index), tt.kind, now.Add(time.Second))
 			transmission.packet.Payload = make([]byte, tt.size)
@@ -196,7 +199,11 @@ func TestProgressGuardIncludesSerializationAndFeedback(t *testing.T) {
 		{name: "OverflowBytes", rate: 1, bytes: math.MaxUint64, want: math.MaxUint64},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			lane := &scheduledLane{rttMicros: tt.rtt, deliveryRate: tt.rate, feedbackDelayMicros: tt.feedback}
+			lane := &scheduledLane{
+				rttMicros:           tt.rtt,
+				feedbackDelayMicros: tt.feedback,
+				deliveryRate:        tt.rate,
+			}
 			if got := progressGuardMicros(lane, tt.bytes); got != tt.want {
 				t.Fatalf("progress guard = %d, want %d", got, tt.want)
 			}
@@ -362,7 +369,12 @@ func TestSchedulerRecoversThroughHealthyLastLaneInGroup(t *testing.T) {
 				if tt.reverse {
 					id = tt.count - index
 				}
-				event := schedulerEvent{kind: schedulerRemove, laneID: protocol.LaneID(id), generation: 1, result: make(chan error, 1)}
+				event := schedulerEvent{
+					kind:       schedulerRemove,
+					laneID:     protocol.LaneID(id),
+					generation: 1,
+					result:     make(chan error, 1),
+				}
 				if tt.replace {
 					replacement := schedulerLane(t, id, 1, defaultInitialRTTMicros, defaultInitialRateBytesPerSecond)
 					replacement.registration.Generation = 2
@@ -518,8 +530,10 @@ func TestSchedulerMigrateTransmissionsChecksCurrentProgress(t *testing.T) {
 				takeOneTransmission(t, destination)
 			}
 			lane := &scheduledLane{
-				registration: schedulerRegistration(2, 1, destination), rttMicros: 10_000,
-				deliveryRate: tt.rate, lastProgressAt: now,
+				registration:   schedulerRegistration(2, 1, destination),
+				rttMicros:      10_000,
+				deliveryRate:   tt.rate,
+				lastProgressAt: now,
 			}
 			now = now.Add(tt.checkAt)
 			if tt.recentReport {

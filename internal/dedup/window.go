@@ -14,8 +14,10 @@ type Result uint8
 const (
 	// New identifies a sequence number not previously observed in the retained window.
 	New Result = iota
+
 	// Duplicate identifies a sequence number already observed in the retained window.
 	Duplicate
+
 	// TooOld identifies a sequence number older than the retained window.
 	TooOld
 )

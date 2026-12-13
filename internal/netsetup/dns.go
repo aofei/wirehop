@@ -17,6 +17,7 @@ import (
 const (
 	// ResolveTimeout allows the system resolver to try alternate nameservers before a lookup is abandoned.
 	ResolveTimeout = 30 * time.Second
+
 	// DialTimeout bounds DNS resolution and TCP connection establishment, independently of protocol handshakes.
 	DialTimeout = 30 * time.Second
 )

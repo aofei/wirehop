@@ -17,8 +17,12 @@ func TestUDPNoticeReport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var output bytes.Buffer
 		notice := udpNotice{logger: slog.New(slog.NewTextHandler(&output, nil))}
-		err := &net.OpError{Op: "write", Net: "udp", Addr: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 51820},
-			Err: fmt.Errorf("private diagnostic: %w", syscall.EMSGSIZE)}
+		err := &net.OpError{
+			Op:   "write",
+			Net:  "udp",
+			Addr: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 51820},
+			Err:  fmt.Errorf("private diagnostic: %w", syscall.EMSGSIZE),
+		}
 		notice.report("write target", err)
 		var workers sync.WaitGroup
 		for range 100 {

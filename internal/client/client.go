@@ -43,12 +43,16 @@ import (
 var (
 	// ErrInvalidConfig indicates missing address, authentication, timing, or queue configuration.
 	ErrInvalidConfig = errors.New("invalid client configuration")
+
 	// ErrUnexpectedServerResponse indicates a valid but contextually impossible handshake response.
 	ErrUnexpectedServerResponse = errors.New("unexpected server response")
+
 	// ErrSessionGone indicates that the server no longer retains an admitted or provisional session.
 	ErrSessionGone = errors.New("relay session is gone")
+
 	// ErrSessionAttemptTimeout indicates that one lane's session creation attempt exhausted its operation budget.
 	ErrSessionAttemptTimeout = errors.New("relay session creation timed out")
+
 	// ErrLaneRejected indicates a permanent carrier-specific admission rejection.
 	ErrLaneRejected = errors.New("relay lane rejected")
 )
@@ -176,10 +180,15 @@ func Start(parent context.Context, config Config) (*Client, error) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	client := &Client{
-		config: config, lanes: lanes, endpoint: endpoint, localAddr: local.LocalAddr(), queue: queue,
+		config:    config,
+		lanes:     lanes,
+		endpoint:  endpoint,
+		localAddr: local.LocalAddr(),
+		queue:     queue,
 		retention: retentionBudget,
-		ctx:       ctx, cancel: cancel,
-		done: make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
+		done:      make(chan struct{}),
 	}
 	go func() {
 		err := client.run()
@@ -370,8 +379,10 @@ type failureDisposition uint8
 const (
 	// failureRetry retries the same stable lane identity with a new generation.
 	failureRetry failureDisposition = iota
+
 	// failureCloseLane permanently closes only the affected configured lane.
 	failureCloseLane
+
 	// failureCloseSession ends or recreates the complete relay session.
 	failureCloseSession
 )
@@ -379,18 +390,25 @@ const (
 const (
 	// initialReconnectDelay is the first reconnect retry ceiling.
 	initialReconnectDelay = 100 * time.Millisecond
+
 	// maximumReconnectDelay bounds reconnect retry backoff.
 	maximumReconnectDelay = 5 * time.Second
+
 	// reconnectStabilityInterval resets backoff after sustained healthy service.
 	reconnectStabilityInterval = 30 * time.Second
+
 	// defaultMaxLanes bounds concurrent carrier preparation and session membership.
 	defaultMaxLanes = 16
+
 	// defaultRetainedPackets bounds aggregate client packet retention.
 	defaultRetainedPackets = 131_072
+
 	// defaultRetainedBytes bounds aggregate client accounted packet bytes.
 	defaultRetainedBytes = 256 * 1024 * 1024
+
 	// gracefulCloseTimeout bounds best-effort explicit session cleanup.
 	gracefulCloseTimeout = 200 * time.Millisecond
+
 	// maximumWebSocketResponseHeaderBytes bounds relay and proxy handshake metadata.
 	maximumWebSocketResponseHeaderBytes = 16 * 1024
 )
@@ -459,7 +477,9 @@ func (c *Client) runSession(ctx context.Context, notice *netsetup.RetryNotice,
 		}
 	}()
 	receiver, err := relay.NewReceiver(relay.ReceiverConfig{
-		Endpoint: c.endpoint, Clock: c.config.Clock, DeduplicationSize: c.config.DeduplicationWindow,
+		Endpoint:          c.endpoint,
+		Clock:             c.config.Clock,
+		DeduplicationSize: c.config.DeduplicationWindow,
 	})
 	if err != nil {
 		return 0, err
@@ -540,8 +560,8 @@ func (c *Client) runSession(ctx context.Context, notice *netsetup.RetryNotice,
 				sessionContext, configured, result, initial, receiver, scheduler,
 			); err != nil {
 				select {
-				case laneResults <- laneResult{index: index, err: err}:
 				case <-sessionContext.Done():
+				case laneResults <- laneResult{index: index, err: err}:
 				}
 			}
 		})
@@ -587,10 +607,10 @@ func (c *Client) retryCandidate(ctx context.Context, index int, failures chan<- 
 			return candidate
 		}
 		select {
-		case failures <- laneResult{index: index, err: candidate.err}:
 		case <-ctx.Done():
 			candidate.err = context.Cause(ctx)
 			return candidate
+		case failures <- laneResult{index: index, err: candidate.err}:
 		}
 		if err := waitReconnect(ctx, retryAttempt); err != nil {
 			candidate.err = err
@@ -822,19 +842,30 @@ func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, g
 	abandon := func() { cancelLane(relay.ErrLaneAbandoned) }
 	defer cancelLane(context.Canceled)
 	lane, err := relay.NewLane(relay.LaneConfig{
-		Carrier: accepted.connection, Receiver: receiver, Store: store, Clock: c.config.Clock,
-		Observer: scheduler, LaneID: configured.laneID, Generation: generation,
+		Carrier:       accepted.connection,
+		Receiver:      receiver,
+		Store:         store,
+		Clock:         c.config.Clock,
+		Observer:      scheduler,
+		LaneID:        configured.laneID,
+		Generation:    generation,
 		InitialTiming: &accepted.timing,
 	})
 	if err != nil {
 		return err
 	}
 	if err := scheduler.Register(ctx, relay.LaneRegistration{
-		LaneID: configured.laneID, Generation: generation, PathGroupID: configured.pathGroupID, Store: store,
-		InitialTiming: &accepted.timing,
-		Abandon:       abandon, SendControl: lane.SendControl,
-		ValidatePingProgress: lane.ValidatePingProgress, SendDeliveryReport: lane.SendDeliveryReport,
-		SendMeasurement: lane.SendMeasurement, MeasurementInitiator: true,
+		LaneID:               configured.laneID,
+		Generation:           generation,
+		PathGroupID:          configured.pathGroupID,
+		Store:                store,
+		Abandon:              abandon,
+		SendControl:          lane.SendControl,
+		ValidatePingProgress: lane.ValidatePingProgress,
+		SendDeliveryReport:   lane.SendDeliveryReport,
+		MeasurementInitiator: true,
+		SendMeasurement:      lane.SendMeasurement,
+		InitialTiming:        &accepted.timing,
 	}); err != nil {
 		return err
 	}
@@ -886,7 +917,10 @@ func (c *Client) prepareLane(ctx context.Context, spec lanespec.Spec) (net.Conn,
 		route.proxy = nil
 	}
 	return &preparedWebSocketConnection{
-		Conn: connection, proxy: route.proxy, firstHopAddress: firstHopAddress, targetAddress: targetAddress,
+		Conn:            connection,
+		proxy:           route.proxy,
+		firstHopAddress: firstHopAddress,
+		targetAddress:   targetAddress,
 	}, nil
 }
 
@@ -987,7 +1021,9 @@ func (c *Client) createRawSession(ctx context.Context, connection net.Conn,
 	}
 	if response.Result == protocol.ServerRejected {
 		return acceptedLane{}, creationResult{}, &RejectionError{
-			Code: response.ErrorCode, Class: response.ErrorClass, Scope: response.ErrorScope,
+			Code:       response.ErrorCode,
+			Class:      response.ErrorClass,
+			Scope:      response.ErrorScope,
 			Diagnostic: response.Diagnostic,
 		}
 	}
@@ -1046,7 +1082,9 @@ func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attemp
 	}
 	if response.Result == protocol.ServerRejected {
 		rejection := &RejectionError{
-			Code: response.ErrorCode, Class: response.ErrorClass, Scope: response.ErrorScope,
+			Code:       response.ErrorCode,
+			Class:      response.ErrorClass,
+			Scope:      response.ErrorScope,
 			Diagnostic: response.Diagnostic,
 		}
 		if response.ErrorClass == protocol.ErrorSessionGone {
@@ -1197,7 +1235,9 @@ func authenticatedWebSocketRejection(response *http.Response, attempt admissionA
 		return err
 	}
 	rejectionError := &RejectionError{
-		Code: rejection.ErrorCode, Class: rejection.ErrorClass, Scope: rejection.ErrorScope,
+		Code:       rejection.ErrorCode,
+		Class:      rejection.ErrorClass,
+		Scope:      rejection.ErrorScope,
 		Diagnostic: rejection.Diagnostic,
 	}
 	if rejection.ErrorClass == protocol.ErrorSessionGone {
@@ -1244,19 +1284,20 @@ func (c *Client) dialWebSocket(ctx context.Context, url laneurl.URL,
 		},
 	})
 	httpTransport := &http.Transport{
-		Proxy: http.ProxyURL(proxyURL), ForceAttemptHTTP2: false,
-		TLSHandshakeTimeout:    c.config.HandshakeTimeout,
-		ResponseHeaderTimeout:  timeout,
-		MaxResponseHeaderBytes: maximumWebSocketResponseHeaderBytes,
+		Proxy: http.ProxyURL(proxyURL),
 		OnProxyConnectResponse: func(_ context.Context, _ *neturl.URL, _ *http.Request, response *http.Response) error {
 			if response.StatusCode != http.StatusOK {
 				return &proxyConnectError{statusCode: response.StatusCode}
 			}
 			return preparedWebSocket.SetDeadline(time.Time{})
 		},
+		TLSHandshakeTimeout:   c.config.HandshakeTimeout,
+		ResponseHeaderTimeout: timeout,
 		GetProxyConnectHeader: func(ctx context.Context, _ *neturl.URL, _ string) (http.Header, error) {
 			return nil, preparedWebSocket.SetDeadline(carrier.OperationDeadline(ctx, c.config.HandshakeTimeout))
 		},
+		MaxResponseHeaderBytes: maximumWebSocketResponseHeaderBytes,
+		ForceAttemptHTTP2:      false,
 	}
 	availableConnection := net.Conn(preparedWebSocket)
 	var takeMutex sync.Mutex
@@ -1295,15 +1336,16 @@ func (c *Client) dialWebSocket(ctx context.Context, url laneurl.URL,
 			Transport:     httpTransport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		HTTPHeader:   headers,
-		Subprotocols: []string{wsheader.Subprotocol}, CompressionMode: websocket.CompressionDisabled,
+		HTTPHeader:      headers,
+		Subprotocols:    []string{wsheader.Subprotocol},
+		CompressionMode: websocket.CompressionDisabled,
 	})
 	httpTransport.CloseIdleConnections()
 	if err == nil {
 		select {
-		case err = <-requestWritten:
 		case <-handshakeContext.Done():
 			err = context.Cause(handshakeContext)
+		case err = <-requestWritten:
 		}
 	}
 	select {
@@ -1472,7 +1514,8 @@ func (c *Client) proxyTLSConfig(serverName, address string) *tls.Config {
 func namespaceClientSessionCache(config *tls.Config, namespace string) {
 	if config.ClientSessionCache != nil {
 		config.ClientSessionCache = namespacedClientSessionCache{
-			cache: config.ClientSessionCache, namespace: namespace,
+			cache:     config.ClientSessionCache,
+			namespace: namespace,
 		}
 	}
 }
@@ -1554,10 +1597,10 @@ func waitReconnect(ctx context.Context, attempt int) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
-	case <-timer.C:
-		return nil
 	case <-ctx.Done():
 		return context.Cause(ctx)
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -1606,7 +1649,9 @@ func buildLanes(specs []lanespec.Spec, wallClock func() time.Time) []clientLane 
 			groups[key] = group
 		}
 		lanes = append(lanes, clientLane{
-			spec: spec, laneID: protocol.LaneID(index + 1), pathGroupID: group,
+			spec:                spec,
+			laneID:              protocol.LaneID(index + 1),
+			pathGroupID:         group,
 			authenticationClock: newAuthenticationClock(wallClock),
 		})
 	}

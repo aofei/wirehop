@@ -38,8 +38,10 @@ func TestStartValidatesBeforeBindingUDP(t *testing.T) {
 	defer occupied.Close()
 	listen := occupied.LocalAddr().(*net.UDPAddr).AddrPort()
 	instance, err := Start(context.Background(), Config{
-		Lanes: []lanespec.Spec{{}}, Listen: listen,
-		Target: target.MustParse("127.0.0.1:51820"), Token: []byte("test-token"),
+		Lanes:               []lanespec.Spec{{}},
+		Listen:              listen,
+		Target:              target.MustParse("127.0.0.1:51820"),
+		Token:               []byte("test-token"),
 		HandshakeTimeout:    time.Second,
 		IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 		LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
@@ -73,9 +75,14 @@ func TestStartOwnsMutableConfig(t *testing.T) {
 	dialer := &net.Dialer{Timeout: time.Second}
 	tlsConfig := &tls.Config{ServerName: "relay.example"}
 	instance, err := Start(context.Background(), Config{
-		Lanes: testLaneSpecs(t, "tls://127.0.0.1:1"), Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: target.MustParse("127.0.0.1:51820"), Token: []byte("test-token"),
-		Dialer: dialer, TLSConfig: tlsConfig, HandshakeTimeout: time.Second, MaxLanes: 1,
+		Lanes:               testLaneSpecs(t, "tls://127.0.0.1:1"),
+		Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:              target.MustParse("127.0.0.1:51820"),
+		Token:               []byte("test-token"),
+		Dialer:              dialer,
+		TLSConfig:           tlsConfig,
+		HandshakeTimeout:    time.Second,
+		MaxLanes:            1,
 		IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 		LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
 		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
@@ -104,13 +111,17 @@ func TestStartSessionAttemptTimeout(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			instance, err := Start(context.Background(), Config{
-				Lanes: testLaneSpecs(t, "tcp://127.0.0.1:1"), Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-				Target: target.MustParse("127.0.0.1:51820"), Token: []byte("test-token"),
-				HandshakeTimeout: time.Second, SessionAttemptTimeout: test.timeout, MaxLanes: 1,
-				IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
-				LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
-				Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-				DeduplicationWindow: 1,
+				Lanes:                 testLaneSpecs(t, "tcp://127.0.0.1:1"),
+				Listen:                netip.MustParseAddrPort("127.0.0.1:0"),
+				Target:                target.MustParse("127.0.0.1:51820"),
+				Token:                 []byte("test-token"),
+				HandshakeTimeout:      time.Second,
+				SessionAttemptTimeout: test.timeout,
+				MaxLanes:              1,
+				IngressLimits:         packetqueue.Limits{Packets: 1, Bytes: 2048},
+				LaneLimits:            packetqueue.Limits{Packets: 1, Bytes: 2048},
+				Deadlines:             relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+				DeduplicationWindow:   1,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -133,13 +144,17 @@ func TestClientPreservesIngressFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance, err := Start(context.Background(), Config{
-		Lanes: testLaneSpecs(t, "tcp://"+address), Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: target.MustParse("127.0.0.1:51820"), Token: []byte("test-token"),
-		HandshakeTimeout: time.Second, SessionAttemptTimeout: time.Second, MaxLanes: 1,
-		IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
-		LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
-		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-		DeduplicationWindow: 1,
+		Lanes:                 testLaneSpecs(t, "tcp://"+address),
+		Listen:                netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:                target.MustParse("127.0.0.1:51820"),
+		Token:                 []byte("test-token"),
+		HandshakeTimeout:      time.Second,
+		SessionAttemptTimeout: time.Second,
+		MaxLanes:              1,
+		IngressLimits:         packetqueue.Limits{Packets: 1, Bytes: 2048},
+		LaneLimits:            packetqueue.Limits{Packets: 1, Bytes: 2048},
+		Deadlines:             relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:   1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -158,9 +173,13 @@ func TestClientPreservesIngressFailure(t *testing.T) {
 
 func TestValidateConfigRejectsInsecureTLS(t *testing.T) {
 	config := Config{
-		Lanes: testLaneSpecs(t, "tls://relay.example:443"), Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: target.MustParse("127.0.0.1:51820"), Token: []byte("test-token"),
-		TLSConfig: &tls.Config{InsecureSkipVerify: true}, HandshakeTimeout: time.Second, MaxLanes: 1,
+		Lanes:               testLaneSpecs(t, "tls://relay.example:443"),
+		Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:              target.MustParse("127.0.0.1:51820"),
+		Token:               []byte("test-token"),
+		TLSConfig:           &tls.Config{InsecureSkipVerify: true},
+		HandshakeTimeout:    time.Second,
+		MaxLanes:            1,
 		IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 		LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
 		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
@@ -177,9 +196,13 @@ func TestValidateConfigRejectsImpossibleTLSRange(t *testing.T) {
 		{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS12},
 	} {
 		config := Config{
-			Lanes: testLaneSpecs(t, "tls://relay.example:443"), Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-			Target: target.MustParse("127.0.0.1:51820"), Token: []byte("test-token"),
-			TLSConfig: tlsConfig, HandshakeTimeout: time.Second, MaxLanes: 1,
+			Lanes:               testLaneSpecs(t, "tls://relay.example:443"),
+			Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+			Target:              target.MustParse("127.0.0.1:51820"),
+			Token:               []byte("test-token"),
+			TLSConfig:           tlsConfig,
+			HandshakeTimeout:    time.Second,
+			MaxLanes:            1,
 			IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 			LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
 			Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
@@ -229,7 +252,9 @@ func TestPrepareTLSLaneUsesResolvedAddress(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(target.Certificate())
 	instance := &Client{config: Config{
-		Dialer: &net.Dialer{}, TLSConfig: &tls.Config{RootCAs: roots}, HandshakeTimeout: time.Second,
+		Dialer:           &net.Dialer{},
+		TLSConfig:        &tls.Config{RootCAs: roots},
+		HandshakeTimeout: time.Second,
 	}}
 	connection, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
@@ -267,12 +292,14 @@ func TestResolvedWSPreservesLogicalIdentity(t *testing.T) {
 	}
 	spec := testLaneSpec(t, "url=ws://relay.example:"+port+"/_wirehop,resolve=127.0.0.1")
 	var proxySelections atomic.Int32
-	instance := &Client{config: Config{Clock: monotime.New(),
-		Dialer: &net.Dialer{}, HandshakeTimeout: time.Second,
+	instance := &Client{config: Config{
+		Clock:  monotime.New(),
+		Dialer: &net.Dialer{},
 		Proxy: func(*http.Request) (*neturl.URL, error) {
 			proxySelections.Add(1)
 			return nil, nil
 		},
+		HandshakeTimeout: time.Second,
 	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
@@ -328,11 +355,14 @@ func TestResolvedWSSPreservesLogicalIdentity(t *testing.T) {
 	)
 	roots := x509.NewCertPool()
 	roots.AddCert(target.Certificate())
-	instance := &Client{config: Config{Clock: monotime.New(),
-		Dialer: &net.Dialer{}, TLSConfig: &tls.Config{RootCAs: roots}, HandshakeTimeout: time.Second,
+	instance := &Client{config: Config{
+		Clock:  monotime.New(),
+		Dialer: &net.Dialer{},
 		Proxy: func(*http.Request) (*neturl.URL, error) {
 			return nil, nil
 		},
+		TLSConfig:        &tls.Config{RootCAs: roots},
+		HandshakeTimeout: time.Second,
 	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
@@ -373,11 +403,13 @@ func TestDialWebSocketRejectsMissingSubprotocolPromptly(t *testing.T) {
 	defer target.Close()
 	defer close(release)
 	spec := testLaneSpec(t, "ws"+strings.TrimPrefix(target.URL, "http"))
-	instance := &Client{config: Config{Clock: monotime.New(),
-		Dialer: &net.Dialer{}, HandshakeTimeout: 10 * time.Second,
+	instance := &Client{config: Config{
+		Clock:  monotime.New(),
+		Dialer: &net.Dialer{},
 		Proxy: func(*http.Request) (*neturl.URL, error) {
 			return nil, nil
 		},
+		HandshakeTimeout: 10 * time.Second,
 	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
@@ -417,9 +449,9 @@ func TestWebSocketRouteRequiresDirectConnection(t *testing.T) {
 				Target:              target.MustParse("127.0.0.1:51820"),
 				Token:               []byte("test-token"),
 				Dialer:              &net.Dialer{},
-				MaxLanes:            1,
 				Proxy:               http.ProxyURL(nil),
 				HandshakeTimeout:    time.Second,
+				MaxLanes:            1,
 				IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 				LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
 				Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
@@ -453,7 +485,11 @@ func TestDialWebSocketRejectsRedirect(t *testing.T) {
 	defer httpServer.Close()
 	spec := testLaneSpec(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/_wirehop")
 	url := spec.URL()
-	instance := &Client{config: Config{Clock: monotime.New(), Dialer: &net.Dialer{}, HandshakeTimeout: time.Second}}
+	instance := &Client{config: Config{
+		Clock:            monotime.New(),
+		Dialer:           &net.Dialer{},
+		HandshakeTimeout: time.Second,
+	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -479,7 +515,11 @@ func TestDialWebSocketBoundsResponseHeaders(t *testing.T) {
 	defer httpServer.Close()
 	spec := testLaneSpec(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/_wirehop")
 	url := spec.URL()
-	instance := &Client{config: Config{Clock: monotime.New(), Dialer: &net.Dialer{}, HandshakeTimeout: time.Second}}
+	instance := &Client{config: Config{
+		Clock:            monotime.New(),
+		Dialer:           &net.Dialer{},
+		HandshakeTimeout: time.Second,
+	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -511,14 +551,16 @@ func TestPreparedWebSocketRetainsProxySelection(t *testing.T) {
 	spec := testLaneSpec(t, "ws://localhost:"+port+"/_wirehop")
 	url := spec.URL()
 	var selections atomic.Int32
-	instance := &Client{config: Config{Clock: monotime.New(),
-		Dialer: &net.Dialer{}, HandshakeTimeout: time.Second,
+	instance := &Client{config: Config{
+		Clock:  monotime.New(),
+		Dialer: &net.Dialer{},
 		Proxy: func(*http.Request) (*neturl.URL, error) {
 			if selections.Add(1) != 1 {
 				return nil, errors.New("proxy policy was selected more than once")
 			}
 			return nil, nil
 		},
+		HandshakeTimeout: time.Second,
 	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
@@ -568,11 +610,18 @@ func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, f
 	t.Helper()
 	url := testLaneSpec(t, strings.ToLower(scheme)+"://relay.example/_wirehop").URL()
 	attempt := admissionAttempt{
-		laneID: protocol.LaneID(1), pathGroupID: protocol.PathGroupID(1), generation: 1,
-		nonce: protocol.Nonce{1}, unixSeconds: time.Now().Unix(),
+		laneID:      protocol.LaneID(1),
+		pathGroupID: protocol.PathGroupID(1),
+		generation:  1,
+		nonce:       protocol.Nonce{1},
+		unixSeconds: time.Now().Unix(),
 	}
-	instance := &Client{config: Config{Clock: monotime.New(),
-		Token: []byte("test-token"), Target: target.MustParse("127.0.0.1:51820"), HandshakeTimeout: time.Second,
+	clock := monotime.New()
+	instance := &Client{config: Config{
+		Target:           target.MustParse("127.0.0.1:51820"),
+		Token:            []byte("test-token"),
+		Clock:            clock,
+		HandshakeTimeout: time.Second,
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -603,7 +652,8 @@ func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, f
 		_, _, err = instance.openPreparedCreation(ctx, url, attempt, prepared)
 	} else {
 		_, err = instance.openPreparedJoin(ctx, url, attempt, creationResult{
-			sessionID: protocol.SessionID{1}, sessionSecret: protocol.SessionSecret{1},
+			sessionID:     protocol.SessionID{1},
+			sessionSecret: protocol.SessionSecret{1},
 		}, prepared)
 	}
 	if started != nil {
@@ -706,10 +756,14 @@ func TestDialWebSocketThroughHTTPSProxy(t *testing.T) {
 	roots.AddCert(proxy.Certificate())
 	spec := testLaneSpec(t, "wss"+strings.TrimPrefix(target.URL, "https")+"/_wirehop")
 	url := spec.URL()
-	instance := &Client{config: Config{Clock: clock,
-		Dialer: &net.Dialer{}, Proxy: http.ProxyURL(proxyURL), TLSConfig: &tls.Config{
-			RootCAs: roots, MaxVersion: tls.VersionTLS12,
+	instance := &Client{config: Config{
+		Clock:  clock,
+		Dialer: &net.Dialer{},
+		Proxy:  http.ProxyURL(proxyURL),
+		TLSConfig: &tls.Config{
+			RootCAs:            roots,
 			ClientSessionCache: tls.NewLRUClientSessionCache(4),
+			MaxVersion:         tls.VersionTLS12,
 		},
 		HandshakeTimeout: 3 * time.Second,
 	}}
@@ -798,9 +852,12 @@ func testDialWebSocketThroughSOCKS5Proxy(t *testing.T, proxyScheme string, secur
 		roots.AddCert(target.Certificate())
 	}
 	spec := testLaneSpec(t, scheme+"://relay.example:"+port+"/_wirehop")
-	instance := &Client{config: Config{Clock: monotime.New(),
-		Dialer: &net.Dialer{}, Proxy: http.ProxyURL(proxyURL), HandshakeTimeout: time.Second,
-		TLSConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"},
+	instance := &Client{config: Config{
+		Clock:            monotime.New(),
+		Dialer:           &net.Dialer{},
+		Proxy:            http.ProxyURL(proxyURL),
+		TLSConfig:        &tls.Config{RootCAs: roots, ServerName: "example.com"},
+		HandshakeTimeout: time.Second,
 	}}
 	prepared, err := instance.prepareLane(context.Background(), spec)
 	if err != nil {
@@ -922,7 +979,9 @@ func TestClientProxy(t *testing.T) {
 			}
 			request.Header.Set("X-Test", "original")
 			proxyURL := &neturl.URL{
-				Scheme: "HTTPS", Host: "proxy.example:8443", User: neturl.UserPassword("user", "test-password"),
+				Scheme: "HTTPS",
+				User:   neturl.UserPassword("user", "test-password"),
+				Host:   "proxy.example:8443",
 			}
 			instance := &Client{config: Config{Proxy: func(selected *http.Request) (*neturl.URL, error) {
 				if selected.URL.Scheme != test.want {
@@ -1007,22 +1066,25 @@ func TestValidateConfigRejectsInvalidProxy(t *testing.T) {
 		{Scheme: "socks5", Host: "0.0.0.0:1080"},
 		{Scheme: "socks5h", Host: "[::ffff:224.0.0.1]:1080"},
 		{Scheme: "http", Host: "[::ffff:255.255.255.255]:80"},
-		{Scheme: "socks5", Host: "proxy.example", User: neturl.UserPassword("", "test-proxy-secret")},
-		{Scheme: "socks5h", Host: "proxy.example", User: neturl.UserPassword("", "test-proxy-secret")},
-		{Scheme: "socks5", Host: "proxy.example", User: neturl.UserPassword(strings.Repeat("u", 256), "test-proxy-secret")},
-		{Scheme: "socks5h", Host: "proxy.example", User: neturl.UserPassword(strings.Repeat("u", 256), "test-proxy-secret")},
-		{Scheme: "socks5", Host: "proxy.example", User: neturl.UserPassword("user", strings.Repeat("p", 256))},
-		{Scheme: "socks5h", Host: "proxy.example", User: neturl.UserPassword("user", strings.Repeat("p", 256))},
-		{Scheme: "socks5", Host: "proxy.example", User: neturl.UserPassword(strings.Repeat("\xc3\xa9", 128), "test-proxy-secret")},
-		{Scheme: "socks5h", Host: "proxy.example", User: neturl.UserPassword("user", strings.Repeat("\xc3\xa9", 128))},
+		{Scheme: "socks5", User: neturl.UserPassword("", "test-proxy-secret"), Host: "proxy.example"},
+		{Scheme: "socks5h", User: neturl.UserPassword("", "test-proxy-secret"), Host: "proxy.example"},
+		{Scheme: "socks5", User: neturl.UserPassword(strings.Repeat("u", 256), "test-proxy-secret"), Host: "proxy.example"},
+		{Scheme: "socks5h", User: neturl.UserPassword(strings.Repeat("u", 256), "test-proxy-secret"), Host: "proxy.example"},
+		{Scheme: "socks5", User: neturl.UserPassword("user", strings.Repeat("p", 256)), Host: "proxy.example"},
+		{Scheme: "socks5h", User: neturl.UserPassword("user", strings.Repeat("p", 256)), Host: "proxy.example"},
+		{Scheme: "socks5", User: neturl.UserPassword(strings.Repeat("\xc3\xa9", 128), "test-proxy-secret"), Host: "proxy.example"},
+		{Scheme: "socks5h", User: neturl.UserPassword("user", strings.Repeat("\xc3\xa9", 128)), Host: "proxy.example"},
 	} {
 		config := Config{
 			Lanes:  testLaneSpecs(t, "wss://relay.example:443/_wirehop"),
-			Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: target.MustParse("127.0.0.1:51820"),
-			Token: []byte("test-token"), Proxy: func(*http.Request) (*neturl.URL, error) {
+			Listen: netip.MustParseAddrPort("127.0.0.1:0"),
+			Target: target.MustParse("127.0.0.1:51820"),
+			Token:  []byte("test-token"),
+			Proxy: func(*http.Request) (*neturl.URL, error) {
 				return proxyURL, nil
 			},
-			HandshakeTimeout: time.Second, MaxLanes: 1,
+			HandshakeTimeout:    time.Second,
+			MaxLanes:            1,
 			IngressLimits:       packetqueue.Limits{Packets: 1, Bytes: 2048},
 			LaneLimits:          packetqueue.Limits{Packets: 1, Bytes: 2048},
 			Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},

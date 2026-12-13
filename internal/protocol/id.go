@@ -5,8 +5,10 @@ import "crypto/rand"
 const (
 	// SessionIDSize is the encoded size of a session identifier.
 	SessionIDSize = 16
+
 	// SessionSecretSize is the encoded size of an ephemeral session secret.
 	SessionSecretSize = 32
+
 	// NonceSize is the encoded size of a handshake nonce.
 	NonceSize = 12
 )

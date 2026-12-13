@@ -32,7 +32,8 @@ func BenchmarkSaturatedIngress(b *testing.B) {
 		b.Run(strconv.Itoa(packets), func(b *testing.B) {
 			now := time.Unix(100, 0)
 			queue, err := packetqueue.NewWithClock[Packet](packetqueue.Limits{
-				Packets: packets, Bytes: packets * 1452,
+				Packets: packets,
+				Bytes:   packets * 1452,
 			}, func() time.Time { return now })
 			if err != nil {
 				b.Fatal(err)
@@ -41,8 +42,9 @@ func BenchmarkSaturatedIngress(b *testing.B) {
 			payload := make([]byte, 1452)
 			payload[0] = 4
 			item := packetqueue.Item[Packet]{
-				Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-				Size:  1452, Deadline: now.Add(time.Second),
+				Value:    Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+				Size:     1452,
+				Deadline: now.Add(time.Second),
 			}
 			for range packets {
 				if err := queue.Push(item); err != nil {
@@ -101,7 +103,8 @@ func BenchmarkIngressExpiryReclaim(b *testing.B) {
 	const packets = 1024
 	now := time.Unix(100, 0)
 	queue, err := packetqueue.NewWithClock[Packet](packetqueue.Limits{
-		Packets: packets, Bytes: packets * 1452,
+		Packets: packets,
+		Bytes:   packets * 1452,
 	}, func() time.Time { return now })
 	if err != nil {
 		b.Fatal(err)
@@ -110,8 +113,9 @@ func BenchmarkIngressExpiryReclaim(b *testing.B) {
 	payload := make([]byte, 1452)
 	payload[0] = 4
 	live := packetqueue.Item[Packet]{
-		Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-		Size:  1452, Deadline: now.Add(time.Hour),
+		Value:    Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+		Size:     1452,
+		Deadline: now.Add(time.Hour),
 	}
 	for range packets - 1 {
 		if err := queue.Push(live); err != nil {
@@ -151,7 +155,7 @@ func BenchmarkTransmissionDequeExpiry(b *testing.B) {
 					if position == "Tail" {
 						deadline = ^uint64(0)
 					}
-					deque.push(retainedTransmission{size: 1024, deadlineMicros: deadline})
+					deque.push(retainedTransmission{deadlineMicros: deadline, size: 1024})
 				}
 				delay := uint64(packets)
 				if position == "Tail" {
@@ -160,7 +164,7 @@ func BenchmarkTransmissionDequeExpiry(b *testing.B) {
 				var now int64
 				b.ReportAllocs()
 				for b.Loop() {
-					deque.push(retainedTransmission{size: 1024, deadlineMicros: uint64(now) + delay})
+					deque.push(retainedTransmission{deadlineMicros: uint64(now) + delay, size: 1024})
 					now++
 					if count, bytes := deque.removeExpired(time.UnixMicro(now)); count != 1 || bytes != 1024 {
 						b.Fatalf("removeExpired() = %d, %d, want 1, 1024", count, bytes)
@@ -183,7 +187,8 @@ func BenchmarkSchedulerMaintenance(b *testing.B) {
 				b.Run(name, func(b *testing.B) {
 					now := time.Unix(100, 0)
 					store := newTestStore(b, packetqueue.Limits{
-						Packets: packets, Bytes: packets * 4096,
+						Packets: packets,
+						Bytes:   packets * 4096,
 					}, func() time.Time { return now })
 					b.Cleanup(func() { releaseTransmissions(store.drain()) })
 					for index := range packets {
@@ -202,8 +207,9 @@ func BenchmarkSchedulerMaintenance(b *testing.B) {
 					}
 					laneID := protocol.LaneID(1)
 					lane := &scheduledLane{
-						registration: LaneRegistration{LaneID: laneID, Store: store},
-						deliveryRate: 10_000_000, lastProgressAt: now,
+						registration:   LaneRegistration{LaneID: laneID, Store: store},
+						deliveryRate:   10_000_000,
+						lastProgressAt: now,
 					}
 					if stalled {
 						now = now.Add(time.Second)

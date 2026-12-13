@@ -19,8 +19,10 @@ import (
 var (
 	// ErrLaneLimit indicates that a session has reached its stable lane identifier limit.
 	ErrLaneLimit = errors.New("session lane limit reached")
+
 	// ErrSessionClosed indicates admission against a closing or expired session.
 	ErrSessionClosed = errors.New("session closed")
+
 	// ErrPathGroupMismatch indicates a stable lane identity changed its correlation group.
 	ErrPathGroupMismatch = errors.New("lane path group changed")
 )
@@ -79,7 +81,9 @@ func newServerSession(parent context.Context, owner *Server, id protocol.Session
 		return nil, err
 	}
 	receiver, err := relay.NewReceiver(relay.ReceiverConfig{
-		Endpoint: endpoint, Clock: owner.config.Clock, DeduplicationSize: owner.config.DeduplicationWindow,
+		Endpoint:          endpoint,
+		Clock:             owner.config.Clock,
+		DeduplicationSize: owner.config.DeduplicationWindow,
 	})
 	if err != nil {
 		return nil, err
@@ -90,10 +94,18 @@ func newServerSession(parent context.Context, owner *Server, id protocol.Session
 	}
 	ctx, cancel := context.WithCancel(parent)
 	session := &serverSession{
-		owner: owner, id: id, secret: secret, endpoint: endpoint, ingressQueue: ingressQueue, ingress: ingress,
-		receiver: receiver, scheduler: scheduler, ctx: ctx, cancel: cancel,
-		history: make(map[protocol.LaneID]laneHistory),
-		lanes:   make(map[protocol.LaneID]sessionLane),
+		owner:        owner,
+		id:           id,
+		secret:       secret,
+		endpoint:     endpoint,
+		ingressQueue: ingressQueue,
+		ingress:      ingress,
+		receiver:     receiver,
+		scheduler:    scheduler,
+		ctx:          ctx,
+		cancel:       cancel,
+		history:      make(map[protocol.LaneID]laneHistory),
+		lanes:        make(map[protocol.LaneID]sessionLane),
 	}
 	session.group = lifecycle.NewGroup(ctx)
 	return session, nil
@@ -201,20 +213,33 @@ func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID,
 	abandon := func() { cancelLane(relay.ErrLaneAbandoned) }
 	stop := func() { cancelLane(context.Canceled) }
 	lane, err := relay.NewLane(relay.LaneConfig{
-		Carrier: connection, Receiver: s.receiver, Store: store, Clock: s.owner.config.Clock,
-		Observer: s.scheduler, SessionClose: func(protocol.CloseReason) { s.close() }, SessionFailure: s.close,
-		LaneID: laneID, Generation: generation, AdmissionTiming: timing,
-		ClockSyncTimeout: s.owner.config.HandshakeTimeout, ClockSynced: s.confirm,
+		Carrier:          connection,
+		Receiver:         s.receiver,
+		Store:            store,
+		Clock:            s.owner.config.Clock,
+		Observer:         s.scheduler,
+		SessionClose:     func(protocol.CloseReason) { s.close() },
+		SessionFailure:   s.close,
+		LaneID:           laneID,
+		Generation:       generation,
+		AdmissionTiming:  timing,
+		ClockSyncTimeout: s.owner.config.HandshakeTimeout,
+		ClockSynced:      s.confirm,
 	})
 	if err != nil {
 		cancelLane(context.Canceled)
 		return reportLaneError(err)
 	}
 	if err := s.scheduler.Register(s.ctx, relay.LaneRegistration{
-		LaneID: laneID, Generation: generation, PathGroupID: pathGroupID, Store: store,
-		Abandon: abandon, SendControl: lane.SendControl,
-		ValidatePingProgress: lane.ValidatePingProgress, SendDeliveryReport: lane.SendDeliveryReport,
-		SendMeasurement: lane.SendMeasurement,
+		LaneID:               laneID,
+		Generation:           generation,
+		PathGroupID:          pathGroupID,
+		Store:                store,
+		Abandon:              abandon,
+		SendControl:          lane.SendControl,
+		ValidatePingProgress: lane.ValidatePingProgress,
+		SendDeliveryReport:   lane.SendDeliveryReport,
+		SendMeasurement:      lane.SendMeasurement,
 	}); err != nil {
 		cancelLane(context.Canceled)
 		return err

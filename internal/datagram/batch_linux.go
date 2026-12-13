@@ -21,16 +21,22 @@ import (
 const (
 	// maximumConcurrentReadBatches bounds process-wide vector staging memory.
 	maximumConcurrentReadBatches = 16
+
 	// udpSegmentSizeBytes is the UDP_SEGMENT ancillary value size.
 	udpSegmentSizeBytes = 2
+
 	// udpSegmentControlCapacity holds one aligned UDP_SEGMENT control message on supported Linux architectures.
 	udpSegmentControlCapacity = unix.SizeofCmsghdr + 8
+
 	// maximumIPv4UDPPayload accounts for the IPv4 and UDP headers.
 	maximumIPv4UDPPayload = 1<<16 - 1 - 20 - 8
+
 	// maximumIPv6UDPPayload accounts for the UDP header because the IPv6 length excludes its own header.
 	maximumIPv6UDPPayload = 1<<16 - 1 - 8
+
 	// minimumEqualTailWorkaroundBatchSize avoids disproportionate sentinel traffic for small batches.
 	minimumEqualTailWorkaroundBatchSize = 8
+
 	// maximumWriteVectorSize includes one sentinel for every possible two-packet GSO run.
 	maximumWriteVectorSize = MaximumBatchSize + MaximumBatchSize/2
 )
@@ -38,10 +44,13 @@ const (
 var (
 	// invalidWireGuardDatagram terminates affected equal-size GSO runs with a harmless shorter segment.
 	invalidWireGuardDatagram = [1]byte{}
+
 	// linuxEqualGSOTailWorkaround records whether the running kernel needs the UDP GSO workaround.
 	linuxEqualGSOTailWorkaround = currentKernelHasEqualGSOTailBug()
+
 	// linuxReadBatches bounds borrowed read vectors while retaining them for reuse.
 	linuxReadBatches = newLinuxReadBatchPool()
+
 	// linuxWriteBatches reuses sendmmsg metadata without retaining payloads.
 	linuxWriteBatches = &sync.Pool{New: func() any { return newLinuxWriteBatch() }}
 )
@@ -121,7 +130,9 @@ func newUDPBatchConn(conn *net.UDPConn) udpBatchConn {
 		gso = optionErr == nil
 	})
 	connection := &linuxUDPBatchConn{
-		raw: raw, gso: gso, equalGSOTailWorkaround: linuxEqualGSOTailWorkaround,
+		raw:                    raw,
+		gso:                    gso,
+		equalGSOTailWorkaround: linuxEqualGSOTailWorkaround,
 	}
 	connection.receive = connection.receiveFrom
 	connection.scalar.header.header.Iov = &connection.scalar.vector

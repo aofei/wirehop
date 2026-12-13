@@ -20,10 +20,13 @@ import (
 var (
 	// ErrInvalidScheduler indicates missing ingress state.
 	ErrInvalidScheduler = errors.New("invalid relay scheduler")
+
 	// ErrInvalidRegistration indicates incomplete lane scheduling metadata.
 	ErrInvalidRegistration = errors.New("invalid lane registration")
+
 	// ErrStaleLane indicates a non-increasing connection generation.
 	ErrStaleLane = errors.New("stale lane generation")
+
 	// ErrNoActiveLane indicates that no carrier can accept a control frame.
 	ErrNoActiveLane = errors.New("no active relay lane")
 )
@@ -31,26 +34,37 @@ var (
 const (
 	// defaultInitialRTTMicros is the RTT estimate before timing samples arrive.
 	defaultInitialRTTMicros = 100_000
+
 	// defaultInitialRateBytesPerSecond is the delivery-rate estimate before reports arrive.
 	defaultInitialRateBytesPerSecond = 1_000_000
+
 	// schedulerEventCapacity bounds queued scheduler transitions.
 	schedulerEventCapacity = 256
+
 	// maximumScheduleBatchPackets bounds consecutive ingress assignments between maintenance passes.
 	maximumScheduleBatchPackets = datagram.MaximumBatchSize
+
 	// maximumScheduleBatchDuration ends a batch when its next clock sample observes extended work.
 	maximumScheduleBatchDuration = time.Millisecond
+
 	// maximumFrameOverhead bounds the extra charge when an ingress payload becomes an encoded frame.
 	maximumFrameOverhead = protocol.MaxEncodedFrameSize - protocol.MaxPacketSize
+
 	// abandonmentCheckInterval bounds reaction time to a stale retained packet.
 	abandonmentCheckInterval = 25 * time.Millisecond
+
 	// minimumInitialRateSampleBytes qualifies the first capacity estimate independently of recovery proof.
 	minimumInitialRateSampleBytes = 4 * 1024
+
 	// minimumTransportProofBytes requires cumulative real transport before an alternative proves recovery.
 	minimumTransportProofBytes = 4 * 1024
+
 	// timingRefreshInterval coalesces lane requests. Session measurement policy bounds actual pause duty separately.
 	timingRefreshInterval = defaultPingInterval
+
 	// minimumProgressStall prevents ordinary report cadence and congestion from looking like a carrier black hole.
 	minimumProgressStall = 250 * time.Millisecond
+
 	// progressStallReportMargin allows two report intervals beyond the measured round trips.
 	progressStallReportMargin = 2 * defaultReportInterval
 )
@@ -65,9 +79,12 @@ type LaneRegistration struct {
 	SendControl          func(protocol.Frame, func()) bool
 	ValidatePingProgress func(uint64) bool
 	SendDeliveryReport   func(protocol.DeliveryReport, time.Time, func()) bool
+
 	// MeasurementInitiator identifies the client that owns session measurement IDs.
 	MeasurementInitiator bool
-	SendMeasurement      func(MeasurementWrite) bool
+
+	SendMeasurement func(MeasurementWrite) bool
+
 	// InitialTiming seeds RTT from usable admission timing known before registration.
 	InitialTiming *clockmap.Sample
 }
@@ -87,20 +104,28 @@ type schedulerEventKind uint8
 const (
 	// schedulerRegister adds or supersedes one lane generation.
 	schedulerRegister schedulerEventKind = iota + 1
+
 	// schedulerRemove removes one exact lane generation.
 	schedulerRemove
+
 	// schedulerReport applies cumulative peer parsing progress.
 	schedulerReport
+
 	// schedulerTiming applies one RTT sample.
 	schedulerTiming
+
 	// schedulerValidatedRTT applies a measurement while its transaction still owns a valid pause proof.
 	schedulerValidatedRTT
+
 	// schedulerRouteReport routes cumulative feedback over a connected outbound lane.
 	schedulerRouteReport
+
 	// schedulerPeerAbandon closes the exact generation abandoned by the peer.
 	schedulerPeerAbandon
+
 	// schedulerCloseSession writes one explicit graceful session close.
 	schedulerCloseSession
+
 	// schedulerDrainData acquires one session-wide data pause until its context ends.
 	schedulerDrainData
 )
@@ -208,8 +233,10 @@ type Scheduler struct {
 	measurements *measurementCoordinator
 	ingress      *packetqueue.Queue[Packet]
 	events       chan schedulerEvent
+
 	// transportReady stays open so retiring writers can publish harmless stale wakes.
-	transportReady          chan struct{}
+	transportReady chan struct{}
+
 	controlOrder            []scoredLane
 	transportOrder          []*scheduledLane
 	probeGroups             map[protocol.PathGroupID]*scheduledLane
@@ -246,18 +273,23 @@ func NewScheduler(input *Ingress) (*Scheduler, error) {
 	return s, nil
 }
 
-// beginMeasurementDrain requests a session-wide data pause without blocking a carrier writer.
-// The context owns the operation. The proof publishes its fixed deadline, and released receives actual pause cost.
-// Local requests with no unvalidated RTT increase can use a shorter pause. Other requests retain the full budget.
-// Neither admission policy changes an exposed promise afterward.
-// A saturated event queue returns nil and leaves timing unvalidated.
+// beginMeasurementDrain requests a session-wide data pause without blocking a carrier writer. The context owns the
+// operation. The proof publishes its fixed deadline, and released receives actual pause cost. Local requests with no
+// unvalidated RTT increase can use a shorter pause. Other requests retain the full budget. Neither admission policy
+// changes an exposed promise afterward. A saturated event queue returns nil and leaves timing unvalidated.
 func (s *Scheduler) beginMeasurementDrain(ctx context.Context, target protocol.LaneGeneration, localRequest bool,
 	released func(time.Duration)) (<-chan struct{}, func() (time.Time, bool)) {
 	if ctx.Err() != nil || !s.pendingMeasurementDrain.CompareAndSwap(false, true) {
 		return nil, nil
 	}
-	drain := &measurementDrain{ctx: ctx, target: target, localRequest: localRequest, ready: make(chan struct{}),
-		released: released, changed: s.notifyMeasurementChanged}
+	drain := &measurementDrain{
+		released:     released,
+		changed:      s.notifyMeasurementChanged,
+		ctx:          ctx,
+		target:       target,
+		ready:        make(chan struct{}),
+		localRequest: localRequest,
+	}
 	stop := context.AfterFunc(ctx, s.notifyMeasurementChanged)
 	select {
 	case s.events <- schedulerEvent{kind: schedulerDrainData, drain: drain}:
@@ -315,12 +347,16 @@ func (s *Scheduler) Register(ctx context.Context, registration LaneRegistration)
 
 // Remove synchronously makes one exact lane generation ineligible and drains its retained backlog.
 func (s *Scheduler) Remove(ctx context.Context, laneID protocol.LaneID, generation uint64) error {
-	return s.submit(ctx, schedulerEvent{kind: schedulerRemove, laneID: laneID, generation: generation})
+	return s.submit(ctx, schedulerEvent{
+		kind:       schedulerRemove,
+		laneID:     laneID,
+		generation: generation,
+	})
 }
 
-// ObserveDeliveryReport validates cumulative parsing feedback received over one exact carrier generation.
-// The reader owns result, which must have capacity one and no outstanding request. A canceled request ends that
-// reader's lifetime, so its channel is never reused while the scheduler may still complete the request.
+// ObserveDeliveryReport validates cumulative parsing feedback received over one exact carrier generation. The reader
+// owns result, which must have capacity one and no outstanding request. A canceled request ends that reader's lifetime,
+// so its channel is never reused while the scheduler may still complete the request.
 func (s *Scheduler) ObserveDeliveryReport(ctx context.Context, source protocol.LaneGeneration, report protocol.DeliveryReport,
 	receiveMicros uint64, result chan error) error {
 	return s.submit(ctx, schedulerEvent{
@@ -336,7 +372,12 @@ func (s *Scheduler) ObserveDeliveryReport(ctx context.Context, source protocol.L
 // ObserveTiming queues one ordinary RTT observation without blocking a carrier reader.
 func (s *Scheduler) ObserveTiming(laneID protocol.LaneID, generation uint64, sample clockmap.Sample) {
 	select {
-	case s.events <- schedulerEvent{kind: schedulerTiming, laneID: laneID, generation: generation, timing: sample}:
+	case s.events <- schedulerEvent{
+		kind:       schedulerTiming,
+		laneID:     laneID,
+		generation: generation,
+		timing:     sample,
+	}:
 	default:
 	}
 }
@@ -345,8 +386,12 @@ func (s *Scheduler) ObserveTiming(laneID protocol.LaneID, generation uint64, sam
 func (s *Scheduler) publishMeasurement(attempt *measurementAttempt, rttMicros uint64, complete func(bool)) {
 	select {
 	case s.events <- schedulerEvent{
-		kind: schedulerValidatedRTT, laneID: attempt.peer.LaneID, generation: attempt.peer.Generation, rttMicros: rttMicros,
-		measurement: attempt, measurementComplete: complete,
+		measurement:         attempt,
+		measurementComplete: complete,
+		kind:                schedulerValidatedRTT,
+		laneID:              attempt.peer.LaneID,
+		generation:          attempt.peer.Generation,
+		rttMicros:           rttMicros,
 	}:
 	default:
 		complete(false)
@@ -374,7 +419,12 @@ func (s *Scheduler) CloseSession(ctx context.Context, reason protocol.CloseReaso
 // RouteDeliveryReport queues cumulative feedback and its carrier-write completion callback.
 func (s *Scheduler) RouteDeliveryReport(report protocol.DeliveryReport, parsedAt time.Time, complete func(bool)) bool {
 	select {
-	case s.events <- schedulerEvent{kind: schedulerRouteReport, report: report, parsedAt: parsedAt, reportComplete: complete}:
+	case s.events <- schedulerEvent{
+		kind:           schedulerRouteReport,
+		report:         report,
+		parsedAt:       parsedAt,
+		reportComplete: complete,
+	}:
 		return true
 	default:
 		return false
@@ -607,8 +657,10 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 			s.invalidateLaneState(lanes, preferred, current, now)
 		}
 		replacement := &scheduledLane{
-			registration: event.registration, rttMicros: defaultInitialRTTMicros,
-			deliveryRate: defaultInitialRateBytesPerSecond, lastProgressAt: now,
+			registration:   event.registration,
+			rttMicros:      defaultInitialRTTMicros,
+			deliveryRate:   defaultInitialRateBytesPerSecond,
+			lastProgressAt: now,
 		}
 		// Share only the path's cooldown. A new generation starts without its predecessor's estimates or padding.
 		for _, sibling := range lanes {
@@ -718,14 +770,15 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		s.measurementDrain = event.drain
 		if primary := lanes[*preferred]; primary != nil {
 			s.measurements.includePrimary(protocol.LaneGeneration{
-				LaneID: primary.registration.LaneID, Generation: primary.registration.Generation,
+				LaneID:     primary.registration.LaneID,
+				Generation: primary.registration.Generation,
 			})
 		}
 	}
 }
 
-// invalidateLaneState revokes drain proof and releases a retiring primary.
-// Abandonment can precede removal by several scheduling decisions.
+// invalidateLaneState revokes drain proof and releases a retiring primary. Abandonment can precede removal by several
+// scheduling decisions.
 func (s *Scheduler) invalidateLaneState(lanes map[protocol.LaneID]*scheduledLane, preferred *protocol.LaneID,
 	lane *scheduledLane, now time.Time) {
 	s.invalidateMeasurementDrain()
@@ -918,8 +971,8 @@ func (s *Scheduler) routeReport(lanes map[protocol.LaneID]*scheduledLane, report
 	}
 }
 
-// orderedControlLanes returns every non-abandoning lane in deterministic predicted-delivery order.
-// The result shares scheduler scratch storage.
+// orderedControlLanes returns every non-abandoning lane in deterministic predicted-delivery order. The result shares
+// scheduler scratch storage.
 func (s *Scheduler) orderedControlLanes(lanes map[protocol.LaneID]*scheduledLane) []scoredLane {
 	clear(s.controlOrder)
 	scores := s.controlOrder[:0]
@@ -964,7 +1017,9 @@ func (s *Scheduler) schedule(lanes map[protocol.LaneID]*scheduledLane, preferred
 		return false, ErrCounterExhausted
 	}
 	size, err := protocol.DataFrameSize(protocol.Data{
-		PacketID: packetID, DeadlineMicros: uint64(item.Deadline.UnixMicro()), Payload: item.Value.Payload,
+		PacketID:       packetID,
+		DeadlineMicros: uint64(item.Deadline.UnixMicro()),
+		Payload:        item.Value.Payload,
 	})
 	if err != nil {
 		item.Release()
@@ -1028,8 +1083,8 @@ func (s *Scheduler) schedule(lanes map[protocol.LaneID]*scheduledLane, preferred
 	return scheduled, nil
 }
 
-// selectTimelyTransportLane chooses the fastest timely lane for an initial keepalive or a transport fallback.
-// Check admission on every healthy lane so queued pressure can trigger a retry when the writer makes progress.
+// selectTimelyTransportLane chooses the fastest timely lane for an initial keepalive or a transport fallback. Check
+// admission on every healthy lane so queued pressure can trigger a retry when the writer makes progress.
 func selectTimelyTransportLane(lanes map[protocol.LaneID]*scheduledLane,
 	frameBytes, maximumScore uint64) laneCandidates {
 	result := laneCandidates{}
@@ -1266,8 +1321,8 @@ func (l *scheduledLane) updateDeliveryRate(sample deliverySample, receiveMicros 
 	}
 }
 
-// shouldRefreshTiming reports whether to request a drained exchange and starts the retry cooldown when due.
-// References follow improvements, while deterioration persists through the retry cooldown until a successful proof.
+// shouldRefreshTiming reports whether to request a drained exchange and starts the retry cooldown when due. References
+// follow improvements, while deterioration persists through the retry cooldown until a successful proof.
 func (l *scheduledLane) shouldRefreshTiming(now time.Time, roundTrip uint64) bool {
 	const margin = uint64(2 * defaultReportInterval / time.Microsecond)
 	horizon := l.deliveryWindowHorizonMicros()
@@ -1310,9 +1365,9 @@ func (l *scheduledLane) shouldRefreshTiming(now time.Time, roundTrip uint64) boo
 	return true
 }
 
-// applyTiming updates a bounded RTT exponential moving average and a minimum that excludes transient queue growth.
-// It returns the validated adjusted RTT, or zero for rejected samples. The scheduler explicitly resets the minimum
-// only after a successful drained timing exchange.
+// applyTiming updates a bounded RTT exponential moving average and a minimum that excludes transient queue growth. It
+// returns the validated adjusted RTT, or zero for rejected samples. The scheduler explicitly resets the minimum only
+// after a successful drained timing exchange.
 func (l *scheduledLane) applyTiming(sample clockmap.Sample, revalidated bool) uint64 {
 	roundTrip := adjustedRTTMicros(sample)
 	l.applyRoundTrip(roundTrip, revalidated)
@@ -1436,9 +1491,9 @@ func laneProgressStallMicros(lane *scheduledLane, now, unreportedSince time.Time
 	return uint64(elapsed)
 }
 
-// progressGuardMicros allows the longer of two feedback cycles or a startup flight, plus the first frame's serialization.
-// The flight allowance keeps low-rate carriers from looking stalled between small-frame reports.
-// A recent RTT increase takes effect before the operating average catches up.
+// progressGuardMicros allows the longer of two feedback cycles or a startup flight, plus the first frame's
+// serialization. The flight allowance keeps low-rate carriers from looking stalled between small-frame reports. A
+// recent RTT increase takes effect before the operating average catches up.
 func progressGuardMicros(lane *scheduledLane, firstBytes uint64) uint64 {
 	rtt := max(lane.rttMicros, lane.latestRTTMicros)
 	if rtt > math.MaxUint64/2 || lane.deliveryRate == 0 || firstBytes > math.MaxUint64/1_000_000 {
@@ -1454,9 +1509,9 @@ func progressGuardMicros(lane *scheduledLane, firstBytes uint64) uint64 {
 	return max(uint64(minimumProgressStall/time.Microsecond), guard)
 }
 
-// hasTimelyAlternative reports timely alternatives and whether one has delivered enough real transport to prove recovery.
-// Both rates must be measured before a capacity comparison can justify abandonment. Stalled group members cannot
-// disqualify a usable lower-ranked lane.
+// hasTimelyAlternative reports timely alternatives and whether one has delivered enough real transport to prove
+// recovery. Both rates must be measured before a capacity comparison can justify abandonment. Stalled group members
+// cannot disqualify a usable lower-ranked lane.
 func hasTimelyAlternative(lanes map[protocol.LaneID]*scheduledLane, current *scheduledLane, now time.Time,
 	frameBytes, remainingMicros uint64) (available, proven bool) {
 	for _, candidate := range lanes {
@@ -1489,7 +1544,8 @@ func recoveryCandidate(lane *scheduledLane, now time.Time, frameBytes, remaining
 // announceAbandonment asks the peer to close the same generation over another connected lane.
 func (s *Scheduler) announceAbandonment(lanes map[protocol.LaneID]*scheduledLane, abandoned *scheduledLane) {
 	frame, err := protocol.MarshalLaneAbandon(protocol.LaneGeneration{
-		LaneID: abandoned.registration.LaneID, Generation: abandoned.registration.Generation,
+		LaneID:     abandoned.registration.LaneID,
+		Generation: abandoned.registration.Generation,
 	})
 	if err != nil {
 		return

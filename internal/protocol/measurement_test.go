@@ -19,12 +19,32 @@ func TestMeasurementWireLayout(t *testing.T) {
 		{name: "Ready", value: Measurement{Kind: MeasurementReady, ID: 1, Accepted: true}, encoded: "3800030101"},
 		{name: "RejectedReady", value: Measurement{Kind: MeasurementReady, ID: 1}, encoded: "3800030100"},
 		{name: "Probe", value: Measurement{Kind: MeasurementProbe, ID: 1, ProbeMicros: 127, HoldMicros: 128}, encoded: "580004017f8001"},
-		{name: "Reply", value: Measurement{Kind: MeasurementReply, ID: 1, ReceiveMicros: 128,
-			ReplyMicros: 16384, HoldMicros: 16384}, encoded: "a80005018001808001808001"},
-		{name: "RejectedReply", value: Measurement{Kind: MeasurementReply, ID: 1, ReceiveMicros: 128,
-			ReplyMicros: 16384}, encoded: "88000501800180800100"},
-		{name: "ZeroReplyTimestamps", value: Measurement{Kind: MeasurementReply, ID: 1, HoldMicros: 1},
-			encoded: "58000501000001"},
+		{
+			name: "Reply",
+			value: Measurement{
+				Kind:          MeasurementReply,
+				ID:            1,
+				ReceiveMicros: 128,
+				ReplyMicros:   16384,
+				HoldMicros:    16384,
+			},
+			encoded: "a80005018001808001808001",
+		},
+		{
+			name: "RejectedReply",
+			value: Measurement{
+				Kind:          MeasurementReply,
+				ID:            1,
+				ReceiveMicros: 128,
+				ReplyMicros:   16384,
+			},
+			encoded: "88000501800180800100",
+		},
+		{
+			name:    "ZeroReplyTimestamps",
+			value:   Measurement{Kind: MeasurementReply, ID: 1, HoldMicros: 1},
+			encoded: "58000501000001",
+		},
 		{name: "Result", value: Measurement{Kind: MeasurementResult, ID: 128, ReceiveMicros: 16384, Valid: true}, encoded: "780006800101808001"},
 		{name: "ZeroResultTimestamp", value: Measurement{Kind: MeasurementResult, ID: 1, Valid: true}, encoded: "480006010100"},
 		{name: "RejectedResult", value: Measurement{Kind: MeasurementResult, ID: 1}, encoded: "480006010000"},
@@ -112,12 +132,37 @@ func TestMeasurementContentBounds(t *testing.T) {
 		{name: "Request", value: Measurement{Kind: MeasurementRequest}, size: 1},
 		{name: "Begin", value: Measurement{Kind: MeasurementBegin, ID: math.MaxUint64}, size: 11},
 		{name: "Ready", value: Measurement{Kind: MeasurementReady, ID: math.MaxUint64, Accepted: true}, size: 12},
-		{name: "Probe", value: Measurement{Kind: MeasurementProbe, ID: math.MaxUint64,
-			ProbeMicros: math.MaxUint64, HoldMicros: MaxMeasurementHoldMicros}, size: 25},
-		{name: "Reply", value: Measurement{Kind: MeasurementReply, ID: math.MaxUint64,
-			ReceiveMicros: math.MaxUint64, ReplyMicros: math.MaxUint64, HoldMicros: MaxMeasurementHoldMicros}, size: 35},
-		{name: "Result", value: Measurement{Kind: MeasurementResult, ID: math.MaxUint64,
-			ReceiveMicros: math.MaxUint64, Valid: true}, size: 22},
+		{
+			name: "Probe",
+			value: Measurement{
+				Kind:        MeasurementProbe,
+				ID:          math.MaxUint64,
+				ProbeMicros: math.MaxUint64,
+				HoldMicros:  MaxMeasurementHoldMicros,
+			},
+			size: 25,
+		},
+		{
+			name: "Reply",
+			value: Measurement{
+				Kind:          MeasurementReply,
+				ID:            math.MaxUint64,
+				ReceiveMicros: math.MaxUint64,
+				ReplyMicros:   math.MaxUint64,
+				HoldMicros:    MaxMeasurementHoldMicros,
+			},
+			size: 35,
+		},
+		{
+			name: "Result",
+			value: Measurement{
+				Kind:          MeasurementResult,
+				ID:            math.MaxUint64,
+				ReceiveMicros: math.MaxUint64,
+				Valid:         true,
+			},
+			size: 22,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			frame, err := MarshalMeasurement(tt.value)

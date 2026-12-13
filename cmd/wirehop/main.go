@@ -37,9 +37,9 @@ func signalContext(parent context.Context) (context.Context, context.CancelFunc)
 	}
 	go func() {
 		select {
-		case <-signals:
-			stop()
 		case <-ctx.Done():
+			stop()
+		case <-signals:
 			stop()
 		}
 	}()

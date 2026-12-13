@@ -19,32 +19,77 @@ func TestControlFrameWireLayout(t *testing.T) {
 		value   any
 		encoded string
 	}{
-		{name: "SessionCreated", value: SessionCreated{
-			SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: testPathGroupID(3),
-			ReceiveMicros: 128, SendMicros: 16384,
-		}, encoded: "6103" + id1 + secret2 + "038001808001"},
-		{name: "LaneAccepted", value: LaneAccepted{
-			SessionID: testSessionID(1), PathGroupID: testPathGroupID(3), ReceiveMicros: 128, SendMicros: 16384,
-		}, encoded: "6201" + id1 + "038001808001"},
-		{name: "DeliveryReport", value: DeliveryReport{
-			LaneID: testLaneID(1), Generation: 128, DataFrames: 127,
-			PingID: 1, DelayMicros: 16383,
-		}, encoded: "74000180017f01ff7f"},
-		{name: "ClockSync", value: ClockSync{ClientSendMicros: 127, ClientReceiveMicros: 16384},
-			encoded: "45007f808001"},
+		{
+			name: "SessionCreated",
+			value: SessionCreated{
+				SessionID:     testSessionID(1),
+				SessionSecret: testSessionSecret(2),
+				PathGroupID:   testPathGroupID(3),
+				ReceiveMicros: 128,
+				SendMicros:    16384,
+			},
+			encoded: "6103" + id1 + secret2 + "038001808001",
+		},
+		{
+			name: "LaneAccepted",
+			value: LaneAccepted{
+				SessionID:     testSessionID(1),
+				PathGroupID:   testPathGroupID(3),
+				ReceiveMicros: 128,
+				SendMicros:    16384,
+			},
+			encoded: "6201" + id1 + "038001808001",
+		},
+		{
+			name: "DeliveryReport",
+			value: DeliveryReport{
+				LaneID:      testLaneID(1),
+				Generation:  128,
+				DataFrames:  127,
+				PingID:      1,
+				DelayMicros: 16383,
+			},
+			encoded: "74000180017f01ff7f",
+		},
+		{
+			name:    "ClockSync",
+			value:   ClockSync{ClientSendMicros: 127, ClientReceiveMicros: 16384},
+			encoded: "45007f808001",
+		},
 		{name: "Ping", value: TimingPing{ID: 128}, encoded: "26008001"},
-		{name: "Pong", value: TimingPong{ID: 1, ReceiveMicros: 128, SendMicros: 16384},
-			encoded: "6700018001808001"},
-		{name: "LaneAbandon", value: LaneGeneration{LaneID: testLaneID(1), Generation: 128},
-			encoded: "3900018001"},
+		{
+			name:    "Pong",
+			value:   TimingPong{ID: 1, ReceiveMicros: 128, SendMicros: 16384},
+			encoded: "6700018001808001",
+		},
+		{
+			name:    "LaneAbandon",
+			value:   LaneGeneration{LaneID: testLaneID(1), Generation: 128},
+			encoded: "3900018001",
+		},
 		{name: "SessionClose", value: CloseClientShutdown, encoded: "1a0001"},
-		{name: "LaneError", value: ErrorFrame{
-			Code: ErrorProtocolViolation, Class: ErrorLaneRejected, Scope: ErrorScopeLane,
-			LaneID: testLaneID(1), Generation: 128, Diagnostic: "ok",
-		}, encoded: "8b000a02010180016f6b"},
-		{name: "SessionError", value: ErrorFrame{
-			Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeSession, Diagnostic: "bad",
-		}, encoded: "8b000304020000626164"},
+		{
+			name: "LaneError",
+			value: ErrorFrame{
+				Code:       ErrorProtocolViolation,
+				Class:      ErrorLaneRejected,
+				Scope:      ErrorScopeLane,
+				LaneID:     testLaneID(1),
+				Generation: 128,
+				Diagnostic: "ok",
+			},
+			encoded: "8b000a02010180016f6b",
+		},
+		{
+			name: "SessionError",
+			value: ErrorFrame{
+				Code:       ErrorAuthentication,
+				Class:      ErrorSessionRejected,
+				Scope:      ErrorScopeSession,
+				Diagnostic: "bad",
+			},
+			encoded: "8b000304020000626164",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			want, err := hex.DecodeString(tt.encoded)
@@ -133,7 +178,13 @@ func TestTimingFrames(t *testing.T) {
 }
 
 func TestDeliveryReport(t *testing.T) {
-	report := DeliveryReport{LaneID: 1, Generation: 2, DataFrames: 5, PingID: 7, DelayMicros: 25}
+	report := DeliveryReport{
+		LaneID:      1,
+		Generation:  2,
+		DataFrames:  5,
+		PingID:      7,
+		DelayMicros: 25,
+	}
 	frame, err := MarshalDeliveryReport(report)
 	if err != nil {
 		t.Fatal(err)
@@ -148,8 +199,11 @@ func TestDeliveryReport(t *testing.T) {
 
 func TestSessionControlFrames(t *testing.T) {
 	created := SessionCreated{
-		SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: testPathGroupID(3),
-		ReceiveMicros: 100, SendMicros: 110,
+		SessionID:     testSessionID(1),
+		SessionSecret: testSessionSecret(2),
+		PathGroupID:   testPathGroupID(3),
+		ReceiveMicros: 100,
+		SendMicros:    110,
 	}
 	createdFrame, err := MarshalSessionCreated(created)
 	if err != nil {
@@ -160,7 +214,10 @@ func TestSessionControlFrames(t *testing.T) {
 	}
 
 	accepted := LaneAccepted{
-		SessionID: testSessionID(1), PathGroupID: testPathGroupID(3), ReceiveMicros: 100, SendMicros: 110,
+		SessionID:     testSessionID(1),
+		PathGroupID:   testPathGroupID(3),
+		ReceiveMicros: 100,
+		SendMicros:    110,
 	}
 	acceptedFrame, err := MarshalLaneAccepted(accepted)
 	if err != nil {
@@ -190,10 +247,20 @@ func TestSessionControlFrames(t *testing.T) {
 
 func TestErrorFrame(t *testing.T) {
 	for _, want := range []ErrorFrame{
-		{Code: ErrorStaleGeneration, Class: ErrorLaneRejected, Scope: ErrorScopeLane,
-			LaneID: testLaneID(1), Generation: 2, Diagnostic: "stale generation"},
-		{Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeSession,
-			Diagnostic: "authentication failed"},
+		{
+			Code:       ErrorStaleGeneration,
+			Class:      ErrorLaneRejected,
+			Scope:      ErrorScopeLane,
+			LaneID:     testLaneID(1),
+			Generation: 2,
+			Diagnostic: "stale generation",
+		},
+		{
+			Code:       ErrorAuthentication,
+			Class:      ErrorSessionRejected,
+			Scope:      ErrorScopeSession,
+			Diagnostic: "authentication failed",
+		},
 	} {
 		frame, err := MarshalErrorFrame(want)
 		if err != nil {
@@ -247,30 +314,43 @@ func TestControlFrameErrors(t *testing.T) {
 		t.Fatal("ParseSessionClose() succeeded with an unsupported reason")
 	}
 	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeSession, LaneID: testLaneID(1),
+		Code:   ErrorAuthentication,
+		Class:  ErrorSessionRejected,
+		Scope:  ErrorScopeSession,
+		LaneID: testLaneID(1),
 	}); err == nil {
 		t.Fatal("MarshalErrorFrame() accepted lane identity in session scope")
 	}
 	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeLane,
-		LaneID: testLaneID(1), Generation: 1,
+		Code:       ErrorAuthentication,
+		Class:      ErrorSessionRejected,
+		Scope:      ErrorScopeLane,
+		LaneID:     testLaneID(1),
+		Generation: 1,
 	}); err == nil {
 		t.Fatal("MarshalErrorFrame() accepted a session rejection with lane scope")
 	}
 	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeSession,
+		Code:       ErrorAuthentication,
+		Class:      ErrorSessionRejected,
+		Scope:      ErrorScopeSession,
 		Diagnostic: "line one\nline two",
 	}); !errors.Is(err, ErrInvalidControlFrame) {
 		t.Fatalf("MarshalErrorFrame() error = %v for control-byte diagnostic", err)
 	}
 	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code: ErrorClockSkew, Class: ErrorRetryable, Scope: ErrorScopeLane,
-		LaneID: testLaneID(1), Generation: 1,
+		Code:       ErrorClockSkew,
+		Class:      ErrorRetryable,
+		Scope:      ErrorScopeLane,
+		LaneID:     testLaneID(1),
+		Generation: 1,
 	}); !errors.Is(err, ErrInvalidControlFrame) {
 		t.Fatalf("MarshalErrorFrame() error = %v for admission-only clock skew", err)
 	}
 	frame, err := MarshalErrorFrame(ErrorFrame{
-		Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeSession,
+		Code:       ErrorAuthentication,
+		Class:      ErrorSessionRejected,
+		Scope:      ErrorScopeSession,
 		Diagnostic: "authentication failed",
 	})
 	if err != nil {
@@ -300,16 +380,24 @@ func FuzzParseControlFrame(f *testing.F) {
 	add(MarshalClockSync(ClockSync{ClientSendMicros: 1, ClientReceiveMicros: 4}))
 	add(MarshalDeliveryReport(DeliveryReport{LaneID: testLaneID(1), Generation: 1}))
 	add(MarshalSessionCreated(SessionCreated{
-		SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: testPathGroupID(3),
-		ReceiveMicros: 1, SendMicros: 2,
+		SessionID:     testSessionID(1),
+		SessionSecret: testSessionSecret(2),
+		PathGroupID:   testPathGroupID(3),
+		ReceiveMicros: 1,
+		SendMicros:    2,
 	}))
 	add(MarshalLaneAccepted(LaneAccepted{
-		SessionID: testSessionID(1), PathGroupID: testPathGroupID(3), ReceiveMicros: 1, SendMicros: 2,
+		SessionID:     testSessionID(1),
+		PathGroupID:   testPathGroupID(3),
+		ReceiveMicros: 1,
+		SendMicros:    2,
 	}))
 	add(MarshalSessionClose(CloseClientShutdown))
 	add(MarshalLaneAbandon(LaneGeneration{LaneID: testLaneID(1), Generation: 1}))
 	add(MarshalErrorFrame(ErrorFrame{
-		Code: ErrorAuthentication, Class: ErrorSessionRejected, Scope: ErrorScopeSession,
+		Code:  ErrorAuthentication,
+		Class: ErrorSessionRejected,
+		Scope: ErrorScopeSession,
 	}))
 	f.Fuzz(func(t *testing.T, frameType uint8, payload []byte) {
 		frame := Frame{Type: FrameType(frameType), Payload: payload}
@@ -387,32 +475,79 @@ func TestControlIntegerBoundaries(t *testing.T) {
 		size    int
 		prefix  int
 	}{
-		{name: "Ping", marshal: func() (Frame, error) { return MarshalTimingPing(TimingPing{ID: maximum}) },
-			parse: func(f Frame) error { _, err := ParseTimingPing(f); return err }, size: 10},
-		{name: "Pong", marshal: func() (Frame, error) {
-			return MarshalTimingPong(TimingPong{ID: maximum, ReceiveMicros: maximum, SendMicros: maximum})
+		{
+			name:    "Ping",
+			marshal: func() (Frame, error) { return MarshalTimingPing(TimingPing{ID: maximum}) },
+			parse:   func(f Frame) error { _, err := ParseTimingPing(f); return err },
+			size:    10,
 		},
-			parse: func(f Frame) error { _, err := ParseTimingPong(f); return err }, size: 30},
-		{name: "ClockSync", marshal: func() (Frame, error) {
-			return MarshalClockSync(ClockSync{ClientSendMicros: maximum, ClientReceiveMicros: maximum})
+		{
+			name: "Pong",
+			marshal: func() (Frame, error) {
+				return MarshalTimingPong(TimingPong{ID: maximum, ReceiveMicros: maximum, SendMicros: maximum})
+			},
+			parse: func(f Frame) error { _, err := ParseTimingPong(f); return err },
+			size:  30,
 		},
-			parse: func(f Frame) error { _, err := ParseClockSync(f); return err }, size: 20},
-		{name: "DeliveryReport", marshal: func() (Frame, error) {
-			return MarshalDeliveryReport(DeliveryReport{LaneID: LaneID(maximum), Generation: maximum, DataFrames: maximum, PingID: maximum, DelayMicros: maximum})
+		{
+			name: "ClockSync",
+			marshal: func() (Frame, error) {
+				return MarshalClockSync(ClockSync{ClientSendMicros: maximum, ClientReceiveMicros: maximum})
+			},
+			parse: func(f Frame) error { _, err := ParseClockSync(f); return err },
+			size:  20,
 		},
-			parse: func(f Frame) error { _, err := ParseDeliveryReport(f); return err }, size: 50},
-		{name: "SessionCreated", marshal: func() (Frame, error) {
-			return MarshalSessionCreated(SessionCreated{SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: PathGroupID(maximum), ReceiveMicros: maximum, SendMicros: maximum})
+		{
+			name: "DeliveryReport",
+			marshal: func() (Frame, error) {
+				return MarshalDeliveryReport(DeliveryReport{
+					LaneID:      LaneID(maximum),
+					Generation:  maximum,
+					DataFrames:  maximum,
+					PingID:      maximum,
+					DelayMicros: maximum,
+				})
+			},
+			parse: func(f Frame) error { _, err := ParseDeliveryReport(f); return err },
+			size:  50,
 		},
-			parse: func(f Frame) error { _, err := ParseSessionCreated(f); return err }, size: 78, prefix: 48},
-		{name: "LaneAccepted", marshal: func() (Frame, error) {
-			return MarshalLaneAccepted(LaneAccepted{SessionID: testSessionID(1), PathGroupID: PathGroupID(maximum), ReceiveMicros: maximum, SendMicros: maximum})
+		{
+			name: "SessionCreated",
+			marshal: func() (Frame, error) {
+				return MarshalSessionCreated(SessionCreated{
+					SessionID:     testSessionID(1),
+					SessionSecret: testSessionSecret(2),
+					PathGroupID:   PathGroupID(maximum),
+					ReceiveMicros: maximum,
+					SendMicros:    maximum,
+				})
+			},
+			parse:  func(f Frame) error { _, err := ParseSessionCreated(f); return err },
+			size:   78,
+			prefix: 48,
 		},
-			parse: func(f Frame) error { _, err := ParseLaneAccepted(f); return err }, size: 46, prefix: 16},
-		{name: "LaneAbandon", marshal: func() (Frame, error) {
-			return MarshalLaneAbandon(LaneGeneration{LaneID: LaneID(maximum), Generation: maximum})
+		{
+			name: "LaneAccepted",
+			marshal: func() (Frame, error) {
+				return MarshalLaneAccepted(LaneAccepted{
+					SessionID:     testSessionID(1),
+					PathGroupID:   PathGroupID(maximum),
+					ReceiveMicros: maximum,
+					SendMicros:    maximum,
+				})
+			},
+			parse:  func(f Frame) error { _, err := ParseLaneAccepted(f); return err },
+			size:   46,
+			prefix: 16,
 		},
-			parse: func(f Frame) error { _, err := ParseLaneAbandon(f); return err }, size: 20},
+		{
+			name: "LaneAbandon",
+			marshal: func() (Frame, error) {
+				return MarshalLaneAbandon(LaneGeneration{LaneID: LaneID(maximum), Generation: maximum})
+			},
+			parse: func(f Frame) error { _, err := ParseLaneAbandon(f); return err },
+			size:  20,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			frame, err := tt.marshal()
@@ -446,8 +581,14 @@ func TestControlIntegerBoundaries(t *testing.T) {
 }
 
 func TestErrorFrameCanonicalFields(t *testing.T) {
-	frame, err := MarshalErrorFrame(ErrorFrame{Code: ErrorProtocolViolation, Class: ErrorLaneRejected, Scope: ErrorScopeLane,
-		LaneID: testLaneID(1), Generation: math.MaxUint64, Diagnostic: string(bytes.Repeat([]byte{'a'}, MaxDiagnosticSize))})
+	frame, err := MarshalErrorFrame(ErrorFrame{
+		Code:       ErrorProtocolViolation,
+		Class:      ErrorLaneRejected,
+		Scope:      ErrorScopeLane,
+		LaneID:     testLaneID(1),
+		Generation: math.MaxUint64,
+		Diagnostic: string(bytes.Repeat([]byte{'a'}, MaxDiagnosticSize)),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ const (
 
 	// minimumTransportQueueBytes bounds startup queueing independently from committed feedback credit.
 	minimumTransportQueueBytes = 16 * 1024
+
 	// transportQueueHorizon limits ordinary queued admission independently from committed feedback credit.
 	transportQueueHorizon = 50 * time.Millisecond
 
@@ -25,14 +26,19 @@ const (
 
 	// transportProbeInterval bounds redundant discovery traffic on established paths.
 	transportProbeInterval = 30 * time.Second
+
 	// minimumTransportProbeDuration lets a high-delay path grow beyond its initial flight.
 	minimumTransportProbeDuration = 4 * time.Second
+
 	// maximumTransportProbeDuration bounds discovery on very high-delay paths.
 	maximumTransportProbeDuration = 8 * time.Second
+
 	// baseTransportProbeBytes bounds discovery unless one path receives an incumbent-sized capacity sample.
 	baseTransportProbeBytes = 2 * 1024 * 1024
+
 	// minimumTransportHoldDuration prevents repeated primary changes while the inner flow adjusts to a new RTT.
 	minimumTransportHoldDuration = 2 * time.Second
+
 	// maximumTransportHoldDuration bounds primary hysteresis on very high-delay paths.
 	maximumTransportHoldDuration = 8 * time.Second
 )
@@ -156,8 +162,8 @@ func (s *Scheduler) recordTransportDemand(frameBytes uint64, now time.Time) {
 	s.lastTransportAt = now
 }
 
-// canRefreshTransportProbe avoids spending a new discovery period on isolated traffic.
-// A blocked packet signals pressure even if a slow primary cannot fill one queue budget in a second.
+// canRefreshTransportProbe avoids spending a new discovery period on isolated traffic. A blocked packet signals
+// pressure even if a slow primary cannot fill one queue budget in a second.
 func (s *Scheduler) canRefreshTransportProbe(primary *scheduledLane, now time.Time, reserveBytes uint64) bool {
 	if s.lastTransportAt.IsZero() || now.Sub(s.lastTransportAt) > transportDemandInterval {
 		return false
@@ -323,8 +329,8 @@ func probeLaneBefore(candidate, current *scheduledLane, cursor protocol.LaneID) 
 	return left < right
 }
 
-// transportProbeByteBudget funds four feedback cycles at the incumbent's promotion threshold.
-// The startup allowance remains available for small stores, while large samples never exceed one hard store capacity.
+// transportProbeByteBudget funds four feedback cycles at the incumbent's promotion threshold. The startup allowance
+// remains available for small stores, while large samples never exceed one hard store capacity.
 func (l *scheduledLane) transportProbeByteBudget(primary *scheduledLane) uint64 {
 	if primary == nil {
 		return baseTransportProbeBytes
@@ -338,8 +344,8 @@ func (l *scheduledLane) transportProbeByteBudget(primary *scheduledLane) uint64 
 	return min(maximum, max(uint64(baseTransportProbeBytes), rate*horizon/1_000_000))
 }
 
-// probeRepresentatives selects one lane per group to govern fresh discovery.
-// The caller must clear the returned map after use.
+// probeRepresentatives selects one lane per group to govern fresh discovery. The caller must clear the returned map
+// after use.
 func (s *Scheduler) probeRepresentatives(lanes map[protocol.LaneID]*scheduledLane, preferred protocol.LaneID,
 	now time.Time) map[protocol.PathGroupID]*scheduledLane {
 	if s.probeGroups == nil {
@@ -441,8 +447,8 @@ func (l *scheduledLane) deliveryWindowBytes() uint64 {
 	return l.windowBytes(l.deliveryWindowHorizonMicros())
 }
 
-// drainWindowBytes allows the finite accepted cut to drain using the observed feedback cycle without validating it.
-// New admission stays paused, the ordinary propagation floor is unchanged, and all retention limits still apply.
+// drainWindowBytes allows the finite accepted cut to drain using the observed feedback cycle without validating it. New
+// admission stays paused, the ordinary propagation floor is unchanged, and all retention limits still apply.
 func (l *scheduledLane) drainWindowBytes() uint64 {
 	cycle := l.deliveryFeedbackCycleMicros(max(l.minimumRTTMicros, l.rttMicros, l.latestRTTMicros))
 	horizon := uint64(math.MaxUint64)

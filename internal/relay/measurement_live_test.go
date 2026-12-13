@@ -84,7 +84,11 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				t.Fatal(err)
 			}
 			start(func() error { return e.scheduler.Run(ctx) })
-			receiver, err := NewReceiver(ReceiverConfig{Endpoint: e.udp, Clock: clock, DeduplicationSize: 64})
+			receiver, err := NewReceiver(ReceiverConfig{
+				Endpoint:          e.udp,
+				Clock:             clock,
+				DeduplicationSize: 64,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,13 +96,21 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 			for index, connection := range connections {
 				e.stores[index] = newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 2 << 20}, now)
 				e.carriers[index] = &measurementLiveCarrier{
-					Conn: carrier.NewStreamConn(measurementLiveConnection{Conn: connection}), stores: &e.stores,
+					Conn:   carrier.NewStreamConn(measurementLiveConnection{Conn: connection}),
+					stores: &e.stores,
 				}
 				laneContext, stopLane := context.WithCancel(ctx)
 				e.lanes[index], err = NewLane(LaneConfig{
-					Carrier: e.carriers[index], Receiver: receiver, Store: e.stores[index], Clock: clock,
-					Observer: e.scheduler, LaneID: protocol.LaneID(index + 1), Generation: 1,
-					ReportInterval: time.Millisecond, PingInterval: time.Hour, PingTimeout: 2 * time.Hour,
+					Carrier:        e.carriers[index],
+					Receiver:       receiver,
+					Store:          e.stores[index],
+					Clock:          clock,
+					Observer:       e.scheduler,
+					LaneID:         protocol.LaneID(index + 1),
+					Generation:     1,
+					ReportInterval: time.Millisecond,
+					PingInterval:   time.Hour,
+					PingTimeout:    2 * time.Hour,
 				})
 				if err != nil {
 					stopLane()
@@ -106,11 +118,17 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				}
 				lane := e.lanes[index]
 				if err := e.scheduler.Register(ctx, LaneRegistration{
-					LaneID: lane.laneID, Generation: 1, PathGroupID: 1, Store: lane.store,
-					InitialTiming: &initialTiming, Abandon: stopLane, SendControl: lane.SendControl,
-					ValidatePingProgress: lane.ValidatePingProgress, SendDeliveryReport: lane.SendDeliveryReport,
-					SendMeasurement:      lane.SendMeasurement,
+					LaneID:               lane.laneID,
+					Generation:           1,
+					PathGroupID:          1,
+					Store:                lane.store,
+					Abandon:              stopLane,
+					SendControl:          lane.SendControl,
+					ValidatePingProgress: lane.ValidatePingProgress,
+					SendDeliveryReport:   lane.SendDeliveryReport,
 					MeasurementInitiator: client,
+					SendMeasurement:      lane.SendMeasurement,
+					InitialTiming:        &initialTiming,
 				}); err != nil {
 					stopLane()
 					t.Fatal(err)
@@ -126,7 +144,8 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 		for _, e := range endpoints {
 			for _, store := range e.stores {
 				if err := store.push(retainedTransmission{
-					deadlineMicros: clock.NowMicros() + 1_000_000, packet: datagram.Packet{Payload: probePadding[:]},
+					deadlineMicros: clock.NowMicros() + 1_000_000,
+					packet:         datagram.Packet{Payload: probePadding[:]},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -185,8 +204,11 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				want   []protocol.MeasurementKind
 				server bool
 			}{
-				{stream: client.carriers[index], want: []protocol.MeasurementKind{
-					protocol.MeasurementBegin, protocol.MeasurementProbe, protocol.MeasurementResult}},
+				{
+					stream: client.carriers[index],
+					want: []protocol.MeasurementKind{
+						protocol.MeasurementBegin, protocol.MeasurementProbe, protocol.MeasurementResult},
+				},
 				{stream: server.carriers[index], want: []protocol.MeasurementKind{protocol.MeasurementReply}, server: true},
 			} {
 				phases := check.stream.observed()
@@ -219,8 +241,9 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 			payload := append(relayWireGuardPacket(wgpacket.TransportData), make([]byte, 16)...)
 			payload[4] = byte(endpointIndex + 1)
 			if err := e.ingress.Push(packetqueue.Item[Packet]{
-				Value: newPacket(datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}),
-				Size:  len(payload), Deadline: now().Add(time.Second),
+				Value:    newPacket(datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}),
+				Size:     len(payload),
+				Deadline: now().Add(time.Second),
 			}); err != nil {
 				t.Fatal(err)
 			}

@@ -512,9 +512,14 @@ func TestCandidateLanesJoinConcurrently(t *testing.T) {
 		sessionID := protocol.SessionID{1}
 		sessionSecret := protocol.SessionSecret{1}
 		response := protocol.ServerHello{
-			Result: protocol.ServerSessionCreated, RequestNonce: creator.hello.Nonce,
-			ServerUnixSeconds: time.Now().Unix(), SessionID: sessionID, SessionSecret: sessionSecret,
-			PathGroupID: creator.hello.PathGroupID, ReceiveMicros: 1, SendMicros: 1,
+			Result:            protocol.ServerSessionCreated,
+			RequestNonce:      creator.hello.Nonce,
+			ServerUnixSeconds: time.Now().Unix(),
+			SessionID:         sessionID,
+			SessionSecret:     sessionSecret,
+			PathGroupID:       creator.hello.PathGroupID,
+			ReceiveMicros:     1,
+			SendMicros:        1,
 		}
 		if err := protocol.SignServerHello(&response, token); err != nil {
 			result <- err
@@ -922,10 +927,13 @@ func TestRetryableCreationRejectionOutlivesSessionAttemptTimeout(t *testing.T) {
 			if readErr == nil {
 				attempts.Add(1)
 				response := protocol.ServerHello{
-					Result: protocol.ServerRejected, RequestNonce: hello.Nonce,
-					ServerUnixSeconds: time.Now().Unix(), ErrorCode: protocol.ErrorUnavailable,
-					ErrorClass: protocol.ErrorRetryable, ErrorScope: protocol.ErrorScopeSession,
-					Diagnostic: "temporarily unavailable",
+					Result:            protocol.ServerRejected,
+					RequestNonce:      hello.Nonce,
+					ServerUnixSeconds: time.Now().Unix(),
+					ErrorCode:         protocol.ErrorUnavailable,
+					ErrorClass:        protocol.ErrorRetryable,
+					ErrorScope:        protocol.ErrorScopeSession,
+					Diagnostic:        "temporarily unavailable",
 				}
 				if protocol.SignServerHello(&response, token) == nil {
 					protocol.WriteServerHello(connection, response)
@@ -1054,9 +1062,13 @@ func rejectExpiredSession(t *testing.T, listener *net.TCPListener, session proto
 		t.Fatal("client did not attempt to join the expired session")
 	}
 	response := protocol.ServerHello{
-		Result: protocol.ServerRejected, RequestNonce: hello.Nonce, ServerUnixSeconds: time.Now().Unix(),
-		ErrorCode: protocol.ErrorSessionNotFound, ErrorClass: protocol.ErrorSessionGone,
-		ErrorScope: protocol.ErrorScopeSession, Diagnostic: "session is not available",
+		Result:            protocol.ServerRejected,
+		RequestNonce:      hello.Nonce,
+		ServerUnixSeconds: time.Now().Unix(),
+		ErrorCode:         protocol.ErrorSessionNotFound,
+		ErrorClass:        protocol.ErrorSessionGone,
+		ErrorScope:        protocol.ErrorScopeSession,
+		Diagnostic:        "session is not available",
 	}
 	if err := protocol.SignServerHello(&response, token); err != nil {
 		t.Fatal(err)
@@ -1157,10 +1169,13 @@ func clientConfig(t testing.TB, laneURL string, target netip.AddrPort, token []b
 		t.Fatal(err)
 	}
 	return client.Config{
-		Lanes: parseLaneSpecs(t, laneURL), Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		Target: endpoint, Token: token,
-		TLSConfig:        tlsConfig,
-		HandshakeTimeout: time.Second, IngressLimits: packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
+		Lanes:               parseLaneSpecs(t, laneURL),
+		Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:              endpoint,
+		Token:               token,
+		TLSConfig:           tlsConfig,
+		HandshakeTimeout:    time.Second,
+		IngressLimits:       packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
 		LaneLimits:          packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
 		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
 		DeduplicationWindow: 1024,
@@ -1204,13 +1219,20 @@ func serverConfig(t testing.TB, token []byte, targets []netip.AddrPort) server.C
 		t.Fatal(err)
 	}
 	return server.Config{
-		Token: token, Targets: allowlist, AuthenticationSkew: time.Minute, HandshakeTimeout: time.Second,
-		ReplayEntries: 1024, MaxSessions: 64, MaxLanesPerSession: 8, MaxPendingAdmissions: 1,
-		ReconnectGrace: time.Second, IngressLimits: packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
-		LaneLimits:          packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
-		RetentionLimits:     retention.Limits{Packets: 1024, Bytes: 4 * 1024 * 1024},
-		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
-		DeduplicationWindow: 1024,
+		Token:                token,
+		Targets:              allowlist,
+		AuthenticationSkew:   time.Minute,
+		HandshakeTimeout:     time.Second,
+		ReplayEntries:        1024,
+		MaxSessions:          64,
+		MaxLanesPerSession:   8,
+		MaxPendingAdmissions: 1,
+		ReconnectGrace:       time.Second,
+		IngressLimits:        packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
+		LaneLimits:           packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
+		RetentionLimits:      retention.Limits{Packets: 1024, Bytes: 4 * 1024 * 1024},
+		Deadlines:            relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:  1024,
 	}
 }
 

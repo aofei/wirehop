@@ -37,6 +37,7 @@ const (
 var (
 	// ErrInvalidWebSocketMessage indicates a non-binary, empty, or structurally incomplete carrier message.
 	ErrInvalidWebSocketMessage = errors.New("invalid WebSocket carrier message")
+
 	// ErrWebSocketMessageTooLarge indicates an outbound carrier batch above the peer's exact read limit.
 	ErrWebSocketMessageTooLarge = errors.New("WebSocket carrier message too large")
 )
@@ -194,8 +195,10 @@ func (r *webSocketMessageReader) Read(buffer []byte) (int, error) {
 func newWebSocketConn(connection *websocket.Conn, networkConnection net.Conn, deadline *webSocketDeadline) *WebSocketConn {
 	connection.SetReadLimit(WebSocketReadLimit)
 	return &WebSocketConn{
-		conn: connection, networkConnection: networkConnection, deadline: deadline,
-		messageReader: bufio.NewReaderSize(nil, streamReadBufferSize),
+		conn:              connection,
+		networkConnection: networkConnection,
+		messageReader:     bufio.NewReaderSize(nil, streamReadBufferSize),
+		deadline:          deadline,
 	}
 }
 
@@ -534,8 +537,8 @@ func (c *StreamConn) writeDataBatch(ctx context.Context, data []protocol.Data, d
 	return c.writeLocked(deadline, encoded)
 }
 
-// encodeDataBatch borrows a shared encoding for zero-filled probes and uses private storage for other data.
-// The caller holds the connection's write lock until the carrier finishes reading the returned bytes.
+// encodeDataBatch borrows a shared encoding for zero-filled probes and uses private storage for other data. The caller
+// holds the connection's write lock until the carrier finishes reading the returned bytes.
 func encodeDataBatch(buffer *[]byte, data []protocol.Data) ([]byte, error) {
 	if len(data) > 1 && len(data) <= MaximumBatchFrames && data[0].PacketID == 0 && zeroProbeBatch(data) {
 		return encodedProbes()[:len(data)*protocol.ProbeFrameSize], nil

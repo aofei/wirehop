@@ -70,8 +70,9 @@ func TestTransmissionStoreValidation(t *testing.T) {
 	for _, transmission := range []retainedTransmission{
 		{},
 		{
-			packetID: valid.packetID, deadlineMicros: valid.deadlineMicros,
-			packet: datagram.Packet{Kind: wgpacket.HandshakeInitiation, Payload: valid.packet.Payload},
+			packetID:       valid.packetID,
+			deadlineMicros: valid.deadlineMicros,
+			packet:         datagram.Packet{Kind: wgpacket.HandshakeInitiation, Payload: valid.packet.Payload},
 		},
 		migratedControl,
 	} {
@@ -503,6 +504,7 @@ func testTransmissionStoreSentPayloadExpiryAfterCompaction(t *testing.T) {
 
 func TestTransmissionStoreSentPayloadExpiry(t *testing.T) {
 	t.Run("AfterCompaction", testTransmissionStoreSentPayloadExpiryAfterCompaction)
+
 	t.Run("LateFeedbackAtCounterLimits", testTransmissionStoreSentPayloadExpiryLateFeedbackAtCounterLimits)
 	for _, acknowledge := range []bool{false, true} {
 		name := "Drain"
@@ -525,7 +527,10 @@ func TestTransmissionStoreSentPayloadExpiry(t *testing.T) {
 				deadline := now.Add(time.Duration(3-index) * time.Second)
 				var transmission retainedTransmission
 				if kind == wgpacket.NonWireGuard {
-					transmission = retainedTransmission{deadlineMicros: uint64(deadline.UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]}}
+					transmission = retainedTransmission{
+						deadlineMicros: uint64(deadline.UnixMicro()),
+						packet:         datagram.Packet{Payload: probePadding[:]},
+					}
 				} else {
 					transmission = schedulerTransmission(uint64(index+1), kind, deadline)
 				}
@@ -705,7 +710,8 @@ func TestTransmissionStoreReclaimsExpiredAggregateCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	store, err := NewTransmissionStoreWithBudget(packetqueue.Limits{
-		Packets: 4, Bytes: int(4 * expired.size),
+		Packets: 4,
+		Bytes:   int(4 * expired.size),
 	}, budget, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
@@ -979,7 +985,8 @@ func TestTransmissionStoreReclaimsExpiredLocalCapacity(t *testing.T) {
 	expired := schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Millisecond))
 	live := schedulerTransmission(2, wgpacket.TransportData, now.Add(time.Second))
 	store := newTestStore(t, packetqueue.Limits{
-		Packets: 2, Bytes: int(expired.size + live.size),
+		Packets: 2,
+		Bytes:   int(expired.size + live.size),
 	}, func() time.Time { return now })
 	if err := store.push(expired); err != nil {
 		t.Fatal(err)
@@ -1240,7 +1247,8 @@ func TestTransmissionDequeDiscardPrefix(t *testing.T) {
 			backing := make([]retainedTransmission, tt.total)
 			for index := range backing {
 				backing[index] = retainedTransmission{
-					size: uint32(index + 1), packet: datagram.Packet{Payload: []byte{byte(index)}},
+					packet: datagram.Packet{Payload: []byte{byte(index)}},
+					size:   uint32(index + 1),
 				}
 			}
 			deque := transmissionDeque{items: backing}
@@ -1265,7 +1273,11 @@ func TestTransmissionDequeDiscardPrefix(t *testing.T) {
 func TestTransmissionDequeRemoveExpired(t *testing.T) {
 	var deque transmissionDeque
 	for index, deadline := range []uint64{1, 5, 2, 4, 3, 5} {
-		deque.push(retainedTransmission{packetID: uint64(index + 1), deadlineMicros: deadline, size: uint32(index + 1)})
+		deque.push(retainedTransmission{
+			packetID:       uint64(index + 1),
+			deadlineMicros: deadline,
+			size:           uint32(index + 1),
+		})
 	}
 	deque.pop()
 	for _, tt := range []struct {
@@ -1481,7 +1493,10 @@ func testTransmissionStoreStateMachine(t *testing.T, limits packetqueue.Limits, 
 			deadline := now.Add(time.Duration(next()%20+1) * time.Millisecond)
 			transmission := schedulerTransmission(packetID, kind, deadline)
 			if probes && next()%3 == 0 {
-				transmission = retainedTransmission{deadlineMicros: uint64(deadline.UnixMicro()), packet: datagram.Packet{Payload: padding}}
+				transmission = retainedTransmission{
+					deadlineMicros: uint64(deadline.UnixMicro()),
+					packet:         datagram.Packet{Payload: padding},
+				}
 			}
 			err := store.push(transmission)
 			if err != nil && !errors.Is(err, packetqueue.ErrFull) {

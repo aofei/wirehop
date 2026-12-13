@@ -258,6 +258,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("HintsDoNotPause", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server := newMeasurementFixture(t, false, 1)
@@ -277,6 +278,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("DuplicateBeginNeverExtendsDeadline", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server := newMeasurementFixture(t, false, 1)
@@ -300,6 +302,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("RevokedReadyPromiseSurvivesTargetLoss", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server := newMeasurementFixture(t, false, 1)
@@ -470,15 +473,22 @@ func (frame measurementTransmission) deliver(t *testing.T, destination *measurem
 func newMeasurementFixture(t *testing.T, client bool, count int) *measurementFixture {
 	t.Helper()
 	ingress, scheduler := feedbackScheduler(t)
-	f := &measurementFixture{scheduler: scheduler, target: protocol.LaneGeneration{LaneID: 1, Generation: 1},
-		lanes: map[protocol.LaneID]*scheduledLane{}, writes: make(chan measurementQueued, 64)}
+	f := &measurementFixture{
+		scheduler: scheduler,
+		lanes:     map[protocol.LaneID]*scheduledLane{},
+		target:    protocol.LaneGeneration{LaneID: 1, Generation: 1},
+		writes:    make(chan measurementQueued, 64),
+	}
 	for id := byte(1); int(id) <= count; id++ {
 		lane := schedulerLane(t, id, id, 10_000, 1_000_000)
 		lane.minimumRTTMicros = 10_000
 		lane.registration.MeasurementInitiator = client
 		lane.registration.SendMeasurement = func(request MeasurementWrite) bool {
 			select {
-			case f.writes <- measurementQueued{source: protocol.LaneGeneration{LaneID: protocol.LaneID(id), Generation: 1}, request: request}:
+			case f.writes <- measurementQueued{
+				source:  protocol.LaneGeneration{LaneID: protocol.LaneID(id), Generation: 1},
+				request: request,
+			}:
 				return true
 			default:
 				return false
@@ -890,8 +900,14 @@ func TestMeasurementCoordinatorRejectsDuplicateCurrentPhases(t *testing.T) {
 				client := newMeasurementFixture(t, true, 1)
 				server := newMeasurementFixture(t, false, 1)
 				prepareMeasurement(t, client, server)
-				frame := measurementTransmission{source: client.target,
-					value: protocol.Measurement{Kind: protocol.MeasurementReady, ID: client.scheduler.measurements.active.id, Accepted: true}}
+				frame := measurementTransmission{
+					value: protocol.Measurement{
+						Kind:     protocol.MeasurementReady,
+						ID:       client.scheduler.measurements.active.id,
+						Accepted: true,
+					},
+					source: client.target,
+				}
 				destination := client
 				if tt.kind >= protocol.MeasurementProbe {
 					frame = client.write(t, 100)

@@ -21,7 +21,11 @@ func TestClassifyLaneFailure(t *testing.T) {
 		{name: "ConnectionTimeout", errno: windows.WSAETIMEDOUT, want: failureRetry},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			socketError := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", tt.errno)}
+			socketError := &net.OpError{
+				Op:  "dial",
+				Net: "tcp",
+				Err: os.NewSyscallError("connect", tt.errno),
+			}
 			want := tt.want
 			for _, tt := range []struct {
 				name string

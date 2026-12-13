@@ -19,8 +19,8 @@ type transportQueueControl struct {
 }
 
 // drop distinguishes sustained queue delay from a burst using a CoDel-style interval and inverse-square-root control.
-// The target permits feedback-paced bursts. The interval covers a complete feedback flight, two operating RTTs,
-// and two serialization allowances.
+// The target permits feedback-paced bursts. The interval covers a complete feedback flight, two operating RTTs, and two
+// serialization allowances.
 func (q *transportQueueControl) drop(now time.Time, queuedMicros uint64, backlog func() int, frameBytes uint64,
 	lane *scheduledLane) bool {
 	identity := protocol.LaneGeneration{LaneID: lane.registration.LaneID, Generation: lane.registration.Generation}

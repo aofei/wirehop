@@ -26,8 +26,12 @@ func TestLaneProgressStallMicrosRecentRTT(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
-			lane := &scheduledLane{rttMicros: 150_000, latestRTTMicros: tt.latest,
-				deliveryRate: 1_000_000, lastProgressAt: now}
+			lane := &scheduledLane{
+				rttMicros:       150_000,
+				latestRTTMicros: tt.latest,
+				deliveryRate:    1_000_000,
+				lastProgressAt:  now,
+			}
 			if got := laneProgressStallMicros(lane, now.Add(tt.elapsed), now, 1200); got != tt.want {
 				t.Fatalf("laneProgressStallMicros() = %d, want %d with latest RTT %d", got, tt.want, tt.latest)
 			}

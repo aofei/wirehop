@@ -96,8 +96,8 @@ func runFlow(ctx context.Context, directory, role string, arguments []string) er
 	return errors.Join(runError, writeError)
 }
 
-// collect records event receipt separately from the producer's measurement origin.
-// Producer errors remain visible when subsequent event decoding or validation also fails.
+// collect records event receipt separately from the producer's measurement origin. Producer errors remain visible when
+// subsequent event decoding or validation also fails.
 func collect(reader io.Reader, directory, role string, now func() (float64, error)) (result streamResult, failure error) {
 	defer func() {
 		if result.Error != "" {
@@ -130,7 +130,10 @@ func collect(reader io.Reader, directory, role string, now func() (float64, erro
 		if err := encoder.Encode(struct {
 			Received float64 `json:"received_boottime"`
 			streamEvent
-		}{Received: at, streamEvent: event}); err != nil {
+		}{
+			Received:    at,
+			streamEvent: event,
+		}); err != nil {
 			return result, err
 		}
 		data := bytes.TrimSpace(event.Data)

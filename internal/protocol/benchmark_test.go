@@ -45,18 +45,54 @@ func BenchmarkServerHelloEncoding(b *testing.B) {
 		name  string
 		hello ServerHello
 	}{
-		{name: "Created", hello: ServerHello{Result: ServerSessionCreated, RequestNonce: testNonce(1),
-			ServerUnixSeconds: 1_700_000_000, SessionID: testSessionID(1), SessionSecret: testSessionSecret(1),
-			PathGroupID: 1, ReceiveMicros: 100, SendMicros: 110}},
-		{name: "Accepted", hello: ServerHello{Result: ServerLaneAccepted, RequestNonce: testNonce(1),
-			ServerUnixSeconds: 1_700_000_000, SessionID: testSessionID(1), PathGroupID: 1,
-			ReceiveMicros: 100, SendMicros: 110}},
-		{name: "Rejected", hello: ServerHello{Result: ServerRejected, RequestNonce: testNonce(1),
-			ServerUnixSeconds: 1_700_000_000, ErrorCode: ErrorUnavailable, ErrorClass: ErrorRetryable,
-			ErrorScope: ErrorScopeSession}},
-		{name: "MaximumDiagnostic", hello: ServerHello{Result: ServerRejected, RequestNonce: testNonce(1),
-			ServerUnixSeconds: 1_700_000_000, ErrorCode: ErrorUnavailable, ErrorClass: ErrorRetryable,
-			ErrorScope: ErrorScopeSession, Diagnostic: strings.Repeat("x", MaxDiagnosticSize)}},
+		{
+			name: "Created",
+			hello: ServerHello{
+				Result:            ServerSessionCreated,
+				RequestNonce:      testNonce(1),
+				ServerUnixSeconds: 1_700_000_000,
+				SessionID:         testSessionID(1),
+				SessionSecret:     testSessionSecret(1),
+				PathGroupID:       1,
+				ReceiveMicros:     100,
+				SendMicros:        110,
+			},
+		},
+		{
+			name: "Accepted",
+			hello: ServerHello{
+				Result:            ServerLaneAccepted,
+				RequestNonce:      testNonce(1),
+				ServerUnixSeconds: 1_700_000_000,
+				SessionID:         testSessionID(1),
+				PathGroupID:       1,
+				ReceiveMicros:     100,
+				SendMicros:        110,
+			},
+		},
+		{
+			name: "Rejected",
+			hello: ServerHello{
+				Result:            ServerRejected,
+				RequestNonce:      testNonce(1),
+				ServerUnixSeconds: 1_700_000_000,
+				ErrorCode:         ErrorUnavailable,
+				ErrorClass:        ErrorRetryable,
+				ErrorScope:        ErrorScopeSession,
+			},
+		},
+		{
+			name: "MaximumDiagnostic",
+			hello: ServerHello{
+				Result:            ServerRejected,
+				RequestNonce:      testNonce(1),
+				ServerUnixSeconds: 1_700_000_000,
+				ErrorCode:         ErrorUnavailable,
+				ErrorClass:        ErrorRetryable,
+				ErrorScope:        ErrorScopeSession,
+				Diagnostic:        strings.Repeat("x", MaxDiagnosticSize),
+			},
+		},
 	} {
 		b.Run(tt.name, func(b *testing.B) {
 			key := []byte("benchmark authentication key")
@@ -78,7 +114,9 @@ func BenchmarkServerHelloEncoding(b *testing.B) {
 
 func BenchmarkDataEncoding(b *testing.B) {
 	data := Data{
-		PacketID: 1, DeadlineMicros: 1, Payload: make([]byte, 1420),
+		PacketID:       1,
+		DeadlineMicros: 1,
+		Payload:        make([]byte, 1420),
 	}
 	b.Run("Direct", func(b *testing.B) {
 		b.ReportAllocs()
@@ -91,6 +129,7 @@ func BenchmarkDataEncoding(b *testing.B) {
 			benchmarkEncodingSink = encoded
 		}
 	})
+
 	b.Run("Generic", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetBytes(int64(len(data.Payload)))
@@ -184,7 +223,9 @@ func BenchmarkReadBufferedFrame(b *testing.B) {
 
 func BenchmarkDataBatchEncoding(b *testing.B) {
 	data := Data{
-		PacketID: 1, DeadlineMicros: 1, Payload: make([]byte, 1420),
+		PacketID:       1,
+		DeadlineMicros: 1,
+		Payload:        make([]byte, 1420),
 	}
 	b.ReportAllocs()
 	b.SetBytes(int64(len(data.Payload) * 8))

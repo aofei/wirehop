@@ -44,7 +44,13 @@ func TestScheduledLaneDeliveryRateRecoversSmallFlights(t *testing.T) {
 				t.Fatalf("quantization fixture rate/window = %d/%d, want 500/4166", wantRate, store.deliveryWindow)
 			}
 			otherStore := newRateRecoveryStore(t, &now, 8, 65536)
-			other := &scheduledLane{registration: schedulerRegistration(2, 1, otherStore), rateObserved: true, deliveryRate: 1000, rttMicros: 10_000, minimumRTTMicros: 10_000}
+			other := &scheduledLane{
+				registration:     schedulerRegistration(2, 1, otherStore),
+				rttMicros:        10_000,
+				minimumRTTMicros: 10_000,
+				deliveryRate:     1000,
+				rateObserved:     true,
+			}
 			lanes := map[protocol.LaneID]*scheduledLane{1: lane, 2: other}
 			if available, proven := hasTimelyAlternative(lanes, other, now, 1, 5_000_000); !available || proven {
 				t.Fatalf("seed sample recovery proof = %t/%t, want available but unproven", available, proven)
@@ -131,17 +137,26 @@ func TestScheduledLaneSmallSampleGuards(t *testing.T) {
 			t.Fatalf("valid boundary sample = %d B/s, observed %t", lane.deliveryRate, lane.rateObserved)
 		}
 	})
+
 	t.Run("ApplicationLimitedHistory", func(t *testing.T) {
 		lane := &scheduledLane{}
 		lane.updateDeliveryRate(deliverySample{bytes: 8000, intervalMicros: 2_000_000}, 1_000_000)
 		before := *lane
 		for _, bytes := range []uint64{1, 4} {
-			lane.updateDeliveryRate(deliverySample{bytes: bytes, intervalMicros: 1000, applicationLimited: true}, 20_000_000)
+			lane.updateDeliveryRate(deliverySample{
+				bytes:              bytes,
+				intervalMicros:     1000,
+				applicationLimited: true,
+			}, 20_000_000)
 			if lane.deliveryRate != before.deliveryRate || lane.rateHistory != before.rateHistory || lane.rateHistoryCount != before.rateHistoryCount || lane.rateHistoryNext != before.rateHistoryNext {
 				t.Fatalf("lower or equal limited sample of %d bytes replaced capacity history", bytes)
 			}
 		}
-		lane.updateDeliveryRate(deliverySample{bytes: 5, intervalMicros: 1000, applicationLimited: true}, 20_000_001)
+		lane.updateDeliveryRate(deliverySample{
+			bytes:              5,
+			intervalMicros:     1000,
+			applicationLimited: true,
+		}, 20_000_001)
 		if lane.deliveryRate != 5000 || lane.rateHistoryCount != before.rateHistoryCount+1 {
 			t.Fatal("higher limited sample failed to raise measured capacity")
 		}

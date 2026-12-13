@@ -10,17 +10,19 @@ import (
 )
 
 const (
-	// measurementPauseLimit bounds the whole transaction, including preparation before the timed exchange.
-	// Two wire-hold intervals leave room for delayed prefix feedback as well as the timed exchange.
+	// measurementPauseLimit bounds the whole transaction, including preparation before the timed exchange. Two
+	// wire-hold intervals leave room for delayed prefix feedback as well as the timed exchange.
 	measurementPauseLimit = 2 * time.Duration(protocol.MaxMeasurementHoldMicros) * time.Microsecond
+
 	// measurementRetryInterval bounds unsuccessful attempts and unsolicited peer hints.
 	measurementRetryInterval = 5 * time.Second
+
 	// measurementQuietRatio limits recurring pause cost to one part in fifty of elapsed runtime.
 	measurementQuietRatio = 49
 )
 
-// MeasurementWrite samples a phase at the carrier writer. Build returns false for an expired operation.
-// Sent runs only after a complete successful write. SendMeasurement must queue rather than invoke Build.
+// MeasurementWrite samples a phase at the carrier writer. Build returns false for an expired operation. Sent runs only
+// after a complete successful write. SendMeasurement must queue rather than invoke Build.
 type MeasurementWrite struct {
 	Build func(uint64) (protocol.Measurement, bool)
 	Sent  func()
@@ -44,8 +46,8 @@ type measurementAttempt struct {
 	finished    bool
 }
 
-// measurementCoordinator owns the sole operation across all session carrier readers and writers.
-// The scheduler owns Data gates. This mutex never covers carrier I/O or a blocking wait.
+// measurementCoordinator owns the sole operation across all session carrier readers and writers. The scheduler owns
+// Data gates. This mutex never covers carrier I/O or a blocking wait.
 type measurementCoordinator struct {
 	mu            sync.Mutex
 	scheduler     *Scheduler
@@ -157,7 +159,11 @@ func (m *measurementCoordinator) joinLocked(peer LaneRegistration, receivedBegin
 		return nil
 	}
 	a := &measurementAttempt{
-		id: root.id, peer: peer, ctx: root.ctx, ready: root.ready, proof: root.proof,
+		id:    root.id,
+		peer:  peer,
+		ctx:   root.ctx,
+		ready: root.ready,
+		proof: root.proof,
 	}
 	if !peer.MeasurementInitiator && receivedBegin {
 		a.stage = protocol.MeasurementBegin
@@ -298,7 +304,12 @@ func (m *measurementCoordinator) queueProbeLocked(a *measurementAttempt) {
 		a.sample.LocalSendMicros = now
 		a.probeBudget = budget
 		a.stage = protocol.MeasurementProbe
-		return protocol.Measurement{Kind: protocol.MeasurementProbe, ID: a.id, ProbeMicros: now, HoldMicros: budget}, true
+		return protocol.Measurement{
+			Kind:        protocol.MeasurementProbe,
+			ID:          a.id,
+			ProbeMicros: now,
+			HoldMicros:  budget,
+		}, true
 	}}) {
 		m.finishLocked(a)
 	}
@@ -328,10 +339,9 @@ func (m *measurementCoordinator) budgetLocked(a *measurementAttempt) uint64 {
 	return min(protocol.MaxMeasurementHoldMicros, uint64(max(0, time.Until(deadline)/time.Microsecond)))
 }
 
-// ObserveMeasurement dispatches a parsed message on its actual carrier generation.
-// Retired generations are ignored. Current generations check direction before ignoring nonmatching operations or inactive
-// targets.
-// Repeated Begin is idempotent. Other transaction phases must match an unfinished target's expected phase.
+// ObserveMeasurement dispatches a parsed message on its actual carrier generation. Retired generations are ignored.
+// Current generations check direction before ignoring nonmatching operations or inactive targets. Repeated Begin is
+// idempotent. Other transaction phases must match an unfinished target's expected phase.
 func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value protocol.Measurement, now uint64) error {
 	if s.measurements == nil {
 		return nil
@@ -428,9 +438,13 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 				a.replyBudget = m.budgetLocked(a)
 			}
 			a.stage = protocol.MeasurementReply
-			return protocol.Measurement{Kind: protocol.MeasurementReply, ID: a.id,
+			return protocol.Measurement{
+				Kind:          protocol.MeasurementReply,
+				ID:            a.id,
 				ReceiveMicros: a.sample.RemoteReceiveMicros,
-				ReplyMicros:   send, HoldMicros: a.replyBudget}, true
+				ReplyMicros:   send,
+				HoldMicros:    a.replyBudget,
+			}, true
 		}}) {
 			// No Reply reached the writer, so this target has not exposed a hold promise.
 			m.finishLocked(a)
@@ -505,19 +519,26 @@ func (m *measurementCoordinator) sendResult(a *measurementAttempt, valid bool) {
 	if !m.ownsLocked(a) || a.ctx.Err() != nil {
 		return
 	}
-	a.peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if !m.ownsLocked(a) || a.ctx.Err() != nil {
-			return protocol.Measurement{}, false
-		}
-		value := protocol.Measurement{Kind: protocol.MeasurementResult, ID: a.id, Valid: valid && m.usableLocked(a)}
-		if value.Valid {
-			value.ReceiveMicros = a.sample.LocalReceiveMicros
-		}
-		a.stage = protocol.MeasurementResult
-		return value, true
-	}, Sent: func() { m.finish(a) }})
+	a.peer.SendMeasurement(MeasurementWrite{
+		Build: func(uint64) (protocol.Measurement, bool) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !m.ownsLocked(a) || a.ctx.Err() != nil {
+				return protocol.Measurement{}, false
+			}
+			value := protocol.Measurement{
+				Kind:  protocol.MeasurementResult,
+				ID:    a.id,
+				Valid: valid && m.usableLocked(a),
+			}
+			if value.Valid {
+				value.ReceiveMicros = a.sample.LocalReceiveMicros
+			}
+			a.stage = protocol.MeasurementResult
+			return value, true
+		},
+		Sent: func() { m.finish(a) },
+	})
 }
 
 // finish retires only the matching operation.

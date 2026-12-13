@@ -32,7 +32,9 @@ func (o *reportTimingObserver) RouteDeliveryReport(report protocol.DeliveryRepor
 
 func TestLaneReport(t *testing.T) {
 	t.Run("IdleAndRetry", testLaneReportIdleAndRetry)
+
 	t.Run("CompletionAndIdle", testLaneReportCompletionAndIdle)
+
 	t.Run("ContinuousProgressDuringWrites", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			const interval = 10 * time.Millisecond
@@ -81,8 +83,13 @@ func TestLaneReport(t *testing.T) {
 	t.Run("RoutingRejection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			observer := &reportTimingObserver{reports: make(chan pendingTestReport, 16), rejectFirst: true}
-			lane := &Lane{laneID: 1, generation: 1, observer: observer, reportInterval: 25 * time.Millisecond,
-				progress: deliveryProgress{notify: make(chan struct{}, 1)}}
+			lane := &Lane{
+				observer:       observer,
+				laneID:         1,
+				generation:     1,
+				reportInterval: 25 * time.Millisecond,
+				progress:       deliveryProgress{notify: make(chan struct{}, 1)},
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			result := make(chan error, 1)
@@ -153,7 +160,11 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 				for _, lane := range []*Lane{own, alternate} {
 					registration := schedulerRegistration(byte(lane.laneID), byte(lane.laneID), lane.store)
 					registration.SendDeliveryReport = lane.SendDeliveryReport
-					lanes[lane.laneID] = &scheduledLane{registration: registration, rttMicros: 1000, deliveryRate: 1_000_000}
+					lanes[lane.laneID] = &scheduledLane{
+						registration: registration,
+						rttMicros:    1000,
+						deliveryRate: 1_000_000,
+					}
 				}
 				if tt.ownGone {
 					delete(lanes, own.laneID)
@@ -171,10 +182,16 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 				if err := own.progress.addData(1, 64); err != nil {
 					t.Fatal(err)
 				}
-				for _, state := range []struct {
-					lane *Lane
-					full bool
-				}{{own, tt.ownFull}, {alternate, tt.alternateFull}} {
+				states := []struct {
+					lane   *Lane
+					full   bool
+					fails  bool
+					absent bool
+				}{
+					{lane: own, full: tt.ownFull, fails: tt.ownFails, absent: tt.ownGone},
+					{lane: alternate, full: tt.alternateFull, fails: tt.alternateFails},
+				}
+				for _, state := range states {
 					if state.full {
 						for range cap(state.lane.control) {
 							state.lane.control <- controlWrite{}
@@ -201,12 +218,7 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 				var release sync.Once
 				begin := func() { release.Do(func() { close(start) }) }
 				defer begin()
-				for _, state := range []struct {
-					lane   *Lane
-					full   bool
-					fails  bool
-					absent bool
-				}{{own, tt.ownFull, tt.ownFails, tt.ownGone}, {alternate, tt.alternateFull, tt.alternateFails, false}} {
+				for _, state := range states {
 					if state.full {
 						if len(state.lane.control) != cap(state.lane.control) {
 							t.Fatal("a full control queue changed during report routing")
@@ -272,8 +284,13 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 func testLaneReportCompletionAndIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		observer := &reportTimingObserver{reports: make(chan pendingTestReport, 16)}
-		lane := &Lane{laneID: 1, generation: 1, observer: observer, reportInterval: 25 * time.Millisecond,
-			progress: deliveryProgress{notify: make(chan struct{}, 1)}}
+		lane := &Lane{
+			observer:       observer,
+			laneID:         1,
+			generation:     1,
+			reportInterval: 25 * time.Millisecond,
+			progress:       deliveryProgress{notify: make(chan struct{}, 1)},
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		result := make(chan error, 1)

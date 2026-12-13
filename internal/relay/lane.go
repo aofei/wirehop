@@ -21,18 +21,25 @@ import (
 var (
 	// ErrInvalidLane indicates missing resources or invalid lane generation metadata.
 	ErrInvalidLane = errors.New("invalid relay lane")
+
 	// ErrInvalidWireGuardPacket indicates a data frame without a structurally valid WireGuard packet.
 	ErrInvalidWireGuardPacket = errors.New("invalid WireGuard packet")
+
 	// ErrRemoteClosed indicates an intentional close received from the relay peer.
 	ErrRemoteClosed = errors.New("relay session closed by peer")
+
 	// ErrPingTimeout indicates that a written timing request remained pending while the lane stopped receiving frames.
 	ErrPingTimeout = errors.New("lane ping timed out without receive progress")
+
 	// ErrUnexpectedPong indicates a response that does not match the sole outstanding timing request.
 	ErrUnexpectedPong = errors.New("unexpected lane pong")
+
 	// ErrClockSyncRequired indicates data arrived before the generation's initial clock mapping.
 	ErrClockSyncRequired = errors.New("initial clock sync required")
+
 	// ErrUnexpectedFrame indicates a valid frame type used outside its protocol phase.
 	ErrUnexpectedFrame = errors.New("unexpected in-session frame")
+
 	// ErrLaneAbandoned marks scheduler cancellation that must discard the generation's buffered carrier bytes.
 	ErrLaneAbandoned = errors.New("relay lane abandoned")
 )
@@ -55,28 +62,40 @@ func (e *RemoteError) Error() string {
 const (
 	// defaultControlCapacity bounds pending internally generated control writes.
 	defaultControlCapacity = 64
+
 	// defaultReportInterval bounds changed cumulative delivery-report delay.
 	defaultReportInterval = 25 * time.Millisecond
+
 	// reportFrameThreshold triggers feedback before the maximum delay under frame-dense load.
 	reportFrameThreshold = 256
+
 	// reportByteThreshold triggers feedback before the maximum delay under byte-dense load.
 	reportByteThreshold = 256 * 1024
+
 	// defaultUDPWriteTimeout bounds one local UDP delivery operation.
 	defaultUDPWriteTimeout = time.Second
+
 	// defaultPingInterval refreshes lane-local RTT without material background traffic.
 	defaultPingInterval = time.Second
+
 	// maximumIdlePingInterval bounds timing-request backoff without real data writes.
 	maximumIdlePingInterval = 15 * time.Second
+
 	// defaultPingTimeout bounds idle black-hole detection without reacting to one delayed response.
 	defaultPingTimeout = 10 * time.Second
+
 	// defaultCarrierWriteTimeout bounds one blocked stream or WebSocket write operation.
 	defaultCarrierWriteTimeout = 10 * time.Second
+
 	// maximumDataBatchFrames bounds nonblocking carrier write coalescing.
 	maximumDataBatchFrames = carrier.MaximumBatchFrames
+
 	// targetDataBatchBytes stops nonblocking coalescing after a compact write budget.
 	targetDataBatchBytes = 64 * 1024
+
 	// maximumConsecutiveControlFrames bounds internal-control priority by frame count while data is ready.
 	maximumConsecutiveControlFrames = 8
+
 	// protocolErrorWriteTimeout bounds best-effort rejection before a violating lane closes.
 	protocolErrorWriteTimeout = 200 * time.Millisecond
 )
@@ -94,8 +113,10 @@ type LaneConfig struct {
 	Store    *TransmissionStore
 	Clock    Clock
 	Observer LaneObserver
+
 	// SessionClose handles client shutdown frames. A nil callback rejects them in this lane direction.
-	SessionClose   func(protocol.CloseReason)
+	SessionClose func(protocol.CloseReason)
+
 	SessionFailure func()
 	LaneID         protocol.LaneID
 	Generation     uint64
@@ -148,6 +169,7 @@ type Lane struct {
 	pendingPingBuilt  bool
 	lastControlAt     time.Time
 	pingChanged       chan struct{}
+
 	// reportResult belongs to the serial carrier reader and is discarded when that reader exits.
 	reportResult chan error
 }
@@ -201,17 +223,29 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		config.PingTimeout <= config.PingInterval || config.WriteTimeout <= 0 || config.ClockSyncTimeout < 0 {
 		return nil, ErrInvalidLane
 	}
+	dataRecordBytes := carrier.DataRecordSize(config.Carrier)
 	lane := &Lane{
-		carrier: config.Carrier, receiver: config.Receiver, store: config.Store, clock: config.Clock,
-		dataRecordBytes: carrier.DataRecordSize(config.Carrier),
-		observer:        config.Observer, sessionClose: config.SessionClose, sessionFailure: config.SessionFailure,
-		laneID: config.LaneID, generation: config.Generation,
+		carrier:          config.Carrier,
+		receiver:         config.Receiver,
+		store:            config.Store,
+		clock:            config.Clock,
+		observer:         config.Observer,
+		sessionClose:     config.SessionClose,
+		sessionFailure:   config.SessionFailure,
+		laneID:           config.LaneID,
+		generation:       config.Generation,
 		admissionTiming:  config.AdmissionTiming,
-		clockSyncTimeout: config.ClockSyncTimeout, clockSynced: config.ClockSynced,
-		control: make(chan controlWrite, config.ControlCapacity), pong: make(chan controlWrite, 1),
-		reportInterval: config.ReportInterval,
-		pingInterval:   config.PingInterval, pingTimeout: config.PingTimeout, writeTimeout: config.WriteTimeout,
-		progress: deliveryProgress{notify: make(chan struct{}, 1)}, pingChanged: make(chan struct{}, 1),
+		clockSyncTimeout: config.ClockSyncTimeout,
+		clockSynced:      config.ClockSynced,
+		control:          make(chan controlWrite, config.ControlCapacity),
+		pong:             make(chan controlWrite, 1),
+		reportInterval:   config.ReportInterval,
+		pingInterval:     config.PingInterval,
+		pingTimeout:      config.PingTimeout,
+		writeTimeout:     config.WriteTimeout,
+		dataRecordBytes:  dataRecordBytes,
+		progress:         deliveryProgress{notify: make(chan struct{}, 1)},
+		pingChanged:      make(chan struct{}, 1),
 	}
 	if timing := config.InitialTiming; timing != nil {
 		frame, err := protocol.MarshalClockSync(protocol.ClockSync{
@@ -281,8 +315,12 @@ func (l *Lane) Run(ctx context.Context) error {
 // reportProtocolViolation sends one bounded lane-scoped error before carrier teardown.
 func (l *Lane) reportProtocolViolation(parent context.Context, violation error) {
 	frame, err := protocol.MarshalErrorFrame(protocol.ErrorFrame{
-		Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected, Scope: protocol.ErrorScopeLane,
-		LaneID: l.laneID, Generation: l.generation, Diagnostic: violation.Error(),
+		Code:       protocol.ErrorProtocolViolation,
+		Class:      protocol.ErrorLaneRejected,
+		Scope:      protocol.ErrorScopeLane,
+		LaneID:     l.laneID,
+		Generation: l.generation,
+		Diagnostic: violation.Error(),
 	})
 	if err != nil {
 		return
@@ -537,8 +575,8 @@ func (l *Lane) write(ctx context.Context) error {
 	}
 }
 
-// writeDataAfterControlBurst offers ready Data one turn after the shared control allowance is exhausted.
-// A paused or empty store does not block controls or reopen the timing gate.
+// writeDataAfterControlBurst offers ready Data one turn after the shared control allowance is exhausted. A paused or
+// empty store does not block controls or reopen the timing gate.
 func (l *Lane) writeDataAfterControlBurst(ctx context.Context, controlFrames *int) (bool, error) {
 	if *controlFrames != maximumConsecutiveControlFrames {
 		return false, nil
@@ -792,8 +830,10 @@ func (l *Lane) readControl(ctx context.Context, frame protocol.Frame, clockSyncP
 			return ErrUnexpectedPong
 		}
 		sample := clockmap.Sample{
-			LocalSendMicros: sendMicros, RemoteReceiveMicros: pong.ReceiveMicros,
-			RemoteSendMicros: pong.SendMicros, LocalReceiveMicros: receiveMicros,
+			LocalSendMicros:     sendMicros,
+			RemoteReceiveMicros: pong.ReceiveMicros,
+			RemoteSendMicros:    pong.SendMicros,
+			LocalReceiveMicros:  receiveMicros,
 		}
 		mapping, err := clockmap.Estimate(sample)
 		if err != nil {
@@ -828,7 +868,8 @@ func (l *Lane) readControl(ctx context.Context, frame protocol.Frame, clockSyncP
 			l.reportResult = make(chan error, 1)
 		}
 		return l.observer.ObserveDeliveryReport(ctx, protocol.LaneGeneration{
-			LaneID: l.laneID, Generation: l.generation,
+			LaneID:     l.laneID,
+			Generation: l.generation,
 		}, report, l.clock.NowMicros(), l.reportResult)
 	case protocol.FrameSessionClose:
 		reason, err := protocol.ParseSessionClose(frame)
@@ -903,7 +944,9 @@ func (l *Lane) readPing(frame protocol.Frame) error {
 	}
 	request := controlWrite{build: func(sendMicros uint64) (protocol.Frame, error) {
 		return protocol.MarshalTimingPong(protocol.TimingPong{
-			ID: ping.ID, ReceiveMicros: receiveMicros, SendMicros: sendMicros,
+			ID:            ping.ID,
+			ReceiveMicros: receiveMicros,
+			SendMicros:    sendMicros,
 		})
 	}}
 	// The sole reader owns admission, and the writer can only free this reserved slot.
@@ -979,8 +1022,8 @@ func (p *deliveryProgress) addPing(identifier uint64) error {
 	return nil
 }
 
-// claim snapshots due feedback and returns the next reporting or retry deadline under the same lock.
-// A zero revision means nothing is due now. A zero deadline stops the timer until new progress arrives.
+// claim snapshots due feedback and returns the next reporting or retry deadline under the same lock. A zero revision
+// means nothing is due now. A zero deadline stops the timer until new progress arrives.
 func (p *deliveryProgress) claim(laneID protocol.LaneID, generation uint64, now time.Time,
 	interval time.Duration) (reportSnapshot, time.Time) {
 	p.mu.Lock()
@@ -998,8 +1041,15 @@ func (p *deliveryProgress) claim(laneID protocol.LaneID, generation uint64, now 
 		}
 	}
 	snapshot := reportSnapshot{
-		report:   protocol.DeliveryReport{LaneID: laneID, Generation: generation, DataFrames: p.dataFrames, PingID: p.pingID},
-		revision: p.revision, dataBytes: p.dataBytes, parsedAt: p.parsedAt,
+		report: protocol.DeliveryReport{
+			LaneID:     laneID,
+			Generation: generation,
+			DataFrames: p.dataFrames,
+			PingID:     p.pingID,
+		},
+		revision:  p.revision,
+		dataBytes: p.dataBytes,
+		parsedAt:  p.parsedAt,
 	}
 	p.pendingRevision = p.revision
 	p.pendingAt = now

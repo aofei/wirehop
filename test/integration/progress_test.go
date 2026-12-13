@@ -67,19 +67,29 @@ func TestVerifyProgress(t *testing.T) {
 		mutate                     func(*flowResult)
 	}{
 		{name: "Forward", scenario: "tcp-stall", wantStatus: "pass"},
-		{name: "Reverse", scenario: "tcp-stall-reverse", wantStatus: "pass", mutate: func(flow *flowResult) {
-			for i := range flow.Intervals {
-				flow.Intervals[i].Sum = flow.Intervals[i].Reverse
-			}
-			flow.ServerOutput = nil
-		}},
+		{
+			name:       "Reverse",
+			scenario:   "tcp-stall-reverse",
+			wantStatus: "pass",
+			mutate: func(flow *flowResult) {
+				for i := range flow.Intervals {
+					flow.Intervals[i].Sum = flow.Intervals[i].Reverse
+				}
+				flow.ServerOutput = nil
+			},
+		},
 		{name: "Bidirectional", scenario: "tcp-stall-bidir", wantStatus: "pass"},
-		{name: "DeliveryBeforeFinalWindow", scenario: "tcp-stall", wantStatus: "no-progress", mutate: func(flow *flowResult) {
-			flow.ServerOutput.Intervals[18].Sum.End = 19.8
-			flow.ServerOutput.Intervals[19].Sum.Start = 19.8
-			flow.ServerOutput.Intervals[19].Sum.End = 20.0001
-			flow.ServerOutput.Intervals[19].Sum.Bytes = 0
-		}},
+		{
+			name:       "DeliveryBeforeFinalWindow",
+			scenario:   "tcp-stall",
+			wantStatus: "no-progress",
+			mutate: func(flow *flowResult) {
+				flow.ServerOutput.Intervals[18].Sum.End = 19.8
+				flow.ServerOutput.Intervals[19].Sum.Start = 19.8
+				flow.ServerOutput.Intervals[19].Sum.End = 20.0001
+				flow.ServerOutput.Intervals[19].Sum.Bytes = 0
+			},
+		},
 		{name: "MissingTail", scenario: "tcp-stall", wantStatus: "invalid", mutate: func(flow *flowResult) { flow.ServerOutput.Intervals[19].Sum.End = 19.9 }},
 		{name: "ReverseStalled", scenario: "tcp-stall-bidir", wantStatus: "no-progress", mutate: func(flow *flowResult) { flow.Intervals[19].Reverse.Bytes = 0 }},
 	} {

@@ -124,9 +124,13 @@ func TestServerServeConnectionTLSPhaseBudgets(t *testing.T) {
 		}
 		synctest.Sleep(600 * time.Millisecond)
 		hello := protocol.ClientHello{
-			Mode: protocol.HelloCreate, UnixSeconds: 3000,
-			Nonce: protocol.Nonce{1}, LaneID: protocol.LaneID(1), Generation: 1,
-			PathGroupID: protocol.PathGroupID(1), Target: endpoint,
+			Mode:        protocol.HelloCreate,
+			UnixSeconds: 3000,
+			Nonce:       protocol.Nonce{1},
+			LaneID:      protocol.LaneID(1),
+			Generation:  1,
+			PathGroupID: protocol.PathGroupID(1),
+			Target:      endpoint,
 		}
 		if err := protocol.SignClientHello(&hello, token); err != nil {
 			t.Fatal(err)

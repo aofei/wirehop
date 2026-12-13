@@ -62,9 +62,13 @@ func TestCheckReceiverAccounting(t *testing.T) {
 	}{
 		{name: "Receiver", end: received, interval: receivingInterval, receives: true, trace: true},
 		{name: "Sender", end: sent, interval: sendingInterval},
-		{name: "BidirectionalReceiver", receives: true, trace: true,
+		{
+			name:     "BidirectionalReceiver",
 			end:      `{"sum_received":{"bytes":9999,"sender":true},"sum_received_bidir_reverse":{"bytes":100,"sender":false}}`,
-			interval: `{"sum":{"bytes":9999,"sender":true},"sum_bidir_reverse":{"bytes":100,"sender":false}}`},
+			interval: `{"sum":{"bytes":9999,"sender":true},"sum_bidir_reverse":{"bytes":100,"sender":false}}`,
+			receives: true,
+			trace:    true,
+		},
 		{name: "MissingReceiverIdentity", end: `{"sum_received":{"bytes":100}}`, interval: receivingInterval, receives: true, wantError: true},
 		{name: "IncorrectReceiverIdentity", end: sent, interval: receivingInterval, receives: true, wantError: true},
 		{name: "UnexpectedLocalReceiver", end: received, interval: receivingInterval, trace: true, wantError: true},
@@ -78,7 +82,10 @@ func TestCheckReceiverAccounting(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result := streamResult{End: json.RawMessage(tt.end), Intervals: []json.RawMessage{json.RawMessage(tt.interval)}}
+			result := streamResult{
+				Intervals: []json.RawMessage{json.RawMessage(tt.interval)},
+				End:       json.RawMessage(tt.end),
+			}
 			err := checkReceiverAccounting(result, directory, "server", tt.receives)
 			if (err != nil) != tt.wantError {
 				t.Fatalf("receiver accounting = %v, want error %t", err, tt.wantError)

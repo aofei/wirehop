@@ -77,8 +77,11 @@ func Start(parent context.Context, config Config) (*Forwarder, error) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	forwarder := &Forwarder{
-		local: datagram.WithReservedTranslation(local, config.Reserved), localAddr: address,
-		cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}),
+		local:     datagram.WithReservedTranslation(local, config.Reserved),
+		localAddr: address,
+		cancel:    cancel,
+		ready:     make(chan struct{}),
+		done:      make(chan struct{}),
 	}
 	go forwarder.run(ctx, config)
 	return forwarder, nil
@@ -123,12 +126,12 @@ func (f *Forwarder) LocalAddr() netip.AddrPort {
 // WaitReady waits until the target is resolved and its UDP socket is prepared, or forwarding ends.
 func (f *Forwarder) WaitReady(ctx context.Context) error {
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-f.ready:
 		return nil
 	case <-f.done:
 		return f.err
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
@@ -161,7 +164,9 @@ func (f *Forwarder) run(parent context.Context, config Config) {
 	err := netsetup.RetryDNS(ctx, config.Logger, func() error {
 		var err error
 		remote, err = datagram.OpenRemote(ctx, config.Target, datagram.RemoteConfig{
-			Resolver: config.Resolver, ListenConfig: config.TargetListenConfig, Logger: config.Logger,
+			Resolver:     config.Resolver,
+			ListenConfig: config.TargetListenConfig,
+			Logger:       config.Logger,
 		})
 		return err
 	})

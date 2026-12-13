@@ -46,7 +46,9 @@ func testRealWireGuardRekey(t *testing.T, mode string) {
 	var local netip.AddrPort
 	if mode == "Forward" {
 		instance, err := forward.Start(t.Context(), forward.Config{
-			Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: endpoint, Resolver: rekeyResolver{},
+			Listen:   netip.MustParseAddrPort("127.0.0.1:0"),
+			Target:   endpoint,
+			Resolver: rekeyResolver{},
 		})
 		if err != nil {
 			t.Fatal(err)

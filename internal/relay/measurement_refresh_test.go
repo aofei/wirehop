@@ -45,8 +45,10 @@ func TestSchedulerMeasurementRefreshesDrainCredit(t *testing.T) {
 					t.Fatal("fixture did not capture stale timing at the admission cut")
 				}
 				scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-					kind: schedulerTiming, laneID: 1, generation: 1,
-					timing: clockmap.Sample{LocalSendMicros: 1, LocalReceiveMicros: 1_200_001},
+					kind:       schedulerTiming,
+					laneID:     1,
+					generation: 1,
+					timing:     clockmap.Sample{LocalSendMicros: 1, LocalReceiveMicros: 1_200_001},
 				}, queue.Now(), false)
 				if store.measurementWindow != tt.want {
 					t.Fatalf("late ordinary timing left drain credit at %d, want %d", store.measurementWindow, tt.want)

@@ -21,10 +21,13 @@ import (
 const (
 	// probeMagic identifies latency probes independently of their sequence.
 	probeMagic = "WHLAT001"
+
 	// probeHeaderSize includes the magic and a big-endian sequence number.
 	probeHeaderSize = 16
+
 	// maximumDatagramSize is the largest IPv4 UDP payload.
 	maximumDatagramSize = 65_507
+
 	// maximumProbes bounds timestamp and sample storage to approximately 17 MB.
 	maximumProbes = 1_000_000
 )
@@ -199,8 +202,10 @@ func probe(parent context.Context, config options) (result, error) {
 	defer stopClose()
 	count := int(config.probeCount())
 	tracker := replyTracker{
-		size: config.size, sentAt: make([]atomic.Int64, count+1),
-		seen: make([]bool, count+1), rtts: make([]time.Duration, count+1),
+		size:   config.size,
+		sentAt: make([]atomic.Int64, count+1),
+		seen:   make([]bool, count+1),
+		rtts:   make([]time.Duration, count+1),
 	}
 	payload := make([]byte, config.size)
 	copy(payload, probeMagic)
@@ -346,11 +351,17 @@ func (t *replyTracker) summarize(sent int, config options, actualDuration, drain
 	samples := t.rtts[:count]
 	slices.Sort(samples)
 	measured := result{
-		Sent: uint64(sent), Received: uint64(count), Lost: uint64(sent - count), Duplicates: t.duplicates,
+		Sent:                     uint64(sent),
+		Received:                 uint64(count),
+		Lost:                     uint64(sent - count),
+		Duplicates:               t.duplicates,
 		Unexpected:               unexpected,
-		RequestedDurationSeconds: config.duration.Seconds(), ActualDurationSeconds: actualDuration.Seconds(),
+		RequestedDurationSeconds: config.duration.Seconds(),
+		ActualDurationSeconds:    actualDuration.Seconds(),
 		RequestedIntervalSeconds: config.interval.Seconds(),
-		RequestedSizeBytes:       config.size, ActualSizeBytes: config.size, DrainTimeoutSeconds: config.drain.Seconds(),
+		RequestedSizeBytes:       config.size,
+		ActualSizeBytes:          config.size,
+		DrainTimeoutSeconds:      config.drain.Seconds(),
 	}
 	if sent > 1 {
 		measured.ActualIntervalSeconds = float64(t.sentAt[sent].Load()-t.sentAt[1].Load()) / float64(sent-1) / 1e9

@@ -29,8 +29,15 @@ func TestServerSessionReserveJoinLane(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer session.close()
-		hello := protocol.ClientHello{Mode: protocol.HelloJoin, SessionID: session.id,
-			LaneID: 1, Generation: 1, PathGroupID: 1, Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix()}
+		hello := protocol.ClientHello{
+			Mode:        protocol.HelloJoin,
+			UnixSeconds: time.Now().Unix(),
+			Nonce:       protocol.Nonce{1},
+			LaneID:      1,
+			Generation:  1,
+			PathGroupID: 1,
+			SessionID:   session.id,
+		}
 		if err := protocol.SignClientHello(&hello, session.secret[:]); err != nil {
 			t.Fatal(err)
 		}
@@ -68,6 +75,7 @@ func TestServerSessionReserveJoinLane(t *testing.T) {
 			t.Fatalf("replay after failed response returned %v, want stale generation", err)
 		}
 	})
+
 	t.Run("TimestampUnderLockAndRollback", func(t *testing.T) {
 		const initialUnix = int64(2_000)
 		endpoint := target.MustParse("127.0.0.1:51820")
@@ -80,7 +88,12 @@ func TestServerSessionReserveJoinLane(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer session.close()
-		hello := protocol.ClientHello{LaneID: 1, Generation: 1, PathGroupID: 1, UnixSeconds: initialUnix}
+		hello := protocol.ClientHello{
+			UnixSeconds: initialUnix,
+			LaneID:      1,
+			Generation:  1,
+			PathGroupID: 1,
+		}
 		if err := session.reserveJoinLane(hello); err != nil {
 			t.Fatal(err)
 		}
@@ -124,8 +137,14 @@ func TestServerJoinNonceReuse(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.close()
-			hello := protocol.ClientHello{Mode: protocol.HelloJoin, SessionID: session.id,
-				LaneID: 1, PathGroupID: 1, Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix()}
+			hello := protocol.ClientHello{
+				Mode:        protocol.HelloJoin,
+				UnixSeconds: time.Now().Unix(),
+				Nonce:       protocol.Nonce{1},
+				LaneID:      1,
+				PathGroupID: 1,
+				SessionID:   session.id,
+			}
 			var serverURL string
 			if tt.webSocket {
 				server := httptest.NewServer(instance.WebSocketHandler(t.Context()))
@@ -142,7 +161,8 @@ func TestServerJoinNonceReuse(t *testing.T) {
 						t.Fatal(err)
 					}
 					stream, response, err := carrier.DialWebSocket(ctx, serverURL, &websocket.DialOptions{
-						HTTPHeader: headers, Subprotocols: []string{wsheader.Subprotocol},
+						HTTPHeader:   headers,
+						Subprotocols: []string{wsheader.Subprotocol},
 					})
 					if err != nil {
 						if wantAccepted || response == nil {

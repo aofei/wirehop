@@ -10,6 +10,7 @@ import (
 var (
 	// ErrInvalidTarget indicates a noncanonical, missing, or zero-port UDP target.
 	ErrInvalidTarget = errors.New("invalid UDP target")
+
 	// ErrEmptyTargetSet indicates a server policy that permits no explicit targets.
 	ErrEmptyTargetSet = errors.New("empty target allowlist")
 )

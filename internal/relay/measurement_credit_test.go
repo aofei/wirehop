@@ -29,8 +29,12 @@ func TestScheduledLaneDrainWindowBytes(t *testing.T) {
 			now := time.Unix(100, 0)
 			store := newFlightCreditStore(t, &now, 8<<20)
 			lane := scheduledLane{
-				registration: LaneRegistration{Store: store}, minimumRTTMicros: 10_000,
-				rttMicros: 10_000, latestRTTMicros: tt.rtt, deliveryRate: 1_000_000, rateObserved: tt.observed,
+				registration:     LaneRegistration{Store: store},
+				rttMicros:        10_000,
+				latestRTTMicros:  tt.rtt,
+				minimumRTTMicros: 10_000,
+				deliveryRate:     1_000_000,
+				rateObserved:     tt.observed,
 			}
 			if got := lane.drainWindowBytes(); got != tt.want {
 				t.Fatalf("drainWindowBytes() = %d, want %d", got, tt.want)

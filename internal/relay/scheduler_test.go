@@ -43,7 +43,7 @@ func TestSchedulerObserveLaneAbandon(t *testing.T) {
 		}
 	}
 	// The surviving lane carries the request. Only the generation named in its payload may close.
-	survivor := &Lane{laneID: 1, generation: 2, observer: scheduler}
+	survivor := &Lane{observer: scheduler, laneID: 1, generation: 2}
 	var clockSyncPending bool
 	for _, step := range []struct {
 		generation uint64
@@ -98,7 +98,11 @@ func TestSchedulerCloseSession(t *testing.T) {
 			result := make(chan error, 1)
 			var preferred protocol.LaneID
 			new(Scheduler).applyEvent(lanes, &preferred,
-				schedulerEvent{kind: schedulerCloseSession, frame: frame, result: result}, time.Now(), false)
+				schedulerEvent{
+					kind:   schedulerCloseSession,
+					frame:  frame,
+					result: result,
+				}, time.Now(), false)
 			if err := <-result; !errors.Is(err, ErrNoActiveLane) {
 				t.Fatalf("close error = %v, want no active lane", err)
 			}
@@ -127,7 +131,11 @@ func TestSchedulerCloseSession(t *testing.T) {
 		for index := range results {
 			results[index] = make(chan error, 1)
 			new(Scheduler).applyEvent(lanes, &preferred,
-				schedulerEvent{kind: schedulerCloseSession, frame: frame, result: results[index]}, time.Now(), false)
+				schedulerEvent{
+					kind:   schedulerCloseSession,
+					frame:  frame,
+					result: results[index],
+				}, time.Now(), false)
 			select {
 			case <-results[index]:
 				t.Fatal("close completed before the carrier write callback")
@@ -162,7 +170,11 @@ func TestSchedulerCloseSession(t *testing.T) {
 		result := make(chan error, 1)
 		var preferred protocol.LaneID
 		new(Scheduler).applyEvent(map[protocol.LaneID]*scheduledLane{lane.registration.LaneID: lane}, &preferred,
-			schedulerEvent{kind: schedulerCloseSession, frame: frame, result: result}, time.Now(), false)
+			schedulerEvent{
+				kind:   schedulerCloseSession,
+				frame:  frame,
+				result: result,
+			}, time.Now(), false)
 		if err := <-result; err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +320,8 @@ func TestSelectTimelyTransportLaneSeparatesQueuedAndUnreportedData(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lowDelay := schedulerLaneWithLimits(t, 1, 1, 20_000, 2_000_000, packetqueue.Limits{
-				Packets: 64, Bytes: 128 * 1024,
+				Packets: 64,
+				Bytes:   128 * 1024,
 			})
 			highDelay := schedulerLane(t, 2, 2, 60_000, 8_000_000)
 			store := lowDelay.registration.Store
@@ -384,7 +397,8 @@ func TestSelectCandidatesMatchesReference(t *testing.T) {
 	lanes := make(map[protocol.LaneID]*scheduledLane, laneCount)
 	for index := range laneCount {
 		lane := schedulerLaneWithLimits(t, byte(index+1), 1, 1, 1, packetqueue.Limits{
-			Packets: 4, Bytes: 8192,
+			Packets: 4,
+			Bytes:   8192,
 		})
 		lanes[lane.registration.LaneID] = lane
 	}
@@ -632,7 +646,11 @@ func TestSchedulerWaitsForPrimaryProgress(t *testing.T) {
 	defer func() { releaseTransmissions(first.registration.Store.drain()) }()
 	defer func() { releaseTransmissions(second.registration.Store.drain()) }()
 	payload := append(relayWireGuardPacket(wgpacket.TransportData), make([]byte, 16)...)
-	item := packetqueue.Item[Packet]{Value: newPacket(datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}), Size: len(payload), Deadline: time.Now().Add(time.Second)}
+	item := packetqueue.Item[Packet]{
+		Value:    newPacket(datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}),
+		Size:     len(payload),
+		Deadline: time.Now().Add(time.Second),
+	}
 	var preferred protocol.LaneID
 	if ok, err := scheduler.schedule(lanes, &preferred, &item, ingress.Now()); err != nil || !ok {
 		t.Fatalf("initial schedule = %t, %v", ok, err)
@@ -671,7 +689,9 @@ func TestSchedulerQueuesUntilLane(t *testing.T) {
 			Value: Packet{
 				Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload},
 			},
-			Size: len(payload), Priority: packetqueue.PriorityNormal, Deadline: deadline,
+			Size:     len(payload),
+			Priority: packetqueue.PriorityNormal,
+			Deadline: deadline,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -746,7 +766,9 @@ func TestSchedulerPreemptsHeldTransport(t *testing.T) {
 			Value: Packet{
 				Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: transportPayload},
 			},
-			Size: len(transportPayload), Priority: packetqueue.PriorityNormal, Deadline: deadline,
+			Size:     len(transportPayload),
+			Priority: packetqueue.PriorityNormal,
+			Deadline: deadline,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -759,12 +781,15 @@ func TestSchedulerPreemptsHeldTransport(t *testing.T) {
 			Value: Packet{
 				Packet: datagram.Packet{Kind: wgpacket.HandshakeInitiation, Payload: controlPayload},
 			},
-			Size: len(controlPayload), Priority: packetqueue.PriorityControl, Deadline: deadline,
+			Size:     len(controlPayload),
+			Priority: packetqueue.PriorityControl,
+			Deadline: deadline,
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := scheduler.ObserveDeliveryReport(ctx, source, protocol.DeliveryReport{
-			LaneID: registration.LaneID, Generation: registration.Generation,
+			LaneID:     registration.LaneID,
+			Generation: registration.Generation,
 			DataFrames: 1,
 		}, 1000, make(chan error, 1)); err != nil {
 			t.Fatal(err)
@@ -775,7 +800,8 @@ func TestSchedulerPreemptsHeldTransport(t *testing.T) {
 			t.Fatalf("first scheduled packet = %+v, want control PacketID 1", control)
 		}
 		if err := scheduler.ObserveDeliveryReport(ctx, source, protocol.DeliveryReport{
-			LaneID: registration.LaneID, Generation: registration.Generation,
+			LaneID:     registration.LaneID,
+			Generation: registration.Generation,
 			DataFrames: 2,
 		}, 2000, make(chan error, 1)); err != nil {
 			t.Fatal(err)
@@ -819,8 +845,10 @@ func TestSchedulerRestoresHeldPackets(t *testing.T) {
 		for index, kind := range []wgpacket.Kind{wgpacket.TransportData, wgpacket.HandshakeInitiation, wgpacket.HandshakeInitiation} {
 			payload := relayWireGuardPacket(kind)
 			if err := ingress.Push(packetqueue.Item[Packet]{
-				Value: Packet{Packet: datagram.Packet{Kind: kind, Payload: payload}},
-				Size:  len(payload), Priority: packetPriority(kind.Control()), Deadline: deadline,
+				Value:    Packet{Packet: datagram.Packet{Kind: kind, Payload: payload}},
+				Size:     len(payload),
+				Priority: packetPriority(kind.Control()),
+				Deadline: deadline,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -879,8 +907,10 @@ func TestSchedulerCommitsPacketIDAfterAdmission(t *testing.T) {
 	lanes := map[protocol.LaneID]*scheduledLane{full.registration.LaneID: full}
 	payload := relayWireGuardPacket(wgpacket.TransportData)
 	item := packetqueue.Item[Packet]{
-		Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-		Size:  len(payload), Priority: packetqueue.PriorityNormal, Deadline: time.Now().Add(time.Second),
+		Value:    Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+		Size:     len(payload),
+		Priority: packetqueue.PriorityNormal,
+		Deadline: time.Now().Add(time.Second),
 	}
 	var preferred protocol.LaneID
 	scheduled, err := scheduler.schedule(lanes, &preferred, &item, scheduler.ingress.Now())
@@ -942,7 +972,9 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 	}
 	releaseDatagrams(ownership[:count])
 	report := protocol.DeliveryReport{
-		LaneID: registration.LaneID, Generation: registration.Generation, DataFrames: 1,
+		LaneID:     registration.LaneID,
+		Generation: registration.Generation,
+		DataFrames: 1,
 	}
 	if err := scheduler.ObserveDeliveryReport(ctx, source, report, 1000, make(chan error, 1)); err != nil {
 		t.Fatal(err)
@@ -1005,12 +1037,16 @@ func TestSchedulerDeliveryReportUsesFeedbackCarrierDelay(t *testing.T) {
 			target.feedbackDelayMicros = 1234
 			if !test.unmeasuredSource {
 				source.applyTiming(clockmap.Sample{
-					LocalSendMicros: 1000, RemoteReceiveMicros: 1000, RemoteSendMicros: 1000,
-					LocalReceiveMicros: 201_000,
+					LocalSendMicros:     1000,
+					RemoteReceiveMicros: 1000,
+					RemoteSendMicros:    1000,
+					LocalReceiveMicros:  201_000,
 				}, false)
 				source.applyTiming(clockmap.Sample{
-					LocalSendMicros: 301_000, RemoteReceiveMicros: 301_000, RemoteSendMicros: 301_000,
-					LocalReceiveMicros: 1_101_000,
+					LocalSendMicros:     301_000,
+					RemoteReceiveMicros: 301_000,
+					RemoteSendMicros:    301_000,
+					LocalReceiveMicros:  1_101_000,
 				}, false)
 			}
 			if test.changedSource {
@@ -1024,7 +1060,9 @@ func TestSchedulerDeliveryReportUsesFeedbackCarrierDelay(t *testing.T) {
 			}
 			takeOneTransmission(t, store)
 			report := protocol.DeliveryReport{
-				LaneID: target.registration.LaneID, Generation: 1, DataFrames: 1,
+				LaneID:     target.registration.LaneID,
+				Generation: 1,
+				DataFrames: 1,
 			}
 			if test.invalidReport {
 				report.DataFrames++
@@ -1038,8 +1076,12 @@ func TestSchedulerDeliveryReportUsesFeedbackCarrierDelay(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			event := schedulerEvent{
-				kind: schedulerReport, laneID: source.registration.LaneID, generation: 1,
-				report: report, receiveMicros: 2000, result: result,
+				kind:          schedulerReport,
+				laneID:        source.registration.LaneID,
+				generation:    1,
+				report:        report,
+				receiveMicros: 2000,
+				result:        result,
 			}
 			var scheduler Scheduler
 			var preferred protocol.LaneID
@@ -1076,8 +1118,10 @@ func TestSchedulerObserveTiming(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				scheduler := &Scheduler{events: make(chan schedulerEvent, 1)}
 				want := schedulerEvent{
-					kind: schedulerTiming, laneID: protocol.LaneID(1), generation: 7,
-					timing: clockmap.Sample{LocalReceiveMicros: 4000},
+					kind:       schedulerTiming,
+					laneID:     protocol.LaneID(1),
+					generation: 7,
+					timing:     clockmap.Sample{LocalReceiveMicros: 4000},
 				}
 				if test.full {
 					want.laneID = protocol.LaneID(2)
@@ -1104,14 +1148,27 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 		observed bool
 	}{
 		{name: "MissingSample", want: defaultInitialRTTMicros},
-		{name: "AdmissionSample", sample: &clockmap.Sample{
-			LocalSendMicros: 1000, RemoteReceiveMicros: 9000, RemoteSendMicros: 11_000, LocalReceiveMicros: 7000,
-		}, want: 4000, observed: true},
+		{
+			name: "AdmissionSample",
+			sample: &clockmap.Sample{
+				LocalSendMicros:     1000,
+				RemoteReceiveMicros: 9000,
+				RemoteSendMicros:    11_000,
+				LocalReceiveMicros:  7000,
+			},
+			want:     4000,
+			observed: true,
+		},
 		{name: "HighRTTSample", sample: &clockmap.Sample{LocalReceiveMicros: 1_200_000}, want: 1_200_000, observed: true},
 		{name: "ZeroSpan", sample: &clockmap.Sample{}, want: 1, observed: true},
-		{name: "ProcessingExceedsSpan", sample: &clockmap.Sample{
-			LocalReceiveMicros: 1, RemoteSendMicros: 2,
-		}, want: defaultInitialRTTMicros},
+		{
+			name: "ProcessingExceedsSpan",
+			sample: &clockmap.Sample{
+				RemoteSendMicros:   2,
+				LocalReceiveMicros: 1,
+			},
+			want: defaultInitialRTTMicros,
+		},
 		{name: "InvalidLocalOrder", sample: &clockmap.Sample{LocalSendMicros: 1}, want: defaultInitialRTTMicros},
 		{name: "InvalidRemoteOrder", sample: &clockmap.Sample{RemoteReceiveMicros: 1}, want: defaultInitialRTTMicros},
 	} {
@@ -1123,7 +1180,9 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 			registration.InitialTiming = test.sample
 			result := make(chan error, 1)
 			scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-				kind: schedulerRegister, registration: registration, result: result,
+				kind:         schedulerRegister,
+				registration: registration,
+				result:       result,
 			}, time.Unix(1, 0), false)
 			if err := <-result; err != nil {
 				t.Fatal(err)
@@ -1141,8 +1200,10 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 			}
 			before := lane.rttMicros
 			scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-				kind: schedulerTiming, laneID: registration.LaneID, generation: registration.Generation + 1,
-				timing: clockmap.Sample{LocalReceiveMicros: 999},
+				kind:       schedulerTiming,
+				laneID:     registration.LaneID,
+				generation: registration.Generation + 1,
+				timing:     clockmap.Sample{LocalReceiveMicros: 999},
 			}, time.Unix(2, 0), false)
 			if lane.rttMicros != before {
 				t.Fatal("timing from another generation changed the lane")
@@ -1171,7 +1232,9 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 		result := make(chan error, 1)
 		var preferred protocol.LaneID
 		scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-			kind: schedulerRegister, registration: registration, result: result,
+			kind:         schedulerRegister,
+			registration: registration,
+			result:       result,
 		}, time.Unix(2, 0), false)
 		if err := <-result; err != nil {
 			t.Fatal(err)
@@ -1188,9 +1251,9 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 func TestSchedulerApplyEventIgnoresRepeatedFeedback(t *testing.T) {
 	for _, test := range []struct {
 		name      string
-		stale     bool
-		ping      bool
 		slowFirst bool
+		ping      bool
+		stale     bool
 	}{
 		{name: "DuplicateData"},
 		{name: "StaleData", stale: true},
@@ -1227,11 +1290,16 @@ func TestSchedulerApplyEventIgnoresRepeatedFeedback(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			event := schedulerEvent{
-				kind: schedulerReport, laneID: fast.registration.LaneID, generation: 1,
+				kind:       schedulerReport,
+				laneID:     fast.registration.LaneID,
+				generation: 1,
 				report: protocol.DeliveryReport{
-					LaneID: target.registration.LaneID, Generation: 1, DataFrames: 2,
+					LaneID:     target.registration.LaneID,
+					Generation: 1,
+					DataFrames: 2,
 				},
-				receiveMicros: 2000, result: result,
+				receiveMicros: 2000,
+				result:        result,
 			}
 			if test.ping {
 				event.report.DataFrames = 0
@@ -1292,8 +1360,13 @@ func TestScheduledLaneApplyReport(t *testing.T) {
 		{name: "AdvanceBoth", dataFrames: 2, pingID: 2, progressed: true},
 		{name: "AdvanceDataStalePing", dataFrames: 2, err: ErrInvalidDeliveryReport},
 		{name: "StaleDataAdvancePing", pingID: 2, err: ErrInvalidDeliveryReport},
-		{name: "InvalidPrefixCount", dataFrames: 2, pingID: 1, invalidPackets: true,
-			err: ErrInvalidDeliveryReport},
+		{
+			name:           "InvalidPrefixCount",
+			dataFrames:     2,
+			pingID:         1,
+			invalidPackets: true,
+			err:            ErrInvalidDeliveryReport,
+		},
 		{name: "ClosedStore", dataFrames: 2, pingID: 2, closedStore: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1390,7 +1463,8 @@ func TestScheduledLaneDeliveryRateRejectsCompressedFeedback(t *testing.T) {
 	}
 	for packetID := uint64(1); packetID <= 2; packetID++ {
 		report := protocol.DeliveryReport{
-			LaneID: lane.registration.LaneID, Generation: lane.registration.Generation,
+			LaneID:     lane.registration.LaneID,
+			Generation: lane.registration.Generation,
 			DataFrames: packetID,
 		}
 		if _, err := lane.applyReport(report, uint64(now.UnixMicro()), now); err != nil {
@@ -1409,8 +1483,8 @@ func TestScheduledLaneDeliveryRateRejectsCompressedFeedback(t *testing.T) {
 func TestScheduledLaneDeliveryRateRejectsApplicationLimitedDecrease(t *testing.T) {
 	for _, tt := range []struct {
 		name                string
-		dataBytes           uint64
 		observed            bool
+		dataBytes           uint64
 		deliveryConstrained bool
 		want                uint64
 	}{
@@ -1421,9 +1495,14 @@ func TestScheduledLaneDeliveryRateRejectsApplicationLimitedDecrease(t *testing.T
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := &scheduledLane{
-				deliveryRate: 1_000_000, rateObserved: tt.observed,
+				deliveryRate: 1_000_000,
+				rateObserved: tt.observed,
 			}
-			lane.updateDeliveryRate(deliverySample{bytes: tt.dataBytes, intervalMicros: 30_000, applicationLimited: !tt.deliveryConstrained}, 0)
+			lane.updateDeliveryRate(deliverySample{
+				bytes:              tt.dataBytes,
+				intervalMicros:     30_000,
+				applicationLimited: !tt.deliveryConstrained,
+			}, 0)
 			if lane.deliveryRate != tt.want {
 				t.Fatalf("delivery rate = %d, want %d", lane.deliveryRate, tt.want)
 			}
@@ -1455,7 +1534,8 @@ func TestScheduledLaneDeliveryRateUsesPressureBeforeAcknowledgement(t *testing.T
 	}
 	releaseDatagrams(ownership[:count])
 	report := protocol.DeliveryReport{
-		LaneID: lane.registration.LaneID, Generation: lane.registration.Generation,
+		LaneID:     lane.registration.LaneID,
+		Generation: lane.registration.Generation,
 		DataFrames: transmissionCount,
 	}
 	if _, err := lane.applyReport(report, 31_000, time.Unix(1, 0)); err != nil {
@@ -1483,8 +1563,10 @@ func TestSchedulerPacketIDExhaustion(t *testing.T) {
 	lanes := map[protocol.LaneID]*scheduledLane{lane.registration.LaneID: lane}
 	payload := relayWireGuardPacket(wgpacket.TransportData)
 	item := packetqueue.Item[Packet]{
-		Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-		Size:  len(payload), Priority: packetqueue.PriorityNormal, Deadline: time.Now().Add(time.Second),
+		Value:    Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+		Size:     len(payload),
+		Priority: packetqueue.PriorityNormal,
+		Deadline: time.Now().Add(time.Second),
 	}
 	var preferred protocol.LaneID
 	if _, err := scheduler.schedule(lanes, &preferred, &item, scheduler.ingress.Now()); !errors.Is(err, ErrCounterExhausted) {
@@ -1511,8 +1593,10 @@ func TestSchedulerPendingPacketRetainsAggregateCapacity(t *testing.T) {
 		}
 		payload := relayWireGuardPacket(wgpacket.TransportData)
 		if err := ingress.Push(packetqueue.Item[Packet]{
-			Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-			Size:  len(payload), Priority: packetqueue.PriorityNormal, Deadline: time.Now().Add(time.Second),
+			Value:    Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+			Size:     len(payload),
+			Priority: packetqueue.PriorityNormal,
+			Deadline: time.Now().Add(time.Second),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1550,7 +1634,11 @@ func TestSchedulerPendingPacketRetainsAggregateCapacity(t *testing.T) {
 
 func TestScheduledLaneTransfersAggregateCapacity(t *testing.T) {
 	const payloadSize = 32
-	encodedSize := dataFrameSize(protocol.Data{PacketID: 1, DeadlineMicros: 10_000, Payload: relayWireGuardPacket(wgpacket.TransportData)})
+	encodedSize := dataFrameSize(protocol.Data{
+		PacketID:       1,
+		DeadlineMicros: 10_000,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
+	})
 	for _, test := range []struct {
 		name       string
 		byteLimit  int
@@ -1752,7 +1840,10 @@ func TestSchedulerMigrateTransmissions(t *testing.T) {
 			}
 			source := &scheduledLane{registration: schedulerRegistration(1, 1, sourceStore)}
 			destination := &scheduledLane{
-				registration: schedulerRegistration(2, 2, destinationStore), rttMicros: 1000, deliveryRate: 1_000_000, rateObserved: true,
+				registration: schedulerRegistration(2, 2, destinationStore),
+				rttMicros:    1000,
+				deliveryRate: 1_000_000,
+				rateObserved: true,
 			}
 			scheduler.migrateTransmissions(map[protocol.LaneID]*scheduledLane{
 				destination.registration.LaneID: destination,
@@ -1891,7 +1982,9 @@ func TestSchedulerRetainsExpiredSentPrefixUntilReport(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := source.applyReport(protocol.DeliveryReport{
-				LaneID: source.registration.LaneID, Generation: 1, DataFrames: 1,
+				LaneID:     source.registration.LaneID,
+				Generation: 1,
+				DataFrames: 1,
 			}, 1_200_000, now.Add(1200*time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
@@ -1945,7 +2038,9 @@ func TestSchedulerReportsOverDegradedLanes(t *testing.T) {
 			}
 			completed := 0
 			scheduler.routeReport(lanes, protocol.DeliveryReport{
-				LaneID: source.registration.LaneID, Generation: 1, DataFrames: 1,
+				LaneID:     source.registration.LaneID,
+				Generation: 1,
+				DataFrames: 1,
 			}, time.Now(), func(ok bool) {
 				if ok {
 					completed++
@@ -1990,7 +2085,9 @@ func TestSchedulerDoesNotCountIdleTimeAsProgressStall(t *testing.T) {
 			t.Fatal("fresh burst was degraded before one report could return")
 		}
 		if _, err := source.applyReport(protocol.DeliveryReport{
-			LaneID: source.registration.LaneID, Generation: 1, DataFrames: uint64((burst + 1) * 2),
+			LaneID:     source.registration.LaneID,
+			Generation: 1,
+			DataFrames: uint64((burst + 1) * 2),
 		}, uint64(burst+1)*1_000_000, now.Add(100*time.Millisecond)); err != nil {
 			t.Fatal(err)
 		}
@@ -2058,13 +2155,21 @@ func TestLaneProgressStallMicros(t *testing.T) {
 		{name: "MinimumPending", rttMicros: 1, lastProgressAt: now.Add(-minimumProgressStall + time.Microsecond)},
 		{name: "MinimumElapsed", rttMicros: 1, lastProgressAt: now.Add(-minimumProgressStall), want: 250_000},
 		{name: "RTTPending", rttMicros: 200_000, lastProgressAt: now.Add(-400 * time.Millisecond)},
-		{name: "RTTElapsed", rttMicros: 200_000,
-			lastProgressAt: now.Add(-400*time.Millisecond - progressStallReportMargin), want: 450_000},
+		{
+			name:           "RTTElapsed",
+			rttMicros:      200_000,
+			lastProgressAt: now.Add(-400*time.Millisecond - progressStallReportMargin),
+			want:           450_000,
+		},
 		{name: "LaterCommit", rttMicros: 1, lastProgressAt: now.Add(-2 * time.Hour), want: 3_600_000_000},
 		{name: "Overflow", rttMicros: math.MaxUint64, lastProgressAt: now.Add(-time.Hour)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			lane := &scheduledLane{rttMicros: tt.rttMicros, deliveryRate: 1_000_000, lastProgressAt: tt.lastProgressAt}
+			lane := &scheduledLane{
+				rttMicros:      tt.rttMicros,
+				deliveryRate:   1_000_000,
+				lastProgressAt: tt.lastProgressAt,
+			}
 			if got := laneProgressStallMicros(lane, now, now.Add(-time.Hour), 0); got != tt.want {
 				t.Fatalf("laneProgressStallMicros() = %d, want %d", got, tt.want)
 			}
@@ -2088,7 +2193,9 @@ func TestSchedulerRecoversAfterQueuedExpiry(t *testing.T) {
 	})
 	lane := &scheduledLane{
 		registration: schedulerRegistration(1, 1, store),
-		rttMicros:    1, deliveryRate: 1_000_000, degraded: true,
+		rttMicros:    1,
+		deliveryRate: 1_000_000,
+		degraded:     true,
 	}
 	if err := store.push(schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Millisecond))); err != nil {
 		t.Fatal(err)
@@ -2137,7 +2244,8 @@ func TestSchedulerDuplicatesReportAcrossLanes(t *testing.T) {
 		first.registration.LaneID:  first,
 		second.registration.LaneID: second,
 	}, protocol.DeliveryReport{
-		LaneID: first.registration.LaneID, Generation: 1,
+		LaneID:     first.registration.LaneID,
+		Generation: 1,
 	}, time.Now(), func(sent bool) {
 		if sent {
 			completed++
@@ -2217,22 +2325,28 @@ func TestSchedulerReusesControlLaneOrder(t *testing.T) {
 func TestScheduledLaneTimingUsesFirstSample(t *testing.T) {
 	lane := &scheduledLane{rttMicros: defaultInitialRTTMicros}
 	lane.applyTiming(clockmap.Sample{
-		LocalSendMicros: 1000, RemoteReceiveMicros: 1010, RemoteSendMicros: 1020,
-		LocalReceiveMicros: 1110,
+		LocalSendMicros:     1000,
+		RemoteReceiveMicros: 1010,
+		RemoteSendMicros:    1020,
+		LocalReceiveMicros:  1110,
 	}, false)
 	if lane.rttMicros != 100 || lane.minimumRTTMicros != 100 || !lane.rttObserved {
 		t.Fatalf("first timing state = %d, observed %t", lane.rttMicros, lane.rttObserved)
 	}
 	lane.applyTiming(clockmap.Sample{
-		LocalSendMicros: 2000, RemoteReceiveMicros: 2010, RemoteSendMicros: 2020,
-		LocalReceiveMicros: 2190,
+		LocalSendMicros:     2000,
+		RemoteReceiveMicros: 2010,
+		RemoteSendMicros:    2020,
+		LocalReceiveMicros:  2190,
 	}, false)
 	if lane.rttMicros != weightedAverage7(100, 180) || lane.minimumRTTMicros != 100 {
 		t.Fatalf("smoothed RTT = %d", lane.rttMicros)
 	}
 	lane.applyTiming(clockmap.Sample{
-		LocalSendMicros: 3000, RemoteReceiveMicros: 3010, RemoteSendMicros: 3020,
-		LocalReceiveMicros: 3070,
+		LocalSendMicros:     3000,
+		RemoteReceiveMicros: 3010,
+		RemoteSendMicros:    3020,
+		LocalReceiveMicros:  3070,
 	}, false)
 	if lane.minimumRTTMicros != 60 {
 		t.Fatalf("minimum RTT = %d, want 60", lane.minimumRTTMicros)
@@ -2253,9 +2367,12 @@ func schedulerLaneWithLimits(t *testing.T, id, group byte, rtt, rate uint64,
 	store := newTestStore(t, limits, time.Now)
 	store.transportReported.Store(minimumTransportProofBytes)
 	lane := &scheduledLane{
-		registration: schedulerRegistration(id, group, store),
-		rttMicros:    rtt, deliveryRate: rate, rttObserved: true, rateObserved: true,
+		registration:   schedulerRegistration(id, group, store),
+		rttMicros:      rtt,
+		deliveryRate:   rate,
+		rateObserved:   true,
 		probeByteLimit: baseTransportProbeBytes,
+		rttObserved:    true,
 	}
 	store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), 0)
 	lane.registration.SendDeliveryReport = func(report protocol.DeliveryReport, _ time.Time, sent func()) bool {
@@ -2267,11 +2384,15 @@ func schedulerLaneWithLimits(t *testing.T, id, group byte, rtt, rate uint64,
 
 func schedulerRegistration(id, group byte, store *TransmissionStore) LaneRegistration {
 	return LaneRegistration{
-		LaneID: protocol.LaneID(id), Generation: 1, PathGroupID: protocol.PathGroupID(group),
-		Store: store, Abandon: func() {}, SendControl: func(protocol.Frame, func()) bool { return true },
+		LaneID:               protocol.LaneID(id),
+		Generation:           1,
+		PathGroupID:          protocol.PathGroupID(group),
+		Store:                store,
+		Abandon:              func() {},
+		SendControl:          func(protocol.Frame, func()) bool { return true },
 		ValidatePingProgress: func(uint64) bool { return true },
-		SendMeasurement:      func(MeasurementWrite) bool { return true },
 		SendDeliveryReport:   func(protocol.DeliveryReport, time.Time, func()) bool { return true },
+		SendMeasurement:      func(MeasurementWrite) bool { return true },
 	}
 }
 
@@ -2300,11 +2421,16 @@ func readSchedulerPacket(t *testing.T, payload []byte) datagram.Packet {
 }
 
 func schedulerTransmission(packetID uint64, kind wgpacket.Kind, deadline time.Time) retainedTransmission {
-	data := protocol.Data{PacketID: packetID, DeadlineMicros: uint64(deadline.UnixMicro()), Payload: relayWireGuardPacket(kind)}
+	data := protocol.Data{
+		PacketID:       packetID,
+		DeadlineMicros: uint64(deadline.UnixMicro()),
+		Payload:        relayWireGuardPacket(kind),
+	}
 	return retainedTransmission{
-		packetID: packetID, deadlineMicros: uint64(deadline.UnixMicro()),
-		packet: datagram.Packet{Kind: kind, Payload: data.Payload},
-		size:   uint32(dataFrameSize(data)),
+		packetID:       packetID,
+		deadlineMicros: uint64(deadline.UnixMicro()),
+		packet:         datagram.Packet{Kind: kind, Payload: data.Payload},
+		size:           uint32(dataFrameSize(data)),
 	}
 }
 
@@ -2401,8 +2527,12 @@ func TestSchedulerScheduleVariableFrameSize(t *testing.T) {
 				defer func() { releaseTransmissions(lane.registration.Store.drain()) }()
 				payload := make([]byte, tt.payloadSize)
 				copy(payload, relayWireGuardPacket(wgpacket.TransportData))
-				if err := ingress.Push(packetqueue.Item[Packet]{Value: Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-					Size: len(payload), Priority: packetqueue.PriorityNormal, Deadline: monotime.Time(tt.deadline)}); err != nil {
+				if err := ingress.Push(packetqueue.Item[Packet]{
+					Value:    Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+					Size:     len(payload),
+					Priority: packetqueue.PriorityNormal,
+					Deadline: monotime.Time(tt.deadline),
+				}); err != nil {
 					t.Fatal(err)
 				}
 				var item packetqueue.Item[Packet]
@@ -2456,6 +2586,7 @@ func TestSchedulerObserveDeliveryReport(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("CanceledReader", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			scheduler := &Scheduler{events: make(chan schedulerEvent, 1)}
@@ -2488,6 +2619,7 @@ func TestSchedulerObserveDeliveryReport(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("CanceledBeforeQueue", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			scheduler := &Scheduler{events: make(chan schedulerEvent)}

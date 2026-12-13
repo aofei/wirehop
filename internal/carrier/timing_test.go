@@ -166,8 +166,11 @@ func TestStreamConnWriteDataBatchWithin(t *testing.T) {
 				data := make([]protocol.Data, 16)
 				var encoded []byte
 				for index := range data {
-					data[index] = protocol.Data{PacketID: uint64(index + 1), DeadlineMicros: 1_000_000,
-						Payload: bytes.Repeat([]byte{byte(index)}, 1400)}
+					data[index] = protocol.Data{
+						PacketID:       uint64(index + 1),
+						DeadlineMicros: 1_000_000,
+						Payload:        bytes.Repeat([]byte{byte(index)}, 1400),
+					}
 					var err error
 					encoded, err = protocol.AppendDataFrame(encoded, data[index])
 					if err != nil {

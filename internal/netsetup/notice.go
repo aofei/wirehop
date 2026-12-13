@@ -15,7 +15,11 @@ type RetryNotice struct {
 
 // NewRetryNotice starts a quiet 30-second preparation window before failed attempts can produce warnings.
 func NewRetryNotice(logger *slog.Logger, operation string) *RetryNotice {
-	return &RetryNotice{logger: logger, operation: operation, next: time.Now().Add(30 * time.Second)}
+	return &RetryNotice{
+		logger:    logger,
+		operation: operation,
+		next:      time.Now().Add(30 * time.Second),
+	}
 }
 
 // Failed emits at most one warning per minute after the initial quiet window.

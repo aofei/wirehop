@@ -10,8 +10,11 @@ import (
 
 func TestQueueNextDeadline(t *testing.T) {
 	t.Run("OrderedExpiry", testQueueNextDeadlineOrderedExpiry)
+
 	t.Run("NonFIFOExpiry", testQueueNextDeadlineNonFIFOExpiry)
+
 	t.Run("FailedControlPreemption", testQueueNextDeadlineFailedControlPreemption)
+
 	t.Run("PriorityBounds", testQueueNextDeadlinePriorityBounds)
 }
 
@@ -136,7 +139,12 @@ func testQueueNextDeadlineFailedControlPreemption(t *testing.T) {
 		t.Fatal("failed to reserve the other owner's capacity")
 	}
 	defer budget.Release(1, 1)
-	if err := queue.Push(Item[int]{Value: 2, Size: 2, Priority: PriorityControl, Deadline: deadline}); !errors.Is(err, ErrFull) {
+	if err := queue.Push(Item[int]{
+		Value:    2,
+		Size:     2,
+		Priority: PriorityControl,
+		Deadline: deadline,
+	}); !errors.Is(err, ErrFull) {
 		t.Fatalf("control admission = %v, want aggregate capacity rejection", err)
 	}
 	if queue.Len() != 0 || !queue.NextDeadline(queue.Now()).IsZero() {
@@ -164,8 +172,10 @@ func testQueueNextDeadlinePriorityBounds(t *testing.T) {
 	push := func(index int, priority Priority, lifetime time.Duration) {
 		t.Helper()
 		if err := queue.Push(Item[ownedQueueValue]{
-			Value: ownedQueueValue{releases: &releases[index]}, Size: 1,
-			Priority: priority, Deadline: start.Add(lifetime),
+			Value:    ownedQueueValue{releases: &releases[index]},
+			Size:     1,
+			Priority: priority,
+			Deadline: start.Add(lifetime),
 		}); err != nil {
 			t.Fatal(err)
 		}

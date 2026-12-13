@@ -45,19 +45,33 @@ func TestSchedulerTransportLaneOrderMembership(t *testing.T) {
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			registration := schedulerRegistration(2, 2, store)
 			result := make(chan error, 1)
-			event := schedulerEvent{kind: schedulerRegister, registration: registration, result: result}
+			event := schedulerEvent{
+				kind:         schedulerRegister,
+				registration: registration,
+				result:       result,
+			}
 			var wantErr error
 			want := primary
 			switch action {
 			case "Replace":
 				event.registration.Generation = 2
 			case "Remove", "StaleRemove":
-				event = schedulerEvent{kind: schedulerRemove, laneID: 2, generation: 1, result: result}
+				event = schedulerEvent{
+					kind:       schedulerRemove,
+					laneID:     2,
+					generation: 1,
+					result:     result,
+				}
 				if action == "StaleRemove" {
 					event.generation = 2
 				}
 			case "RemoveLast":
-				event = schedulerEvent{kind: schedulerRemove, laneID: 1, generation: 1, result: result}
+				event = schedulerEvent{
+					kind:       schedulerRemove,
+					laneID:     1,
+					generation: 1,
+					result:     result,
+				}
 				previous = primary
 				want = nil
 			case "StaleRegister":

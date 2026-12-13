@@ -19,6 +19,7 @@ func TestRetryNotice(t *testing.T) {
 			t.Fatalf("unexpected early recovery output: %s", &output)
 		}
 	})
+
 	t.Run("RateLimitedWarningsAndRecovery", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var output bytes.Buffer
@@ -44,6 +45,7 @@ func TestRetryNotice(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("NoLogger", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			notice := NewRetryNotice(nil, "test operation")

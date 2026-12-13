@@ -73,11 +73,14 @@ func TestStart(t *testing.T) {
 		domain         bool
 	}{
 		{
-			name: "Transparent", localReserved: wgpacket.Reserved{7, 8, 9},
-			targetReserved: wgpacket.Reserved{7, 8, 9}, domain: true,
+			name:           "Transparent",
+			localReserved:  wgpacket.Reserved{7, 8, 9},
+			targetReserved: wgpacket.Reserved{7, 8, 9},
+			domain:         true,
 		},
 		{
-			name: "ReservedTranslation", reserved: wgpacket.Reserved{1, 2, 3},
+			name:           "ReservedTranslation",
+			reserved:       wgpacket.Reserved{1, 2, 3},
 			targetReserved: wgpacket.Reserved{1, 2, 3},
 		},
 	} {
@@ -94,8 +97,10 @@ func TestStart(t *testing.T) {
 				resolver = &staticResolver{addresses: []netip.Addr{targetAddress.Addr()}}
 			}
 			instance, err := Start(context.Background(), Config{
-				Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: endpoint,
-				Reserved: test.reserved, Resolver: resolver,
+				Listen:   netip.MustParseAddrPort("127.0.0.1:0"),
+				Target:   endpoint,
+				Reserved: test.reserved,
+				Resolver: resolver,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -143,8 +148,9 @@ func TestStart(t *testing.T) {
 			targetConnection := listenUDP(t)
 			targetAddress := targetConnection.LocalAddr().(*net.UDPAddr).AddrPort()
 			resolver := &staticResolver{
-				addresses: []netip.Addr{targetAddress.Addr()}, failures: 1,
-				err: test.err,
+				addresses: []netip.Addr{targetAddress.Addr()},
+				err:       test.err,
+				failures:  1,
 			}
 			instance, err := Start(context.Background(), Config{
 				Listen:   netip.MustParseAddrPort("127.0.0.1:0"),
@@ -174,15 +180,16 @@ func TestStart(t *testing.T) {
 		resolver := resolverFunc(func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
 			close(started)
 			select {
-			case <-release:
-				return []netip.Addr{targetAddress.Addr()}, nil
 			case <-ctx.Done():
 				return nil, ctx.Err()
+			case <-release:
+				return []netip.Addr{targetAddress.Addr()}, nil
 			}
 		})
 		instance, err := Start(context.Background(), Config{
-			Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-			Target: target.MustParse("wg.example.com:" + strconv.Itoa(int(targetAddress.Port()))), Resolver: resolver,
+			Listen:   netip.MustParseAddrPort("127.0.0.1:0"),
+			Target:   target.MustParse("wg.example.com:" + strconv.Itoa(int(targetAddress.Port()))),
+			Resolver: resolver,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -217,8 +224,9 @@ func TestStart(t *testing.T) {
 		occupied := listenUDP(t)
 		resolver := &staticResolver{err: errTestEndpoint}
 		instance, err := Start(context.Background(), Config{
-			Listen: occupied.LocalAddr().(*net.UDPAddr).AddrPort(),
-			Target: target.MustParse("wg.example.com:51820"), Resolver: resolver,
+			Listen:   occupied.LocalAddr().(*net.UDPAddr).AddrPort(),
+			Target:   target.MustParse("wg.example.com:51820"),
+			Resolver: resolver,
 		})
 		if instance != nil || err == nil || resolver.calls.Load() != 0 {
 			t.Fatalf("Start() = %v, %v after %d DNS calls", instance, err, resolver.calls.Load())
@@ -301,7 +309,9 @@ func TestStartDropsReservedMismatch(t *testing.T) {
 	}
 	reserved := wgpacket.Reserved{1, 2, 3}
 	instance, err := Start(context.Background(), Config{
-		Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: targetEndpoint, Reserved: reserved,
+		Listen:   netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:   targetEndpoint,
+		Reserved: reserved,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -332,9 +342,12 @@ func TestForwarderPreparationFailure(t *testing.T) {
 		want   error
 	}{
 		{
-			name:   "ResolverFailure",
-			config: Config{Target: target.MustParse("wg.example.com:51820"), Resolver: &staticResolver{err: errTestEndpoint}},
-			want:   errTestEndpoint,
+			name: "ResolverFailure",
+			config: Config{
+				Target:   target.MustParse("wg.example.com:51820"),
+				Resolver: &staticResolver{err: errTestEndpoint},
+			},
+			want: errTestEndpoint,
 		},
 		{
 			name: "TargetSocketPermission",
@@ -395,7 +408,9 @@ func TestForwarderRetriesUntilCanceled(t *testing.T) {
 						<-ctx.Done()
 						return datagram.Packet{}, ctx.Err()
 					}},
-					cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}),
+					cancel: cancel,
+					ready:  make(chan struct{}),
+					done:   make(chan struct{}),
 				}
 				go instance.run(ctx, Config{Target: target.MustParse("wg.example.com:51820"), Resolver: resolver})
 				synctest.Sleep(2 * time.Minute)
@@ -421,7 +436,8 @@ func TestForwarderRetriesUntilCanceled(t *testing.T) {
 func TestForwarderCloseCancelsLookup(t *testing.T) {
 	started := make(chan struct{})
 	instance, err := Start(context.Background(), Config{
-		Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: target.MustParse("wg.example.com:51820"),
+		Listen: netip.MustParseAddrPort("127.0.0.1:0"),
+		Target: target.MustParse("wg.example.com:51820"),
 		Resolver: resolverFunc(func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
 			close(started)
 			<-ctx.Done()
@@ -451,16 +467,19 @@ func TestForwarderRecoversAfterProlongedDNSFailure(t *testing.T) {
 				<-ctx.Done()
 				return datagram.Packet{}, ctx.Err()
 			}},
-			cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}),
+			cancel: cancel,
+			ready:  make(chan struct{}),
+			done:   make(chan struct{}),
 		}
 		go instance.run(ctx, Config{
-			Target: target.MustParse("wg.example.com:51820"), Logger: slog.New(slog.NewTextHandler(&output, nil)),
+			Target: target.MustParse("wg.example.com:51820"),
 			Resolver: resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
 				if time.Since(started) < time.Minute {
 					return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
 				}
 				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 			}),
+			Logger: slog.New(slog.NewTextHandler(&output, nil)),
 		})
 		defer instance.Close()
 		readyContext, cancelReady := context.WithTimeout(ctx, 2*time.Minute)
@@ -481,7 +500,8 @@ func TestForwarderWaitPreservesEndpointFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance, err := Start(context.Background(), Config{
-		Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: targetEndpoint,
+		Listen: netip.MustParseAddrPort("127.0.0.1:0"),
+		Target: targetEndpoint,
 	})
 	if err != nil {
 		t.Fatal(err)

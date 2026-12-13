@@ -140,7 +140,12 @@ func TestVerifyRTTStepOrigins(t *testing.T) {
 					}
 				}
 				flow.ServerOutput.Intervals = append(flow.ServerOutput.Intervals, flowIntervalResult{
-					Sum: flowInterval{Start: float64(index), End: float64(index + 1), Bytes: bytes, Sender: new(bool)},
+					Sum: flowInterval{
+						Bytes:  bytes,
+						Start:  float64(index),
+						End:    float64(index + 1),
+						Sender: new(bool),
+					},
 				})
 			}
 			for index := 10; index < len(flow.Intervals); index++ {
@@ -199,8 +204,18 @@ func originFlow(offset, stopped int) flowResult {
 	sender, receiver := true, false
 	for index := range 20 {
 		flow.Intervals = append(flow.Intervals, flowIntervalResult{
-			Sum:     flowInterval{Start: float64(index), End: float64(index + 1), Bytes: 1000, Sender: &sender},
-			Reverse: flowInterval{Start: float64(index), End: float64(index + 1), Bytes: 1000, Sender: &receiver},
+			Sum: flowInterval{
+				Bytes:  1000,
+				Start:  float64(index),
+				End:    float64(index + 1),
+				Sender: &sender,
+			},
+			Reverse: flowInterval{
+				Bytes:  1000,
+				Start:  float64(index),
+				End:    float64(index + 1),
+				Sender: &receiver,
+			},
 		})
 	}
 	for index := range 20 - offset {
@@ -209,7 +224,12 @@ func originFlow(offset, stopped int) flowResult {
 			bytes = 1000
 		}
 		flow.ServerOutput.Intervals = append(flow.ServerOutput.Intervals, flowIntervalResult{
-			Sum: flowInterval{Start: float64(index), End: float64(index + 1), Bytes: bytes, Sender: &receiver},
+			Sum: flowInterval{
+				Bytes:  bytes,
+				Start:  float64(index),
+				End:    float64(index + 1),
+				Sender: &receiver,
+			},
 		})
 	}
 	return flow

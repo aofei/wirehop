@@ -30,10 +30,10 @@ func TestSchedulerSelectTransportCandidatesHealthyPrimary(t *testing.T) {
 		{name: "AbandoningPreferred", state: "Abandoning", want: 2},
 		{name: "PausedMeasuredPromotionWaits", paused: true, measured: true, want: 1},
 		{name: "PausedFullPrimary", paused: true, full: true},
-		{name: "PausedStartup", paused: true, state: "Startup"},
-		{name: "PausedMissing", paused: true, state: "Missing"},
-		{name: "PausedDegraded", paused: true, state: "Degraded"},
-		{name: "PausedAbandoning", paused: true, state: "Abandoning"},
+		{name: "PausedStartup", state: "Startup", paused: true},
+		{name: "PausedMissing", state: "Missing", paused: true},
+		{name: "PausedDegraded", state: "Degraded", paused: true},
+		{name: "PausedAbandoning", state: "Abandoning", paused: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
@@ -62,7 +62,10 @@ func TestSchedulerSelectTransportCandidatesHealthyPrimary(t *testing.T) {
 				count = 10
 			}
 			for range count {
-				if err := primary.registration.Store.push(retainedTransmission{deadlineMicros: uint64(now.Add(5 * time.Second).UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]}}); err != nil {
+				if err := primary.registration.Store.push(retainedTransmission{
+					deadlineMicros: uint64(now.Add(5 * time.Second).UnixMicro()),
+					packet:         datagram.Packet{Payload: probePadding[:]},
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}

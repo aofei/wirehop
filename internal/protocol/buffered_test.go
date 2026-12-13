@@ -129,8 +129,9 @@ func BenchmarkBufferedDataBatch(b *testing.B) {
 			for index := range 16 {
 				var err error
 				encoded, err = AppendDataFrame(encoded, Data{
-					PacketID: 1_000_000_000 + uint64(index), DeadlineMicros: 86_405_000_000,
-					Payload: payload,
+					PacketID:       1_000_000_000 + uint64(index),
+					DeadlineMicros: 86_405_000_000,
+					Payload:        payload,
 				})
 				if err != nil {
 					b.Fatal(err)

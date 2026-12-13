@@ -215,7 +215,7 @@ func BenchmarkRemoteReceiveBatch(b *testing.B) {
 				netip.MustParseAddrPort("192.0.2.1:51820"),
 				netip.MustParseAddrPort("192.0.2.2:51820"),
 			}
-			remote := &Remote{current: peers[0], candidates: peers}
+			remote := &Remote{candidates: peers, current: peers[0]}
 			messages := make([]udpMessage, tt.size)
 			for i := range messages {
 				messages[i] = udpMessage{payload: wireGuardPacket(4, 1420), peer: peers[i%tt.peers]}

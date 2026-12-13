@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// attachReceiverCounters makes discrete deliveries at interval midpoints for synthetic scenario fixtures.
-// These fixtures exercise direction and phase selection. Boundary uncertainty has separate event-level tests.
+// attachReceiverCounters makes discrete deliveries at interval midpoints for synthetic scenario fixtures. These
+// fixtures exercise direction and phase selection. Boundary uncertainty has separate event-level tests.
 func attachReceiverCounters(flow *flowResult, scenario string) {
 	for _, direction := range receiverDirections(scenario, flow) {
 		receiver := direction.receiver
@@ -32,7 +32,11 @@ func attachReceiverCounters(flow *flowResult, scenario string) {
 			trace.Ended = trace.Started + int64(math.Round(sample.End*1e9))
 			if sample.Bytes > 0 {
 				at := trace.Started + int64(math.Round((sample.Start+sample.End)/2*1e9))
-				trace.Events = append(trace.Events, receiverEvent{Began: at, Ended: at, Bytes: sample.Bytes})
+				trace.Events = append(trace.Events, receiverEvent{
+					Began: at,
+					Ended: at,
+					Bytes: sample.Bytes,
+				})
 				trace.Total += sample.Bytes
 			}
 		}
@@ -64,13 +68,17 @@ func writeReceiverTrace(t *testing.T, directory, role string, trace *receiverTra
 }
 
 func TestMeasureWindowCounterBounds(t *testing.T) {
-	trace := &receiverTrace{Started: 100e9, Ended: 110e9, Events: []receiverEvent{
-		{Began: 100e9, Ended: 100e9, Bytes: 1},
-		{Began: 101e9 - 1, Ended: 101e9 + 1, Bytes: 10},
-		{Began: 102e9, Ended: 102e9, Bytes: 100},
-		{Began: 103e9 - 1, Ended: 103e9, Bytes: 1000},
-		{Began: 103e9, Ended: 103e9, Bytes: 10000},
-	}}
+	trace := &receiverTrace{
+		Started: 100e9,
+		Ended:   110e9,
+		Events: []receiverEvent{
+			{Began: 100e9, Ended: 100e9, Bytes: 1},
+			{Began: 101e9 - 1, Ended: 101e9 + 1, Bytes: 10},
+			{Began: 102e9, Ended: 102e9, Bytes: 100},
+			{Began: 103e9 - 1, Ended: 103e9, Bytes: 1000},
+			{Began: 103e9, Ended: 103e9, Bytes: 10000},
+		},
+	}
 	for _, tt := range []struct {
 		name         string
 		originOffset float64
@@ -91,7 +99,11 @@ func TestMeasureWindowCounterBounds(t *testing.T) {
 		{name: "NotFinite", end: math.NaN(), wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			measurement, err := measureWindow(trace, 100+tt.originOffset, throughputWindow{name: tt.name, start: tt.start, end: tt.end})
+			measurement, err := measureWindow(trace, 100+tt.originOffset, throughputWindow{
+				name:  tt.name,
+				start: tt.start,
+				end:   tt.end,
+			})
 			if (err != nil) != tt.wantErr || measurement.LowerBytes != tt.lower || measurement.UpperBytes != tt.upper {
 				t.Fatalf("measureWindow() = %+v, %v", measurement, err)
 			}
@@ -114,10 +126,13 @@ func TestMeasureThroughputCounterThreshold(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for shift := -1000; shift <= 1000; shift++ {
-				trace := &receiverTrace{Ended: 110e9, Events: []receiverEvent{
-					{Began: 101e9, Ended: 101e9, Bytes: 100},
-					{Began: 106e9, Ended: 106e9, Bytes: tt.bytes},
-				}}
+				trace := &receiverTrace{
+					Ended: 110e9,
+					Events: []receiverEvent{
+						{Began: 101e9, Ended: 101e9, Bytes: 100},
+						{Began: 106e9, Ended: 106e9, Bytes: tt.bytes},
+					},
+				}
 				if tt.uncertain {
 					trace.Events[1].Began = 105e9 - 2e6
 					trace.Events[1].Ended = 105e9 + 2e6
@@ -138,17 +153,20 @@ func TestMeasureThroughputCounterThreshold(t *testing.T) {
 func TestLoadReceiverTrace(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
-		mutate  func(*receiverTrace, *flowResult)
 		wantErr bool
+		mutate  func(*receiverTrace, *flowResult)
 	}{
 		{name: "Conserved"},
 		{name: "LiteralDirectory"},
-		{name: "BidirectionalPeerDiffers", mutate: func(_ *receiverTrace, flow *flowResult) {
-			flow.End.Received.Sender = new(true)
-			flow.End.Received.Bytes = 9999
-			flow.End.ReverseReceived.Sender = new(false)
-			flow.End.ReverseReceived.Bytes = 100
-		}},
+		{
+			name: "BidirectionalPeerDiffers",
+			mutate: func(_ *receiverTrace, flow *flowResult) {
+				flow.End.Received.Sender = new(true)
+				flow.End.Received.Bytes = 9999
+				flow.End.ReverseReceived.Sender = new(false)
+				flow.End.ReverseReceived.Bytes = 100
+			},
+		},
 		{name: "LostIntervalBytes", wantErr: true, mutate: func(_ *receiverTrace, flow *flowResult) { flow.Intervals[0].Sum.Bytes-- }},
 		{name: "WrongLocalTotal", wantErr: true, mutate: func(_ *receiverTrace, flow *flowResult) { flow.End.Received.Bytes-- }},
 		{name: "TraceTotalMismatch", wantErr: true, mutate: func(trace *receiverTrace, _ *flowResult) { trace.Total-- }},
@@ -171,10 +189,18 @@ func TestLoadReceiverTrace(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			trace := &receiverTrace{Started: 100e9, Ended: 104e9, Total: 100, Events: []receiverEvent{
-				{Began: 101e9, Ended: 101e9 + 1, Bytes: 40}, {Began: 102e9, Ended: 102e9 + 1, Bytes: 60},
-			}}
-			flow := &flowResult{Started: 100, Intervals: []flowIntervalResult{{Sum: flowInterval{Bytes: 100, Sender: new(false)}}}}
+			trace := &receiverTrace{
+				Started: 100e9,
+				Ended:   104e9,
+				Total:   100,
+				Events: []receiverEvent{
+					{Began: 101e9, Ended: 101e9 + 1, Bytes: 40}, {Began: 102e9, Ended: 102e9 + 1, Bytes: 60},
+				},
+			}
+			flow := &flowResult{
+				Intervals: []flowIntervalResult{{Sum: flowInterval{Bytes: 100, Sender: new(false)}}},
+				Started:   100,
+			}
 			flow.End.Received.Bytes, flow.End.Received.Sender = 100, new(false)
 			if tt.mutate != nil {
 				tt.mutate(trace, flow)
@@ -274,10 +300,23 @@ func TestLoadReceiverTraceRecordIntegrity(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
-			trace := &receiverTrace{Started: 100e9, Ended: 104e9, Total: 100, Events: []receiverEvent{
-				{Began: 101e9, Ended: 101e9, Bytes: 40}, {Began: 102e9, Ended: 102e9, Bytes: 60},
-			}}
-			flow := &flowResult{Started: 100, Intervals: []flowIntervalResult{{Sum: flowInterval{Start: 0, End: 4, Bytes: 100, Sender: new(false)}}}}
+			trace := &receiverTrace{
+				Started: 100e9,
+				Ended:   104e9,
+				Total:   100,
+				Events: []receiverEvent{
+					{Began: 101e9, Ended: 101e9, Bytes: 40}, {Began: 102e9, Ended: 102e9, Bytes: 60},
+				},
+			}
+			flow := &flowResult{
+				Intervals: []flowIntervalResult{{Sum: flowInterval{
+					Bytes:  100,
+					Start:  0,
+					End:    4,
+					Sender: new(false),
+				}}},
+				Started: 100,
+			}
 			flow.End.Received.Bytes, flow.End.Received.Sender = 100, new(false)
 			writeReceiverTrace(t, directory, "client", trace)
 			if _, err := loadReceiverTrace(directory, "client", flow); err != nil {
@@ -330,9 +369,17 @@ func TestVerifyProgressCounterBoundaries(t *testing.T) {
 		{name: "UncertainEnd", event: receiverEvent{Began: 120e9 - 1, Ended: 120e9 + 1, Bytes: 1}, want: "inconclusive"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			flow := flowResult{Started: 100, ServerOutput: &flowResult{Started: 100, Receiver: &receiverTrace{
-				Started: 100e9, Ended: 121e9, Events: []receiverEvent{tt.event},
-			}}}
+			flow := flowResult{
+				Started: 100,
+				ServerOutput: &flowResult{
+					Started: 100,
+					Receiver: &receiverTrace{
+						Started: 100e9,
+						Ended:   121e9,
+						Events:  []receiverEvent{tt.event},
+					},
+				},
+			}
 			measured, err := verifyProgress("tcp-stall", flow, 20)
 			if (err != nil) != (tt.want != "pass") || len(measured) != 1 || measured[0].Status != tt.want {
 				t.Fatalf("verifyProgress() = %+v, %v", measured, err)

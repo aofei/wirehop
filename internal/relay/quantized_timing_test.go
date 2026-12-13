@@ -20,8 +20,10 @@ func TestScheduledLaneShouldRefreshTimingQuantizedQueue(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := scheduledLane{
-				minimumRTTMicros: 200_000, rttMicros: tt.rtt,
-				deliveryRate: tt.rate, rateObserved: true,
+				rttMicros:        tt.rtt,
+				minimumRTTMicros: 200_000,
+				deliveryRate:     tt.rate,
+				rateObserved:     true,
 			}
 			now := time.Unix(100, 0)
 			if got := lane.shouldRefreshTiming(now, tt.rtt); got != tt.wantImmediate {
@@ -52,8 +54,10 @@ func TestScheduledLaneShouldRefreshTimingQuantizedQueue(t *testing.T) {
 
 func TestScheduledLaneCleanTimingResetsAmbiguity(t *testing.T) {
 	lane := scheduledLane{
-		minimumRTTMicros: 200_000, rttMicros: 1_700_000,
-		deliveryRate: 3400, rateObserved: true,
+		rttMicros:        1_700_000,
+		minimumRTTMicros: 200_000,
+		deliveryRate:     3400,
+		rateObserved:     true,
 	}
 	now := time.Unix(100, 0)
 	if lane.shouldRefreshTiming(now, 1_700_000) || lane.ambiguousTimingSince != now {
@@ -70,7 +74,8 @@ func TestScheduledLaneCleanTimingResetsAmbiguity(t *testing.T) {
 
 func TestScheduledLaneTimingIgnoresExpiredStartupPeak(t *testing.T) {
 	lane := scheduledLane{
-		minimumRTTMicros: 200_000, rttMicros: 1_700_000,
+		rttMicros:        1_700_000,
+		minimumRTTMicros: 200_000,
 	}
 	lane.updateDeliveryRate(deliverySample{bytes: 16_384, intervalMicros: 1_000_000}, 1_000_000)
 	lane.updateDeliveryRate(deliverySample{bytes: 3400, intervalMicros: 1_000_000}, 3_000_000)

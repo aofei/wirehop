@@ -20,16 +20,35 @@ func TestScheduledLaneApplyReportCredit(t *testing.T) {
 		wantRate  uint64
 		want      uint64
 	}{
-		{name: "ShrinkWithExistingPrefix", rate: 400_000, committed: 8, reported: 4,
-			elapsed: 400 * time.Millisecond, wantRate: 40_960, want: 9830},
-		{name: "GrowFromReportedCapacity", rate: 10_000, committed: 1, reported: 1,
-			elapsed: 10 * time.Millisecond, wantRate: 409_600, want: 61_440},
+		{
+			name:      "ShrinkWithExistingPrefix",
+			rate:      400_000,
+			committed: 8,
+			reported:  4,
+			elapsed:   400 * time.Millisecond,
+			wantRate:  40_960,
+			want:      9830,
+		},
+		{
+			name:      "GrowFromReportedCapacity",
+			rate:      10_000,
+			committed: 1,
+			reported:  1,
+			elapsed:   10 * time.Millisecond,
+			wantRate:  409_600,
+			want:      61_440,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			store := newFlightCreditStore(t, &now, 65_536)
-			lane := &scheduledLane{registration: schedulerRegistration(1, 1, store),
-				rttMicros: 10_000, minimumRTTMicros: 10_000, deliveryRate: test.rate, rateObserved: true}
+			lane := &scheduledLane{
+				registration:     schedulerRegistration(1, 1, store),
+				rttMicros:        10_000,
+				minimumRTTMicros: 10_000,
+				deliveryRate:     test.rate,
+				rateObserved:     true,
+			}
 			lane.registration.ValidatePingProgress = func(uint64) bool {
 				if !store.mu.TryLock() {
 					t.Fatal("report validation ran under the store lock")
@@ -100,8 +119,13 @@ func TestScheduledLaneApplyReportCreditUnchanged(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			store := newFlightCreditStore(t, &now, 65_536)
-			lane := &scheduledLane{registration: schedulerRegistration(1, 1, store),
-				rttMicros: 10_000, minimumRTTMicros: 10_000, deliveryRate: 400_000, rateObserved: true}
+			lane := &scheduledLane{
+				registration:     schedulerRegistration(1, 1, store),
+				rttMicros:        10_000,
+				minimumRTTMicros: 10_000,
+				deliveryRate:     400_000,
+				rateObserved:     true,
+			}
 			lane.registration.ValidatePingProgress = func(id uint64) bool { return id <= 1 }
 			for id := uint64(1); id <= 5; id++ {
 				if err := store.push(deliverySampleTransmission(t, store, id)); err != nil {
@@ -112,7 +136,11 @@ func TestScheduledLaneApplyReportCreditUnchanged(t *testing.T) {
 				takeOneTransmission(t, store)
 			}
 			now = now.Add(10 * time.Millisecond)
-			if progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 1, PingID: 1, DelayMicros: 1234}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+			if progressed, err := lane.applyReport(protocol.DeliveryReport{
+				DataFrames:  1,
+				PingID:      1,
+				DelayMicros: 1234,
+			}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 				t.Fatalf("initial report = %t, %v", progressed, err)
 			}
 			if test.closed {
@@ -125,7 +153,9 @@ func TestScheduledLaneApplyReportCreditUnchanged(t *testing.T) {
 			usage := store.budget.Usage()
 			consumeFlightCreditReady(store)
 			progressed, err := lane.applyReport(protocol.DeliveryReport{
-				DataFrames: test.data, PingID: test.ping, DelayMicros: math.MaxUint64,
+				DataFrames:  test.data,
+				PingID:      test.ping,
+				DelayMicros: math.MaxUint64,
 			}, uint64(now.Add(time.Second).UnixMicro()), now.Add(time.Second))
 			if progressed || !errors.Is(err, test.want) {
 				t.Fatalf("nonadvancing report = %t, %v, want false, %v", progressed, err, test.want)
@@ -149,17 +179,31 @@ func TestSchedulerApplyReportRoutedCredit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			store := newFlightCreditStore(t, &now, 1<<20)
-			lane := &scheduledLane{registration: schedulerRegistration(1, 1, store),
-				rttMicros: 10_000, minimumRTTMicros: 10_000, deliveryRate: 10_000, rateObserved: true}
+			lane := &scheduledLane{
+				registration:     schedulerRegistration(1, 1, store),
+				rttMicros:        10_000,
+				minimumRTTMicros: 10_000,
+				deliveryRate:     10_000,
+				rateObserved:     true,
+			}
 			source := schedulerLane(t, 2, 2, 200_000, 10_000)
 			source.minimumRTTMicros = 200_000
 			lanes := map[protocol.LaneID]*scheduledLane{1: lane, 2: source}
-			report := protocol.DeliveryReport{LaneID: 1, Generation: 1, PingID: 1, DelayMicros: delay}
+			report := protocol.DeliveryReport{
+				LaneID:      1,
+				Generation:  1,
+				PingID:      1,
+				DelayMicros: delay,
+			}
 			result := make(chan error, 1)
 			var scheduler Scheduler
 			var preferred protocol.LaneID
 			scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-				kind: schedulerReport, laneID: 2, generation: 1, report: report, result: result,
+				kind:       schedulerReport,
+				laneID:     2,
+				generation: 1,
+				report:     report,
+				result:     result,
 			}, now, false)
 			if err := <-result; err != nil {
 				t.Fatal(err)

@@ -41,8 +41,11 @@ func TestIngressMeasurementReadCut(t *testing.T) {
 				}
 				defer queue.Close()
 				endpoint := &measurementReadEndpoint{
-					testEndpoint: newTestEndpoint(), started: make(chan context.Context, 8),
-					complete: make(chan struct{}), prefix: tt.prefix, err: tt.err,
+					testEndpoint: newTestEndpoint(),
+					started:      make(chan context.Context, 8),
+					complete:     make(chan struct{}),
+					prefix:       tt.prefix,
+					err:          tt.err,
 				}
 				defer func() {
 					select {
@@ -145,8 +148,11 @@ func TestSchedulerMeasurementWaitsForReadCut(t *testing.T) {
 				queue, scheduler := feedbackScheduler(t)
 				defer queue.Close()
 				endpoint := &measurementReadEndpoint{
-					testEndpoint: newTestEndpoint(), started: make(chan context.Context, 8),
-					complete: make(chan struct{}), prefix: tt.prefix, err: context.Canceled,
+					testEndpoint: newTestEndpoint(),
+					started:      make(chan context.Context, 8),
+					complete:     make(chan struct{}),
+					prefix:       tt.prefix,
+					err:          context.Canceled,
 				}
 				defer func() {
 					select {

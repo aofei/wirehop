@@ -155,7 +155,10 @@ func main() {
 			Scenario     string                  `json:"scenario"`
 			Measurements []throughputMeasurement `json:"measurements"`
 			Error        string                  `json:"error,omitempty"`
-		}{Scenario: scenario, Measurements: measurements}
+		}{
+			Scenario:     scenario,
+			Measurements: measurements,
+		}
 		if err != nil {
 			report.Error = err.Error()
 		}
@@ -387,7 +390,8 @@ func receiverDirections(scenario string, flow *flowResult) []flowDirection {
 	}
 	if strings.HasSuffix(scenario, "-reverse") || strings.HasSuffix(scenario, "-bidir") {
 		directions = append(directions, flowDirection{
-			name: "reverse", receiver: flow,
+			name:     "reverse",
+			receiver: flow,
 		})
 	}
 	return directions
@@ -575,7 +579,12 @@ func measureThroughput(trace *receiverTrace, origin float64, windows []throughpu
 
 // measureWindow counts definite and possible application deliveries in [start,end), preserving boundary uncertainty.
 func measureWindow(trace *receiverTrace, origin float64, window throughputWindow) (throughputMeasurement, error) {
-	measurement := throughputMeasurement{Phase: window.name, Start: window.start, End: window.end, Status: "invalid"}
+	measurement := throughputMeasurement{
+		Phase:  window.name,
+		Start:  window.start,
+		End:    window.end,
+		Status: "invalid",
+	}
 	if trace == nil || !validTimestamp(origin) || window.start < 0 || !(window.end > window.start) ||
 		math.IsInf(window.end, 0) || origin+window.end >= float64(math.MaxInt64)/1e9 {
 		return measurement, fmt.Errorf("%s has invalid receiver window or missing counter evidence", window.name)
@@ -620,7 +629,11 @@ func verifyProgress(scenario string, flow flowResult, duration float64) ([]throu
 			failures = append(failures, fmt.Errorf("%s direction: %w", direction.name, err))
 			continue
 		}
-		measurement, err := measureWindow(trace, flow.Started, throughputWindow{name: "final progress", start: duration - 1, end: duration})
+		measurement, err := measureWindow(trace, flow.Started, throughputWindow{
+			name:  "final progress",
+			start: duration - 1,
+			end:   duration,
+		})
 		measurement.Direction = direction.name
 		if err == nil && measurement.LowerBytes == 0 {
 			measurement.Status = "no-progress"

@@ -58,11 +58,21 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 				wantFrames int
 				wantError  error
 			}{
-				{name: "CompleteMessage", payload: []byte{0x16, 0, 1, 0x17, 0, 2}, length: 6, wantFrames: 2,
-					wantError: io.ErrUnexpectedEOF},
+				{
+					name:       "CompleteMessage",
+					payload:    []byte{0x16, 0, 1, 0x17, 0, 2},
+					length:     6,
+					wantFrames: 2,
+					wantError:  io.ErrUnexpectedEOF,
+				},
 				{name: "TruncatedMessage", payload: []byte{0x16, 0, 1}, length: 6, wantError: io.ErrUnexpectedEOF},
-				{name: "IncompleteFrame", payload: []byte{0x16, 0, 1, 0x80}, length: 4, wantFrames: 1,
-					wantError: protocol.ErrTrailingFrameData},
+				{
+					name:       "IncompleteFrame",
+					payload:    []byte{0x16, 0, 1, 0x80},
+					length:     4,
+					wantFrames: 1,
+					wantError:  protocol.ErrTrailingFrameData,
+				},
 				{name: "EmptyMessage", wantError: ErrInvalidWebSocketMessage},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
@@ -108,7 +118,8 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 						defer func() { result <- outcome }()
 						if route.toServer {
 							connection, err := AcceptWebSocket(bufferedUpgradeResponseWriter{
-								ResponseWriter: w, size: len(wire),
+								ResponseWriter: w,
+								size:           len(wire),
 							}, r, nil)
 							if err != nil {
 								outcome.err = err

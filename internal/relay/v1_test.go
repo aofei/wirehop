@@ -19,7 +19,12 @@ func TestLaneSendDeliveryReport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
 		parsedAt := time.Now()
-		report := protocol.DeliveryReport{LaneID: 2, Generation: 3, DataFrames: 4, PingID: 5}
+		report := protocol.DeliveryReport{
+			LaneID:     2,
+			Generation: 3,
+			DataFrames: 4,
+			PingID:     5,
+		}
 		synctest.Sleep(10 * time.Millisecond)
 		called := false
 		if !lane.SendDeliveryReport(report, parsedAt, func() { called = true }) {
@@ -113,9 +118,9 @@ func TestLaneObserveTiming(t *testing.T) {
 		ignore bool
 	}{
 		{name: "ZeroSpan", want: 1},
-		{name: "EqualProcessing", sample: clockmap.Sample{LocalReceiveMicros: 20, RemoteSendMicros: 20}, want: 1},
-		{name: "LongerProcessing", sample: clockmap.Sample{LocalReceiveMicros: 20, RemoteSendMicros: 21}, want: 100_000, ignore: true},
-		{name: "PositiveRTT", sample: clockmap.Sample{LocalReceiveMicros: 20, RemoteSendMicros: 15}, want: 5},
+		{name: "EqualProcessing", sample: clockmap.Sample{RemoteSendMicros: 20, LocalReceiveMicros: 20}, want: 1},
+		{name: "LongerProcessing", sample: clockmap.Sample{RemoteSendMicros: 21, LocalReceiveMicros: 20}, want: 100_000, ignore: true},
+		{name: "PositiveRTT", sample: clockmap.Sample{RemoteSendMicros: 15, LocalReceiveMicros: 20}, want: 5},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
@@ -218,7 +223,16 @@ func TestScheduledLaneFeedbackDelayIncludesReportWait(t *testing.T) {
 	var preferred protocol.LaneID
 	result := make(chan error, 1)
 	scheduler.applyEvent(map[protocol.LaneID]*scheduledLane{1: lane, 2: source}, &preferred, schedulerEvent{
-		kind: schedulerReport, laneID: 2, generation: 1, report: protocol.DeliveryReport{LaneID: 1, Generation: 1, PingID: 1, DelayMicros: 25_000}, result: result,
+		kind:       schedulerReport,
+		laneID:     2,
+		generation: 1,
+		report: protocol.DeliveryReport{
+			LaneID:      1,
+			Generation:  1,
+			PingID:      1,
+			DelayMicros: 25_000,
+		},
+		result: result,
 	}, time.Now(), false)
 	if err := <-result; err != nil {
 		t.Fatal(err)
@@ -230,8 +244,15 @@ func TestScheduledLaneFeedbackDelayIncludesReportWait(t *testing.T) {
 		t.Fatalf("sampling window = %d, want %d after feedback", window, lane.deliveryWindowBytes())
 	}
 	scheduler.applyEvent(map[protocol.LaneID]*scheduledLane{1: lane}, &preferred, schedulerEvent{
-		kind: schedulerTiming, laneID: 1, generation: 1,
-		timing: clockmap.Sample{LocalSendMicros: 1000, RemoteReceiveMicros: 2000, RemoteSendMicros: 2000, LocalReceiveMicros: 11_000},
+		kind:       schedulerTiming,
+		laneID:     1,
+		generation: 1,
+		timing: clockmap.Sample{
+			LocalSendMicros:     1000,
+			RemoteReceiveMicros: 2000,
+			RemoteSendMicros:    2000,
+			LocalReceiveMicros:  11_000,
+		},
 	}, time.Now(), false)
 	if window := lane.registration.Store.deliveryWindow; window != lane.deliveryWindowBytes() {
 		t.Fatalf("sampling window = %d, want %d after timing", window, lane.deliveryWindowBytes())
@@ -270,8 +291,10 @@ func TestReceiverDeliverQuantizedDeadline(t *testing.T) {
 			clock := new(testClock)
 			endpoint := newTestEndpoint()
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: endpoint, Clock: clock, DeduplicationSize: 64,
-				ClockMapping: clockmap.Mapping{OffsetMicros: test.offset},
+				Endpoint:          endpoint,
+				Clock:             clock,
+				ClockMapping:      clockmap.Mapping{OffsetMicros: test.offset},
+				DeduplicationSize: 64,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -281,7 +304,9 @@ func TestReceiverDeliverQuantizedDeadline(t *testing.T) {
 				senderNow := uint64(100_000) + phase
 				clock.now = uint64(int64(senderNow) + test.offset)
 				frame, err := protocol.MarshalData(protocol.Data{
-					PacketID: phase + 1, DeadlineMicros: senderNow + protocol.MaxPacketLifetimeMicros, Payload: payload,
+					PacketID:       phase + 1,
+					DeadlineMicros: senderNow + protocol.MaxPacketLifetimeMicros,
+					Payload:        payload,
 				})
 				if err != nil {
 					t.Fatalf("phase %d: MarshalData() error = %v", phase, err)

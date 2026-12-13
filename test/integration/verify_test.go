@@ -14,59 +14,104 @@ func TestVerifyRTTStep(t *testing.T) {
 		name     string
 		raised   uint64
 		restored uint64
-		mutate   func(*testing.T, string, *flowResult)
 		wantErr  bool
+		mutate   func(*testing.T, string, *flowResult)
 	}{
 		{name: "DeliveredThroughout", raised: 1_000_000, restored: 1_000_000},
-		{name: "BaselineFloor", raised: 1_000_000, restored: 1_000_000,
+		{
+			name:     "BaselineFloor",
+			raised:   1_000_000,
+			restored: 1_000_000,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				for index := range 10 {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 625_000
 				}
-			}},
-		{name: "BaselineBelowFloor", raised: 1_000_000, restored: 1_000_000, wantErr: true,
+			},
+		},
+		{
+			name:     "BaselineBelowFloor",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				for index := range 10 {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 624_999
 				}
-			}},
+			},
+		},
 		{name: "ThresholdBoundary", raised: 250_000, restored: 250_000},
-		{name: "ThresholdBoundaryWithTimerJitter", raised: 250_000, restored: 250_000,
+		{
+			name:     "ThresholdBoundaryWithTimerJitter",
+			raised:   250_000,
+			restored: 250_000,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				shiftReceiverIntervals(flow.ServerOutput, 0.000043)
-			}},
-		{name: "ThresholdBoundaryWithRoundoff", raised: 250_000, restored: 250_000,
+			},
+		},
+		{
+			name:     "ThresholdBoundaryWithRoundoff",
+			raised:   250_000,
+			restored: 250_000,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				shiftReceiverIntervals(flow.ServerOutput, 0.000027)
-			}},
+			},
+		},
 		{name: "OneByteBelowThreshold", raised: 249_999, restored: 250_000, wantErr: true},
 		{name: "RaisedRTTBelowThreshold", raised: 249_000, restored: 1_000_000, wantErr: true},
 		{name: "RestoredRTTBelowThreshold", raised: 1_000_000, restored: 249_000, wantErr: true},
 		{name: "NoDeliveryDuringRaisedRTT", restored: 1_000_000, wantErr: true},
 		{name: "NoDeliveryAfterRestoration", raised: 1_000_000, wantErr: true},
-		{name: "SenderOnly", raised: 1_000_000, restored: 1_000_000, wantErr: true,
+		{
+			name:     "SenderOnly",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				flow.Intervals = flow.ServerOutput.Intervals
 				for index := range flow.Intervals {
 					*flow.Intervals[index].Sum.Sender = true
 				}
 				flow.ServerOutput = nil
-			}},
-		{name: "MissingBaseline", raised: 1_000_000, restored: 1_000_000, wantErr: true,
+			},
+		},
+		{
+			name:     "MissingBaseline",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				for index := range 10 {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 0
 				}
-			}},
-		{name: "ReceiverError", raised: 1_000_000, restored: 1_000_000, wantErr: true,
-			mutate: func(_ *testing.T, _ string, flow *flowResult) { flow.ServerOutput.Error = "interrupted" }},
-		{name: "UnknownReceiverStart", raised: 1_000_000, restored: 1_000_000, wantErr: true,
-			mutate: func(_ *testing.T, _ string, flow *flowResult) { flow.ServerOutput.Started = 0 }},
-		{name: "TruncatedReceiver", raised: 1_000_000, restored: 1_000_000, wantErr: true,
+			},
+		},
+		{
+			name:     "ReceiverError",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
+			mutate:   func(_ *testing.T, _ string, flow *flowResult) { flow.ServerOutput.Error = "interrupted" },
+		},
+		{
+			name:     "UnknownReceiverStart",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
+			mutate:   func(_ *testing.T, _ string, flow *flowResult) { flow.ServerOutput.Started = 0 },
+		},
+		{
+			name:     "TruncatedReceiver",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				flow.ServerOutput.Intervals = flow.ServerOutput.Intervals[:53]
-			}},
-		{name: "IntervalTimerJitter", raised: 1_000_000, restored: 1_000_000,
+			},
+		},
+		{
+			name:     "IntervalTimerJitter",
+			raised:   1_000_000,
+			restored: 1_000_000,
 			mutate: func(_ *testing.T, _ string, flow *flowResult) {
 				for index := range flow.ServerOutput.Intervals {
 					if index > 0 {
@@ -74,20 +119,34 @@ func TestVerifyRTTStep(t *testing.T) {
 					}
 					flow.ServerOutput.Intervals[index].Sum.End += 0.000043
 				}
-			}},
-		{name: "MissingChangeMarker", raised: 1_000_000, restored: 1_000_000, wantErr: true,
+			},
+		},
+		{
+			name:     "MissingChangeMarker",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
 			mutate: func(t *testing.T, directory string, _ *flowResult) {
 				if err := os.Remove(filepath.Join(directory, "server-delay-raised.txt")); err != nil {
 					t.Fatal(err)
 				}
-			}},
-		{name: "DelayedRestoration", raised: 1_000_000, restored: 1_000_000, wantErr: true,
+			},
+		},
+		{
+			name:     "DelayedRestoration",
+			raised:   1_000_000,
+			restored: 1_000_000,
+			wantErr:  true,
 			mutate: func(t *testing.T, directory string, _ *flowResult) {
 				if err := os.WriteFile(filepath.Join(directory, "server-delay-restored.txt"), []byte("1700000048\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			}},
-		{name: "StaggeredChanges", raised: 1_000_000, restored: 1_000_000,
+			},
+		},
+		{
+			name:     "StaggeredChanges",
+			raised:   1_000_000,
+			restored: 1_000_000,
 			mutate: func(t *testing.T, directory string, _ *flowResult) {
 				for name, contents := range map[string]string{
 					"server-delay-raised.txt":   "1700000011\n",
@@ -97,7 +156,8 @@ func TestVerifyRTTStep(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-			}},
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
@@ -134,8 +194,8 @@ func TestVerifyRTTStep(t *testing.T) {
 func TestVerifyRTTStepDirections(t *testing.T) {
 	for _, tt := range []struct {
 		name, scenario string
-		mutate         func(*flowResult)
 		wantErr        bool
+		mutate         func(*flowResult)
 	}{
 		{name: "Forward", scenario: "tcp-rtt-step"},
 		{name: "Reverse", scenario: "tcp-rtt-step-reverse"},
@@ -143,34 +203,57 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 		{name: "SameGroupForward", scenario: "tcp-multipath-rtt-step"},
 		{name: "SameGroupReverse", scenario: "tcp-multipath-rtt-step-reverse"},
 		{name: "SameGroupBidirectional", scenario: "tcp-multipath-rtt-step-bidir"},
-		{name: "ForwardRaisedRTTStalled", scenario: "tcp-rtt-step-bidir", wantErr: true,
+		{
+			name:     "ForwardRaisedRTTStalled",
+			scenario: "tcp-rtt-step-bidir",
+			wantErr:  true,
 			mutate: func(flow *flowResult) {
 				for index := 10; index < 40; index++ {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 0
 				}
-			}},
-		{name: "ReverseRaisedRTTStalled", scenario: "tcp-rtt-step-bidir", wantErr: true,
+			},
+		},
+		{
+			name:     "ReverseRaisedRTTStalled",
+			scenario: "tcp-rtt-step-bidir",
+			wantErr:  true,
 			mutate: func(flow *flowResult) {
 				for index := 10; index < 40; index++ {
 					flow.Intervals[index].Reverse.Bytes = 0
 				}
-			}},
-		{name: "ReverseRestorationStalled", scenario: "tcp-rtt-step-bidir", wantErr: true,
+			},
+		},
+		{
+			name:     "ReverseRestorationStalled",
+			scenario: "tcp-rtt-step-bidir",
+			wantErr:  true,
 			mutate: func(flow *flowResult) {
 				for index := 40; index < 60; index++ {
 					flow.Intervals[index].Reverse.Bytes = 0
 				}
-			}},
-		{name: "ReverseBaselineBelowFloor", scenario: "tcp-multipath-rtt-step-bidir", wantErr: true,
+			},
+		},
+		{
+			name:     "ReverseBaselineBelowFloor",
+			scenario: "tcp-multipath-rtt-step-bidir",
+			wantErr:  true,
 			mutate: func(flow *flowResult) {
 				for index := range 10 {
 					flow.Intervals[index].Reverse.Bytes = 624_999
 				}
-			}},
-		{name: "ReverseIntervalsTruncated", scenario: "tcp-rtt-step-bidir", wantErr: true,
-			mutate: func(flow *flowResult) { flow.Intervals = flow.Intervals[:53] }},
-		{name: "SeparateReceiverStarts", scenario: "tcp-rtt-step-bidir",
-			mutate: func(flow *flowResult) { flow.Started-- }},
+			},
+		},
+		{
+			name:     "ReverseIntervalsTruncated",
+			scenario: "tcp-rtt-step-bidir",
+			wantErr:  true,
+			mutate:   func(flow *flowResult) { flow.Intervals = flow.Intervals[:53] },
+		},
+		{
+			name:     "SeparateReceiverStarts",
+			scenario: "tcp-rtt-step-bidir",
+			mutate:   func(flow *flowResult) { flow.Started-- },
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
@@ -239,7 +322,12 @@ func rttStepDirectionalFlow() flowResult {
 	flow.ServerOutput.Start.Started = flow.Started
 	sender, receiver := true, false
 	for index := range 60 {
-		sent := flowInterval{Start: float64(index), End: float64(index + 1), Bytes: 1_000_000, Sender: &sender}
+		sent := flowInterval{
+			Bytes:  1_000_000,
+			Start:  float64(index),
+			End:    float64(index + 1),
+			Sender: &sender,
+		}
 		received := sent
 		received.Sender = &receiver
 		flow.Intervals = append(flow.Intervals, flowIntervalResult{Sum: sent, Reverse: received})
@@ -316,7 +404,7 @@ func TestVerifyCapacityChangeFault(t *testing.T) {
 		{name: "LatestAllowedMarkers", dropped: "1700000006", restored: "1700000013"},
 		{name: "MinimumFaultDuration", restored: "1700000011"},
 		{name: "MaximumFaultDuration", dropped: "1700000004"},
-		{name: "MissingStart", missingStart: true, wantErr: "missing flow timestamp"},
+		{name: "MissingStart", wantErr: "missing flow timestamp", missingStart: true},
 		{name: "MissingClientMarker", missing: "client-rate-dropped.txt", wantErr: "client-rate-dropped.txt"},
 		{name: "MissingServerMarker", missing: "server-rate-restored.txt", wantErr: "server-rate-restored.txt"},
 		{name: "InvalidMarker", dropped: "not a timestamp", wantErr: "invalid syntax"},
@@ -386,14 +474,24 @@ func TestVerifyCapacityChangeQdiscs(t *testing.T) {
 		{name: "ParentBytesReset", phase: "restored", old: "Sent 10000 bytes", replacement: "Sent 0 bytes", wantErr: "resets capacity queue 0"},
 		{name: "ChildBytesReset", phase: "restored", old: "Sent 9000 bytes", replacement: "Sent 0 bytes", wantErr: "resets capacity queue 1"},
 		{name: "ParentDropsReset", phase: "restored", old: "dropped 3,", replacement: "dropped 0,", wantErr: "resets capacity queue 0"},
-		{name: "ChildDropsReset", phase: "restored", old: "Sent 9000 bytes 100 pkt (dropped 3,",
-			replacement: "Sent 9000 bytes 100 pkt (dropped 0,", wantErr: "resets capacity queue 1"},
+		{
+			name:        "ChildDropsReset",
+			phase:       "restored",
+			old:         "Sent 9000 bytes 100 pkt (dropped 3,",
+			replacement: "Sent 9000 bytes 100 pkt (dropped 0,",
+			wantErr:     "resets capacity queue 1",
+		},
 		{name: "NoLimitedTraffic", phase: "limited", old: "Sent 10000 bytes", replacement: "Sent 0 bytes", wantErr: "no additional shaped traffic"},
 		{name: "NoRestoredTraffic", phase: "final", old: "Sent 20000 bytes", replacement: "Sent 10000 bytes", wantErr: "no additional shaped traffic"},
 		{name: "InitialPacketDrops", phase: "initial", old: "dropped 0,", replacement: "dropped 1,", wantErr: "packet drops outside"},
 		{name: "ParentPostRestorationDrops", phase: "final", old: "dropped 3,", replacement: "dropped 4,", wantErr: "fault in queue 0"},
-		{name: "ChildPostRestorationDrops", phase: "final", old: "Sent 19000 bytes 100 pkt (dropped 3,",
-			replacement: "Sent 19000 bytes 100 pkt (dropped 4,", wantErr: "fault in queue 1"},
+		{
+			name:        "ChildPostRestorationDrops",
+			phase:       "final",
+			old:         "Sent 19000 bytes 100 pkt (dropped 3,",
+			replacement: "Sent 19000 bytes 100 pkt (dropped 4,",
+			wantErr:     "fault in queue 1",
+		},
 		{name: "ByteCounterOverflow", phase: "final", old: "Sent 20000 bytes", replacement: "Sent 18446744073709551616 bytes", wantErr: "value out of range"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -441,12 +539,30 @@ func writeCapacityChangeEvidence(t *testing.T, directory string) {
 			drops                   int
 		}{
 			{name: "initial", tbf: "rate 1Gbit burst 65500b lat 1s", netem: "limit 10000"},
-			{name: "limited", tbf: "rate 32Kbit burst 4Kb lat 1s", netem: "limit 8 delay 100ms 20ms loss 0.2%",
-				parentBytes: 10000, childBytes: 9000, drops: 2},
-			{name: "restored", tbf: "rate 1Gbit burst 65500b lat 1s", netem: "limit 10000",
-				parentBytes: 10000, childBytes: 9000, drops: 3},
-			{name: "final", tbf: "rate 1Gbit burst 65500b lat 1s", netem: "limit 10000",
-				parentBytes: 20000, childBytes: 19000, drops: 3},
+			{
+				name:        "limited",
+				tbf:         "rate 32Kbit burst 4Kb lat 1s",
+				netem:       "limit 8 delay 100ms 20ms loss 0.2%",
+				parentBytes: 10000,
+				childBytes:  9000,
+				drops:       2,
+			},
+			{
+				name:        "restored",
+				tbf:         "rate 1Gbit burst 65500b lat 1s",
+				netem:       "limit 10000",
+				parentBytes: 10000,
+				childBytes:  9000,
+				drops:       3,
+			},
+			{
+				name:        "final",
+				tbf:         "rate 1Gbit burst 65500b lat 1s",
+				netem:       "limit 10000",
+				parentBytes: 20000,
+				childBytes:  19000,
+				drops:       3,
+			},
 		} {
 			contents := fmt.Sprintf("qdisc tbf 1: root refcnt 2 %s\n"+
 				" Sent %d bytes 100 pkt (dropped %d, overlimits 0 requeues 0)\n backlog 0b 0p requeues 0\n"+
@@ -463,8 +579,8 @@ func writeCapacityChangeEvidence(t *testing.T, directory string) {
 func TestVerifyRecoveryCapacityChange(t *testing.T) {
 	for _, tt := range []struct {
 		name, scenario string
-		mutate         func(*flowResult)
 		wantErr        string
+		mutate         func(*flowResult)
 	}{
 		{name: "NativeForward", scenario: "native-capacity-change"},
 		{name: "NativeReverse", scenario: "native-capacity-change-reverse"},
@@ -472,21 +588,38 @@ func TestVerifyRecoveryCapacityChange(t *testing.T) {
 		{name: "RelayForward", scenario: "tcp-multipath-capacity-change"},
 		{name: "RelayReverse", scenario: "tcp-multipath-capacity-change-reverse"},
 		{name: "RelayBidirectional", scenario: "tcp-multipath-capacity-change-bidir"},
-		{name: "MissingReceiver", wantErr: "forward direction: missing completed receiver",
-			mutate: func(flow *flowResult) { flow.ServerOutput = nil }},
-		{name: "ReceiverError", wantErr: "missing completed receiver",
-			mutate: func(flow *flowResult) { flow.ServerOutput.Error = "interrupted" }},
-		{name: "MissingReceiverStart", wantErr: "missing completed receiver",
-			mutate: func(flow *flowResult) { flow.ServerOutput.Started = 0 }},
-		{name: "SenderBufferedWithoutDelivery", wantErr: "require at least 25 percent",
+		{
+			name:    "MissingReceiver",
+			wantErr: "forward direction: missing completed receiver",
+			mutate:  func(flow *flowResult) { flow.ServerOutput = nil },
+		},
+		{
+			name:    "ReceiverError",
+			wantErr: "missing completed receiver",
+			mutate:  func(flow *flowResult) { flow.ServerOutput.Error = "interrupted" },
+		},
+		{
+			name:    "MissingReceiverStart",
+			wantErr: "missing completed receiver",
+			mutate:  func(flow *flowResult) { flow.ServerOutput.Started = 0 },
+		},
+		{
+			name:    "SenderBufferedWithoutDelivery",
+			wantErr: "require at least 25 percent",
 			mutate: func(flow *flowResult) {
 				for index := 35; index < 40; index++ {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 0
 				}
-			}},
-		{name: "ForwardBelowThreshold", wantErr: "require at least 25 percent",
-			mutate: func(flow *flowResult) { flow.ServerOutput.Intervals[35].Sum.Bytes-- }},
-		{name: "PostDeadlineRecovery", wantErr: "require at least 25 percent",
+			},
+		},
+		{
+			name:    "ForwardBelowThreshold",
+			wantErr: "require at least 25 percent",
+			mutate:  func(flow *flowResult) { flow.ServerOutput.Intervals[35].Sum.Bytes-- },
+		},
+		{
+			name:    "PostDeadlineRecovery",
+			wantErr: "require at least 25 percent",
 			mutate: func(flow *flowResult) {
 				for index := 35; index < 40; index++ {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 0
@@ -494,31 +627,51 @@ func TestVerifyRecoveryCapacityChange(t *testing.T) {
 				late := flow.ServerOutput.Intervals[39]
 				late.Sum.Start, late.Sum.End, late.Sum.Bytes = 40, 45, 25_000_000
 				flow.ServerOutput.Intervals = append(flow.ServerOutput.Intervals, late)
-			}},
-		{name: "ReverseBelowThreshold", scenario: "native-capacity-change-bidir", wantErr: "reverse direction:",
-			mutate: func(flow *flowResult) { flow.Intervals[35].Reverse.Bytes-- }},
-		{name: "BaselineFloor",
+			},
+		},
+		{
+			name:     "ReverseBelowThreshold",
+			scenario: "native-capacity-change-bidir",
+			wantErr:  "reverse direction:",
+			mutate:   func(flow *flowResult) { flow.Intervals[35].Reverse.Bytes-- },
+		},
+		{
+			name: "BaselineFloor",
 			mutate: func(flow *flowResult) {
 				for index := range 4 {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 625_000
 				}
-			}},
-		{name: "BaselineBelowFloor", wantErr: "require at least 5.000 Mbit/s",
+			},
+		},
+		{
+			name:    "BaselineBelowFloor",
+			wantErr: "require at least 5.000 Mbit/s",
 			mutate: func(flow *flowResult) {
 				for index := range 4 {
 					flow.ServerOutput.Intervals[index].Sum.Bytes = 624_999
 				}
-			}},
-		{name: "ReverseBaselineBelowFloor", scenario: "native-capacity-change-bidir", wantErr: "reverse direction:",
+			},
+		},
+		{
+			name:     "ReverseBaselineBelowFloor",
+			scenario: "native-capacity-change-bidir",
+			wantErr:  "reverse direction:",
 			mutate: func(flow *flowResult) {
 				for index := range 4 {
 					flow.Intervals[index].Reverse.Bytes = 624_999
 				}
-			}},
-		{name: "TruncatedReceiver", wantErr: "lacks complete",
-			mutate: func(flow *flowResult) { flow.ServerOutput.Intervals = flow.ServerOutput.Intervals[:39] }},
-		{name: "ReverseDoesNotNeedServerOutput", scenario: "native-capacity-change-reverse",
-			mutate: func(flow *flowResult) { flow.ServerOutput = nil }},
+			},
+		},
+		{
+			name:    "TruncatedReceiver",
+			wantErr: "lacks complete",
+			mutate:  func(flow *flowResult) { flow.ServerOutput.Intervals = flow.ServerOutput.Intervals[:39] },
+		},
+		{
+			name:     "ReverseDoesNotNeedServerOutput",
+			scenario: "native-capacity-change-reverse",
+			mutate:   func(flow *flowResult) { flow.ServerOutput = nil },
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			flow := rttStepDirectionalFlow()
@@ -594,8 +747,16 @@ func TestVerifyRecovery(t *testing.T) {
 			}
 			for index := range tt.intervals {
 				interval := flowIntervalResult{
-					Sum:     flowInterval{Start: float64(index), End: float64(index + 1), Sender: &receiver},
-					Reverse: flowInterval{Start: float64(index), End: float64(index + 1), Sender: &receiver},
+					Sum: flowInterval{
+						Start:  float64(index),
+						End:    float64(index + 1),
+						Sender: &receiver,
+					},
+					Reverse: flowInterval{
+						Start:  float64(index),
+						End:    float64(index + 1),
+						Sender: &receiver,
+					},
 				}
 				if index < 4 {
 					interval.Sum.Bytes = 100
@@ -642,10 +803,17 @@ func TestVerifyCarrier(t *testing.T) {
 		{name: "RTTStepBidirectionalSameCarrier", scenario: "tcp-rtt-step-bidir", active: 4},
 		{name: "RTTStepBidirectionalCarrierReconnect", scenario: "tcp-rtt-step-bidir", active: 5, wantErr: true},
 		{name: "UDPControlConnection", scenario: "tcp-udp", active: 2, passive: 2},
-		{name: "AsymmetricStallInitialLanes", scenario: "tcp-asymmetric-stall",
-			sockets: "0 0 local:1 remote:51822\n0 0 local:2 remote:51823\n"},
-		{name: "AsymmetricStallMissingLane", scenario: "tcp-asymmetric-stall",
-			sockets: "0 0 local:1 remote:51822\n", wantErr: true},
+		{
+			name:     "AsymmetricStallInitialLanes",
+			scenario: "tcp-asymmetric-stall",
+			sockets:  "0 0 local:1 remote:51822\n0 0 local:2 remote:51823\n",
+		},
+		{
+			name:     "AsymmetricStallMissingLane",
+			scenario: "tcp-asymmetric-stall",
+			sockets:  "0 0 local:1 remote:51822\n",
+			wantErr:  true,
+		},
 		{name: "AsymmetricStallMissingSnapshot", scenario: "tcp-asymmetric-stall", wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

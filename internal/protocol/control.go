@@ -318,7 +318,11 @@ func ParseErrorFrame(frame Frame) (ErrorFrame, error) {
 		return ErrorFrame{}, ErrInvalidControlFrame
 	}
 	payload := frame.Payload[width:]
-	value := ErrorFrame{Code: ErrorCode(code), Class: ErrorClass(payload[0]), Scope: ErrorScope(payload[1])}
+	value := ErrorFrame{
+		Code:  ErrorCode(code),
+		Class: ErrorClass(payload[0]),
+		Scope: ErrorScope(payload[1]),
+	}
 	diagnostic, err := parseIntegers(payload[2:], (*uint64)(&value.LaneID), &value.Generation)
 	if err != nil || len(diagnostic) > MaxDiagnosticSize {
 		return ErrorFrame{}, ErrInvalidControlFrame

@@ -12,20 +12,25 @@ type MeasurementKind uint8
 const (
 	// MeasurementRequest asks the client to consider a measurement without promising a pause.
 	MeasurementRequest MeasurementKind = iota + 1
+
 	// MeasurementBegin requests parallel preparation of the session Data pause.
 	MeasurementBegin
+
 	// MeasurementReady reports completed server preparation or rejects the measurement.
 	MeasurementReady
+
 	// MeasurementProbe starts client timing after local proof and server readiness.
 	MeasurementProbe
+
 	// MeasurementReply returns server timestamps and a remaining pause promise. A zero hold rejects the probe.
 	MeasurementReply
+
 	// MeasurementResult completes the transaction with the client's reply-receive timestamp or a rejection.
 	MeasurementResult
 )
 
-// Measurement carries one request or transaction phase. Only fields encoded for that kind may be nonzero.
-// ProbeMicros is t1 in a Probe. ReceiveMicros and ReplyMicros are t2 and t3 in a Reply. ReceiveMicros is t4 in a Result.
+// Measurement carries one request or transaction phase. Only fields encoded for that kind may be nonzero. ProbeMicros
+// is t1 in a Probe. ReceiveMicros and ReplyMicros are t2 and t3 in a Reply. ReceiveMicros is t4 in a Result.
 type Measurement struct {
 	Kind          MeasurementKind
 	ID            uint64

@@ -60,7 +60,11 @@ func TestSchedulerRunBatchBoundaries(t *testing.T) {
 							if err != nil {
 								t.Fatal(err)
 							}
-							scheduler.events <- schedulerEvent{kind: schedulerCloseSession, frame: frame, result: make(chan error, 1)}
+							scheduler.events <- schedulerEvent{
+								kind:   schedulerCloseSession,
+								frame:  frame,
+								result: make(chan error, 1),
+							}
 						}
 					}
 					if action == "Control" && observed == 0 {
@@ -106,7 +110,11 @@ func TestSchedulerRunBatchBoundaries(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				scheduler.events <- schedulerEvent{kind: schedulerRegister, registration: registration, result: make(chan error, 1)}
+				scheduler.events <- schedulerEvent{
+					kind:         schedulerRegister,
+					registration: registration,
+					result:       make(chan error, 1),
+				}
 				armed = true
 				if err := scheduler.Run(ctx); !errors.Is(err, context.Canceled) {
 					t.Fatalf("Run() = %v, want cancellation", err)
@@ -207,8 +215,11 @@ func TestSchedulerRunBatchFailure(t *testing.T) {
 					wantPacketID = math.MaxUint64
 					wantQueued = packets - 3
 				}
-				scheduler.events <- schedulerEvent{kind: schedulerRegister,
-					registration: schedulerRegistration(1, 1, store), result: make(chan error, 1)}
+				scheduler.events <- schedulerEvent{
+					kind:         schedulerRegister,
+					registration: schedulerRegistration(1, 1, store),
+					result:       make(chan error, 1),
+				}
 				if err := scheduler.Run(t.Context()); !errors.Is(err, wantErr) {
 					t.Fatalf("Run() = %v, want %v", err, wantErr)
 				}
@@ -534,7 +545,11 @@ func TestSchedulerRunBatchTransitions(t *testing.T) {
 					}
 				}
 				source := protocol.LaneGeneration{LaneID: 1, Generation: 2}
-				report := protocol.DeliveryReport{LaneID: 1, Generation: 2, DataFrames: uint64(wantQueued)}
+				report := protocol.DeliveryReport{
+					LaneID:     1,
+					Generation: 2,
+					DataFrames: uint64(wantQueued),
+				}
 				if err := scheduler.ObserveDeliveryReport(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
 					t.Fatal(err)
 				}
@@ -570,7 +585,9 @@ func TestSchedulerRunPreemptedExpiryActiveLane(t *testing.T) {
 					t.Fatal(err)
 				}
 				ingress, err := packetqueue.NewWithBudget[Packet](packetqueue.Limits{
-					Packets: 3, Bytes: 2 * protocol.MaxEncodedFrameSize, ControlPreemption: true,
+					Packets:           3,
+					Bytes:             2 * protocol.MaxEncodedFrameSize,
+					ControlPreemption: true,
 				}, budget, now)
 				if err != nil {
 					t.Fatal(err)
@@ -704,7 +721,9 @@ func TestSchedulerRunRestoresUnderPressure(t *testing.T) {
 					t.Fatal(err)
 				}
 				ingress, err := packetqueue.NewWithBudget[Packet](packetqueue.Limits{
-					Packets: 2, Bytes: 512, ControlPreemption: true,
+					Packets:           2,
+					Bytes:             512,
+					ControlPreemption: true,
 				}, budget, now)
 				if err != nil {
 					t.Fatal(err)
@@ -848,7 +867,11 @@ func TestSchedulerRunRestoresUnderPressure(t *testing.T) {
 						}
 					}
 					if err := next.ObserveDeliveryReport(nextContext, protocol.LaneGeneration{LaneID: 1, Generation: 1},
-						protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: uint64(len(want))},
+						protocol.DeliveryReport{
+							LaneID:     1,
+							Generation: 1,
+							DataFrames: uint64(len(want)),
+						},
 						uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
 						t.Fatal(err)
 					}
@@ -926,11 +949,18 @@ func TestSchedulerRunFeedbackGenerationOrder(t *testing.T) {
 							}
 						}
 						report := schedulerEvent{
-							kind: schedulerReport, laneID: 1, generation: 1, result: reportResult,
+							kind:          schedulerReport,
+							laneID:        1,
+							generation:    1,
 							report:        protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1},
 							receiveMicros: uint64(now.UnixMicro()) + 1,
+							result:        reportResult,
 						}
-						registration := schedulerEvent{kind: schedulerRegister, registration: next, result: registerResult}
+						registration := schedulerEvent{
+							kind:         schedulerRegister,
+							registration: next,
+							result:       registerResult,
+						}
 						if tt.reportFirst {
 							scheduler.events <- report
 							scheduler.events <- registration
@@ -970,9 +1000,12 @@ func TestSchedulerRunFeedbackGenerationOrder(t *testing.T) {
 					}
 					collected = true
 					scheduler.events <- schedulerEvent{
-						kind: schedulerReport, laneID: 1, generation: 2, result: currentReportResult,
+						kind:          schedulerReport,
+						laneID:        1,
+						generation:    2,
 						report:        protocol.DeliveryReport{LaneID: 1, Generation: 2, DataFrames: 1},
 						receiveMicros: uint64(now.UnixMicro()) + 2,
+						result:        currentReportResult,
 					}
 					return now
 				}
@@ -1024,7 +1057,11 @@ func TestSchedulerRunFeedbackGenerationOrder(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				scheduler.events <- schedulerEvent{kind: schedulerRegister, registration: registration, result: make(chan error, 1)}
+				scheduler.events <- schedulerEvent{
+					kind:         schedulerRegister,
+					registration: registration,
+					result:       make(chan error, 1),
+				}
 				armed = true
 				if err := scheduler.Run(ctx); !errors.Is(err, context.Canceled) || !triggered || !collected || !completed {
 					t.Fatalf("Run() = %v, transition triggered %t, data collected %t, feedback completed %t", err, triggered, collected, completed)

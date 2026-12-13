@@ -63,6 +63,7 @@ func TestSchedulerBeginMeasurementDrain(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("GenerationChangesRevokeProof", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			_, scheduler := feedbackScheduler(t)
@@ -89,6 +90,7 @@ func TestSchedulerBeginMeasurementDrain(t *testing.T) {
 			releaseTransmissions(lane.registration.Store.drain())
 		})
 	})
+
 	t.Run("QueueRejectionAndQueuedCancellation", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			_, scheduler := feedbackScheduler(t)
@@ -140,8 +142,8 @@ func TestSchedulerMeasurementPauseDeadline(t *testing.T) {
 		{name: "MaximumBoundary", rttMicros: 1_975_000, want: measurementPauseLimit},
 		{name: "Overflow", rttMicros: math.MaxUint64, want: measurementPauseLimit},
 		{name: "EarlierOperationDeadline", rttMicros: 600_000, operation: 100 * time.Millisecond, want: 100 * time.Millisecond},
-		{name: "PeerRequestWithStaleRTT", peerRequest: true, rttMicros: 10_000, want: measurementPauseLimit},
-		{name: "PeerRequestWithFreshRTT", peerRequest: true, latest: 600_000, want: measurementPauseLimit},
+		{name: "PeerRequestWithStaleRTT", rttMicros: 10_000, peerRequest: true, want: measurementPauseLimit},
+		{name: "PeerRequestWithFreshRTT", latest: 600_000, peerRequest: true, want: measurementPauseLimit},
 		{name: "PeerRequestEarlierDeadline", peerRequest: true, operation: 100 * time.Millisecond, want: 100 * time.Millisecond},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

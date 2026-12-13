@@ -165,20 +165,46 @@ func TestServerHello(t *testing.T) {
 		hello ServerHello
 		size  int
 	}{
-		{name: "Created", hello: ServerHello{
-			Result: ServerSessionCreated, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-			SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: testPathGroupID(3),
-			ReceiveMicros: 100, SendMicros: 110,
-		}, size: 126},
-		{name: "Accepted", hello: ServerHello{
-			Result: ServerLaneAccepted, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-			SessionID: testSessionID(1), PathGroupID: testPathGroupID(3), ReceiveMicros: 100, SendMicros: 110,
-		}, size: 94},
-		{name: "Rejected", hello: ServerHello{
-			Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-			ErrorCode: ErrorAuthentication, ErrorClass: ErrorLaneRejected, ErrorScope: ErrorScopeLane,
-			Diagnostic: "authentication failed",
-		}, size: 85},
+		{
+			name: "Created",
+			hello: ServerHello{
+				Result:            ServerSessionCreated,
+				RequestNonce:      testNonce(4),
+				ServerUnixSeconds: 1_700_000_000,
+				SessionID:         testSessionID(1),
+				SessionSecret:     testSessionSecret(2),
+				PathGroupID:       testPathGroupID(3),
+				ReceiveMicros:     100,
+				SendMicros:        110,
+			},
+			size: 126,
+		},
+		{
+			name: "Accepted",
+			hello: ServerHello{
+				Result:            ServerLaneAccepted,
+				RequestNonce:      testNonce(4),
+				ServerUnixSeconds: 1_700_000_000,
+				SessionID:         testSessionID(1),
+				PathGroupID:       testPathGroupID(3),
+				ReceiveMicros:     100,
+				SendMicros:        110,
+			},
+			size: 94,
+		},
+		{
+			name: "Rejected",
+			hello: ServerHello{
+				Result:            ServerRejected,
+				RequestNonce:      testNonce(4),
+				ServerUnixSeconds: 1_700_000_000,
+				ErrorCode:         ErrorAuthentication,
+				ErrorClass:        ErrorLaneRejected,
+				ErrorScope:        ErrorScopeLane,
+				Diagnostic:        "authentication failed",
+			},
+			size: 85,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			hello := tt.hello
@@ -208,47 +234,73 @@ func TestServerHello(t *testing.T) {
 
 func TestServerHelloRejectsInconsistentErrorScope(t *testing.T) {
 	if _, err := MarshalServerHello(ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4),
-		ErrorCode: ErrorAuthentication, ErrorClass: ErrorSessionRejected, ErrorScope: ErrorScopeSession,
+		Result:       ServerRejected,
+		RequestNonce: testNonce(4),
+		ErrorCode:    ErrorAuthentication,
+		ErrorClass:   ErrorSessionRejected,
+		ErrorScope:   ErrorScopeSession,
 	}); !errors.Is(err, ErrInvalidServerHello) {
 		t.Fatalf("MarshalServerHello() error = %v for zero server time", err)
 	}
 	if _, err := MarshalServerHello(ServerHello{
-		Result: ServerRejected, ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: ErrorAuthentication, ErrorClass: ErrorSessionRejected, ErrorScope: ErrorScopeSession,
+		Result:            ServerRejected,
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         ErrorAuthentication,
+		ErrorClass:        ErrorSessionRejected,
+		ErrorScope:        ErrorScopeSession,
 	}); !errors.Is(err, ErrInvalidServerHello) {
 		t.Fatalf("MarshalServerHello() error = %v for zero request nonce", err)
 	}
 	if _, err := MarshalServerHello(ServerHello{
-		Result: ServerSessionCreated, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: testPathGroupID(3),
-		Diagnostic: "unexpected",
+		Result:            ServerSessionCreated,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		SessionID:         testSessionID(1),
+		SessionSecret:     testSessionSecret(2),
+		PathGroupID:       testPathGroupID(3),
+		Diagnostic:        "unexpected",
 	}); !errors.Is(err, ErrInvalidServerHello) {
 		t.Fatalf("MarshalServerHello() error = %v for diagnostic-bearing success", err)
 	}
 	if _, err := MarshalServerHello(ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: ErrorAuthentication, ErrorClass: ErrorLaneRejected, ErrorScope: ErrorScopeSession,
+		Result:            ServerRejected,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         ErrorAuthentication,
+		ErrorClass:        ErrorLaneRejected,
+		ErrorScope:        ErrorScopeSession,
 	}); !errors.Is(err, ErrInvalidServerHello) {
 		t.Fatalf("MarshalServerHello() error = %v, want %v", err, ErrInvalidServerHello)
 	}
 	if _, err := MarshalServerHello(ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		SessionID: testSessionID(1), ErrorCode: ErrorAuthentication, ErrorClass: ErrorSessionRejected,
-		ErrorScope: ErrorScopeSession,
+		Result:            ServerRejected,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		SessionID:         testSessionID(1),
+		ErrorCode:         ErrorAuthentication,
+		ErrorClass:        ErrorSessionRejected,
+		ErrorScope:        ErrorScopeSession,
 	}); !errors.Is(err, ErrInvalidServerHello) {
 		t.Fatalf("MarshalServerHello() error = %v for state-bearing rejection", err)
 	}
 	if _, err := MarshalServerHello(ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: ErrorClockSkew, ErrorClass: ErrorSessionRejected, ErrorScope: ErrorScopeSession,
+		Result:            ServerRejected,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         ErrorClockSkew,
+		ErrorClass:        ErrorSessionRejected,
+		ErrorScope:        ErrorScopeSession,
 	}); !errors.Is(err, ErrInvalidServerHello) {
 		t.Fatalf("MarshalServerHello() error = %v for terminal clock skew", err)
 	}
 	hello := ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: ErrorAuthentication, ErrorClass: ErrorSessionRejected, ErrorScope: ErrorScopeSession,
-		Diagnostic: "authentication failed",
+		Result:            ServerRejected,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         ErrorAuthentication,
+		ErrorClass:        ErrorSessionRejected,
+		ErrorScope:        ErrorScopeSession,
+		Diagnostic:        "authentication failed",
 	}
 	if err := SignServerHello(&hello, []byte("test key")); err != nil {
 		t.Fatal(err)
@@ -278,9 +330,13 @@ func TestServerHelloRejectsInconsistentErrorScope(t *testing.T) {
 
 func TestServerHelloAuthenticatesRequestAndTime(t *testing.T) {
 	hello := ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: ErrorClockSkew, ErrorClass: ErrorRetryable, ErrorScope: ErrorScopeLane,
-		Diagnostic: "request timestamp rejected",
+		Result:            ServerRejected,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         ErrorClockSkew,
+		ErrorClass:        ErrorRetryable,
+		ErrorScope:        ErrorScopeLane,
+		Diagnostic:        "request timestamp rejected",
 	}
 	if err := SignServerHello(&hello, []byte("test key")); err != nil {
 		t.Fatal(err)
@@ -304,9 +360,13 @@ func TestServerHelloAuthenticatesRequestAndTime(t *testing.T) {
 
 func TestServerHelloAuthenticatesEveryEncodedByte(t *testing.T) {
 	hello := ServerHello{
-		Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: ErrorAuthentication, ErrorClass: ErrorSessionRejected, ErrorScope: ErrorScopeSession,
-		Diagnostic: "authentication failed",
+		Result:            ServerRejected,
+		RequestNonce:      testNonce(4),
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         ErrorAuthentication,
+		ErrorClass:        ErrorSessionRejected,
+		ErrorScope:        ErrorScopeSession,
+		Diagnostic:        "authentication failed",
 	}
 	key := []byte("test key")
 	if err := SignServerHello(&hello, key); err != nil {
@@ -370,16 +430,41 @@ func FuzzParseClientHello(f *testing.F) {
 
 func FuzzParseServerHello(f *testing.F) {
 	for _, hello := range []ServerHello{
-		{Result: ServerSessionCreated, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-			SessionID: testSessionID(1), SessionSecret: testSessionSecret(2), PathGroupID: math.MaxUint64,
-			ReceiveMicros: 100, SendMicros: 110},
-		{Result: ServerLaneAccepted, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-			SessionID: testSessionID(1), PathGroupID: math.MaxUint64, ReceiveMicros: 100, SendMicros: 110},
-		{Result: ServerRejected, RequestNonce: testNonce(4), ServerUnixSeconds: 1_700_000_000,
-			ErrorCode: ErrorInternal, ErrorClass: ErrorRetryable, ErrorScope: ErrorScopeLane,
-			Diagnostic: strings.Repeat("x", MaxDiagnosticSize)},
-		{Result: ServerRejected, ServerUnixSeconds: 1_700_000_000,
-			ErrorCode: ErrorUnsupportedVersion, ErrorClass: ErrorLaneRejected, ErrorScope: ErrorScopeLane},
+		{
+			Result:            ServerSessionCreated,
+			RequestNonce:      testNonce(4),
+			ServerUnixSeconds: 1_700_000_000,
+			SessionID:         testSessionID(1),
+			SessionSecret:     testSessionSecret(2),
+			PathGroupID:       math.MaxUint64,
+			ReceiveMicros:     100,
+			SendMicros:        110,
+		},
+		{
+			Result:            ServerLaneAccepted,
+			RequestNonce:      testNonce(4),
+			ServerUnixSeconds: 1_700_000_000,
+			SessionID:         testSessionID(1),
+			PathGroupID:       math.MaxUint64,
+			ReceiveMicros:     100,
+			SendMicros:        110,
+		},
+		{
+			Result:            ServerRejected,
+			RequestNonce:      testNonce(4),
+			ServerUnixSeconds: 1_700_000_000,
+			ErrorCode:         ErrorInternal,
+			ErrorClass:        ErrorRetryable,
+			ErrorScope:        ErrorScopeLane,
+			Diagnostic:        strings.Repeat("x", MaxDiagnosticSize),
+		},
+		{
+			Result:            ServerRejected,
+			ServerUnixSeconds: 1_700_000_000,
+			ErrorCode:         ErrorUnsupportedVersion,
+			ErrorClass:        ErrorLaneRejected,
+			ErrorScope:        ErrorScopeLane,
+		},
 	} {
 		if err := SignServerHello(&hello, []byte("test key")); err != nil {
 			f.Fatal(err)
@@ -410,8 +495,14 @@ func FuzzParseServerHello(f *testing.F) {
 
 func testClientHello(mode HelloMode, sessionID SessionID, endpoint target.Endpoint) ClientHello {
 	return ClientHello{
-		Mode: mode, UnixSeconds: 1_700_000_000, Nonce: testNonce(1),
-		LaneID: testLaneID(2), Generation: 1, PathGroupID: testPathGroupID(3), SessionID: sessionID, Target: endpoint,
+		Mode:        mode,
+		UnixSeconds: 1_700_000_000,
+		Nonce:       testNonce(1),
+		LaneID:      testLaneID(2),
+		Generation:  1,
+		PathGroupID: testPathGroupID(3),
+		SessionID:   sessionID,
+		Target:      endpoint,
 	}
 }
 

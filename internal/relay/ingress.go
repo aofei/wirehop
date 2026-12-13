@@ -37,7 +37,12 @@ func NewIngress(endpoint datagram.Endpoint, queue *packetqueue.Queue[Packet], cl
 	if err := deadlines.Validate(); err != nil {
 		return nil, err
 	}
-	return &Ingress{endpoint: endpoint, queue: queue, clock: clock, deadlines: deadlines}, nil
+	return &Ingress{
+		endpoint:  endpoint,
+		queue:     queue,
+		clock:     clock,
+		deadlines: deadlines,
+	}, nil
 }
 
 // Run reads UDP packets until the context, endpoint, or queue is closed.
@@ -104,8 +109,12 @@ func (i *Ingress) admitBatch(ctx context.Context, packets []datagram.Packet, ite
 			releaseDatagrams(packets[index+1:])
 			return fmt.Errorf("compute relay ingress deadline: %w", ErrCounterExhausted)
 		}
-		items[index] = packetqueue.Item[Packet]{Value: packet, Size: len(packet.Payload),
-			Priority: packetPriority(packet.Kind.Control()), Deadline: monotime.Time(nowMicros + lifetimeMicros)}
+		items[index] = packetqueue.Item[Packet]{
+			Value:    packet,
+			Size:     len(packet.Payload),
+			Priority: packetPriority(packet.Kind.Control()),
+			Deadline: monotime.Time(nowMicros + lifetimeMicros),
+		}
 	}
 	for offset := 0; offset < len(items); {
 		written, err := i.queue.PushBatch(items[offset:])

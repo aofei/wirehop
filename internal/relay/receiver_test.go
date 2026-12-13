@@ -42,16 +42,22 @@ func TestReceiverDeliverBatchWhileWaiting(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				endpoint := &blockingWriteEndpoint{
-					testEndpoint: newTestEndpoint(), entered: make(chan byte, 2), release: make(chan struct{}),
+					testEndpoint: newTestEndpoint(),
+					entered:      make(chan byte, 2),
+					release:      make(chan struct{}),
 				}
 				receiver, err := NewReceiver(ReceiverConfig{
-					Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+					Endpoint:          endpoint,
+					Clock:             &testClock{now: 1000},
+					DeduplicationSize: 64,
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
 				data := []protocol.Data{{
-					PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+					PacketID:       1,
+					DeadlineMicros: 100_900,
+					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				}}
 				data[0].Payload[4] = 1
 				first := make(chan error, 1)
@@ -127,8 +133,10 @@ func TestReceiverDeliverBatchDeadlineBounds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			endpoint := &recordingBatchEndpoint{testEndpoint: newTestEndpoint()}
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: endpoint, Clock: &testClock{now: tt.now}, DeduplicationSize: 64,
-				ClockMapping: clockmap.Mapping{UncertaintyMicros: tt.uncertainty},
+				Endpoint:          endpoint,
+				Clock:             &testClock{now: tt.now},
+				ClockMapping:      clockmap.Mapping{UncertaintyMicros: tt.uncertainty},
+				DeduplicationSize: 64,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -176,18 +184,33 @@ func TestReceiverDeliverDeadlineBeforeDeduplication(t *testing.T) {
 	}{
 		{name: "ValidDuplicate", deadline: 2000},
 		{name: "ExpiredDuplicate", deadline: 900},
-		{name: "FutureDuplicate", deadline: 1000 + protocol.MaxPacketLifetimeMicros + protocol.DeadlineResolutionMicros,
-			err: ErrInvalidPacketDeadline},
-		{name: "OverflowingDuplicate", deadline: 9, mapping: clockmap.Mapping{OffsetMicros: -10},
-			err: ErrInvalidPacketDeadline},
+		{
+			name:     "FutureDuplicate",
+			deadline: 1000 + protocol.MaxPacketLifetimeMicros + protocol.DeadlineResolutionMicros,
+			err:      ErrInvalidPacketDeadline,
+		},
+		{
+			name:     "OverflowingDuplicate",
+			deadline: 9,
+			mapping:  clockmap.Mapping{OffsetMicros: -10},
+			err:      ErrInvalidPacketDeadline,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			endpoint := newTestEndpoint()
-			receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64})
+			receiver, err := NewReceiver(ReceiverConfig{
+				Endpoint:          endpoint,
+				Clock:             &testClock{now: 1000},
+				DeduplicationSize: 64,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			data := protocol.Data{PacketID: 1, DeadlineMicros: 2000, Payload: relayWireGuardPacket(wgpacket.TransportData)}
+			data := protocol.Data{
+				PacketID:       1,
+				DeadlineMicros: 2000,
+				Payload:        relayWireGuardPacket(wgpacket.TransportData),
+			}
 			if err := receiver.deliverOne(t.Context(), data); err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +282,11 @@ func FuzzReceiverDeliverBatch(f *testing.F) {
 			}
 			payload := relayWireGuardPacket(wgpacket.TransportData)
 			binary.LittleEndian.PutUint64(payload[4:12], id)
-			packets = append(packets, protocol.Data{PacketID: id, DeadlineMicros: deadline, Payload: payload})
+			packets = append(packets, protocol.Data{
+				PacketID:       id,
+				DeadlineMicros: deadline,
+				Payload:        payload,
+			})
 		}
 		for _, vector := range []bool{false, true} {
 			clock := &timingClock{}
@@ -271,10 +298,13 @@ func FuzzReceiverDeliverBatch(f *testing.F) {
 				output = &partialBatchWriteEndpoint{partialWriteEndpoint: endpoint}
 			}
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: output, Clock: clock, DeduplicationSize: int(capacity),
+				Endpoint: output,
+				Clock:    clock,
 				ClockMapping: clockmap.Mapping{
-					OffsetMicros: int64(timing.receiverBase - timing.senderBase), UncertaintyMicros: timing.uncertainty,
+					OffsetMicros:      int64(timing.receiverBase - timing.senderBase),
+					UncertaintyMicros: timing.uncertainty,
 				},
+				DeduplicationSize: int(capacity),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -307,7 +337,8 @@ func FuzzReceiverDeliverBatch(f *testing.F) {
 					var ctx context.Context = t.Context()
 					if fault&0x80 != 0 {
 						ctx = deadlineHookContext{
-							Context: ctx, beforeDeadline: func() { clock.now.Store(timing.receiverBase + 2000) },
+							Context:        ctx,
+							beforeDeadline: func() { clock.now.Store(timing.receiverBase + 2000) },
 						}
 						// Preparing the first new run queries the context before validating its current expiry.
 						for _, packet := range batch {

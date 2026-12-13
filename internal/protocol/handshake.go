@@ -14,18 +14,25 @@ import (
 const (
 	// helloHeaderSize bounds the magic, version, and authenticated body length.
 	helloHeaderSize = 8
+
 	// clientHelloUnsignedFixedSize precedes lane selectors and the mode-specific session or target.
 	clientHelloUnsignedFixedSize = helloHeaderSize + 21
+
 	// clientHelloMinimumSize includes three single-byte integers and an authentication tag.
 	clientHelloMinimumSize = clientHelloUnsignedFixedSize + 3 + sha256.Size
+
 	// MaxClientHelloSize bounds all client fields and the longest canonical target.
 	MaxClientHelloSize = clientHelloUnsignedFixedSize + 3*binary.MaxVarintLen64 + target.MaxTextSize + sha256.Size
+
 	// serverHelloUnsignedFixedSize precedes the result-specific admission fields.
 	serverHelloUnsignedFixedSize = helloHeaderSize + 21
+
 	// serverHelloMinimumSize includes a rejected result's disposition, code, and authentication tag.
 	serverHelloMinimumSize = serverHelloUnsignedFixedSize + 3 + sha256.Size
+
 	// MaxDiagnosticSize bounds a peer-controlled handshake diagnostic.
 	MaxDiagnosticSize = 512
+
 	// MaxServerHelloSize bounds every server admission response.
 	MaxServerHelloSize = serverHelloMinimumSize + MaxDiagnosticSize
 )
@@ -33,16 +40,22 @@ const (
 var (
 	// ErrInvalidMagic indicates input that does not carry a WireHop protocol preface.
 	ErrInvalidMagic = errors.New("invalid protocol magic")
+
 	// ErrUnsupportedVersion indicates an incompatible WireHop protocol version.
 	ErrUnsupportedVersion = errors.New("unsupported protocol version")
+
 	// ErrInvalidClientHello indicates inconsistent client hello fields.
 	ErrInvalidClientHello = errors.New("invalid client hello")
+
 	// ErrInvalidServerHello indicates inconsistent server hello fields.
 	ErrInvalidServerHello = errors.New("invalid server hello")
+
 	// ErrMissingAuthKey indicates an empty long-term token or session secret.
 	ErrMissingAuthKey = errors.New("missing authentication key")
+
 	// ErrAuthenticationFailed indicates a mismatched handshake authentication tag.
 	ErrAuthenticationFailed = errors.New("authentication failed")
+
 	// ErrDiagnosticTooLarge indicates a handshake diagnostic above its protocol limit.
 	ErrDiagnosticTooLarge = errors.New("diagnostic too large")
 )
@@ -50,6 +63,7 @@ var (
 var (
 	// clientMagic identifies a WireHop client hello on every carrier.
 	clientMagic = [4]byte{'W', 'H', 'O', 'P'}
+
 	// serverMagic identifies a raw-stream WireHop server hello.
 	serverMagic = [4]byte{'W', 'H', 'O', 'R'}
 )
@@ -70,6 +84,7 @@ type HelloMode uint8
 const (
 	// HelloCreate creates a new authenticated session and its first lane.
 	HelloCreate HelloMode = iota + 1
+
 	// HelloJoin joins a new connection generation to an existing session.
 	HelloJoin
 )
@@ -242,8 +257,10 @@ type ServerHelloResult uint8
 const (
 	// ServerSessionCreated accepts a newly created session.
 	ServerSessionCreated ServerHelloResult = iota + 1
+
 	// ServerLaneAccepted accepts a joined lane connection generation.
 	ServerLaneAccepted
+
 	// ServerRejected rejects the client hello with a stable protocol error.
 	ServerRejected
 )
@@ -313,7 +330,8 @@ func ParseServerHello(encoded []byte) (ServerHello, error) {
 		return ServerHello{}, err
 	}
 	hello := ServerHello{
-		Result: ServerHelloResult(encoded[8]), ServerUnixSeconds: int64(binary.BigEndian.Uint64(encoded[21:29])),
+		Result:            ServerHelloResult(encoded[8]),
+		ServerUnixSeconds: int64(binary.BigEndian.Uint64(encoded[21:29])),
 	}
 	copy(hello.RequestNonce[:], encoded[9:21])
 	unsignedEnd := len(encoded) - sha256.Size

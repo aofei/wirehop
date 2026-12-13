@@ -22,7 +22,7 @@ func TestSchedulerRouteReportAlternateFallbacks(t *testing.T) {
 		{name: "TwoAlternatesFull", reject: []protocol.LaneID{1, 2}, want: []protocol.LaneID{4, 1, 2, 3}, wantSent: true},
 		{name: "OwnQueueFull", reject: []protocol.LaneID{4}, want: []protocol.LaneID{4, 1}, wantSent: true},
 		{name: "AllQueuesFull", reject: []protocol.LaneID{1, 2, 3, 4}, want: []protocol.LaneID{4, 1, 2, 3}},
-		{name: "OwnAbsent", ownAbsent: true, reject: []protocol.LaneID{1}, want: []protocol.LaneID{1, 2}, wantSent: true},
+		{name: "OwnAbsent", reject: []protocol.LaneID{1}, ownAbsent: true, want: []protocol.LaneID{1, 2}, wantSent: true},
 		{name: "OwnAbandoning", ownAbandoning: true, want: []protocol.LaneID{1}, wantSent: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

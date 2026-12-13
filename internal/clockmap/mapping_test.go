@@ -12,24 +12,66 @@ func TestEstimate(t *testing.T) {
 		sample Sample
 		want   Mapping
 	}{
-		{name: "Symmetric", sample: Sample{
-			LocalSendMicros: 100, RemoteReceiveMicros: 160, RemoteSendMicros: 170, LocalReceiveMicros: 230,
-		}, want: Mapping{OffsetMicros: 0, UncertaintyMicros: 60}},
-		{name: "RemoteAhead", sample: Sample{
-			LocalSendMicros: 100, RemoteReceiveMicros: 1150, RemoteSendMicros: 1170, LocalReceiveMicros: 220,
-		}, want: Mapping{OffsetMicros: 1000, UncertaintyMicros: 50}},
-		{name: "RemoteBehind", sample: Sample{
-			LocalSendMicros: 1100, RemoteReceiveMicros: 150, RemoteSendMicros: 170, LocalReceiveMicros: 1220,
-		}, want: Mapping{OffsetMicros: -1000, UncertaintyMicros: 50}},
-		{name: "AsymmetricOddPositive", sample: Sample{
-			LocalSendMicros: 100, RemoteReceiveMicros: 102, RemoteSendMicros: 102, LocalReceiveMicros: 103,
-		}, want: Mapping{OffsetMicros: 0, UncertaintyMicros: 2}},
-		{name: "AsymmetricOddNegative", sample: Sample{
-			LocalSendMicros: 100, RemoteReceiveMicros: 101, RemoteSendMicros: 101, LocalReceiveMicros: 103,
-		}, want: Mapping{OffsetMicros: 0, UncertaintyMicros: 2}},
-		{name: "RemoteSpanLarger", sample: Sample{
-			LocalSendMicros: 100, RemoteReceiveMicros: 1000, RemoteSendMicros: 1002, LocalReceiveMicros: 101,
-		}, want: Mapping{OffsetMicros: 900, UncertaintyMicros: 1}},
+		{
+			name: "Symmetric",
+			sample: Sample{
+				LocalSendMicros:     100,
+				RemoteReceiveMicros: 160,
+				RemoteSendMicros:    170,
+				LocalReceiveMicros:  230,
+			},
+			want: Mapping{OffsetMicros: 0, UncertaintyMicros: 60},
+		},
+		{
+			name: "RemoteAhead",
+			sample: Sample{
+				LocalSendMicros:     100,
+				RemoteReceiveMicros: 1150,
+				RemoteSendMicros:    1170,
+				LocalReceiveMicros:  220,
+			},
+			want: Mapping{OffsetMicros: 1000, UncertaintyMicros: 50},
+		},
+		{
+			name: "RemoteBehind",
+			sample: Sample{
+				LocalSendMicros:     1100,
+				RemoteReceiveMicros: 150,
+				RemoteSendMicros:    170,
+				LocalReceiveMicros:  1220,
+			},
+			want: Mapping{OffsetMicros: -1000, UncertaintyMicros: 50},
+		},
+		{
+			name: "AsymmetricOddPositive",
+			sample: Sample{
+				LocalSendMicros:     100,
+				RemoteReceiveMicros: 102,
+				RemoteSendMicros:    102,
+				LocalReceiveMicros:  103,
+			},
+			want: Mapping{OffsetMicros: 0, UncertaintyMicros: 2},
+		},
+		{
+			name: "AsymmetricOddNegative",
+			sample: Sample{
+				LocalSendMicros:     100,
+				RemoteReceiveMicros: 101,
+				RemoteSendMicros:    101,
+				LocalReceiveMicros:  103,
+			},
+			want: Mapping{OffsetMicros: 0, UncertaintyMicros: 2},
+		},
+		{
+			name: "RemoteSpanLarger",
+			sample: Sample{
+				LocalSendMicros:     100,
+				RemoteReceiveMicros: 1000,
+				RemoteSendMicros:    1002,
+				LocalReceiveMicros:  101,
+			},
+			want: Mapping{OffsetMicros: 900, UncertaintyMicros: 1},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Estimate(tt.sample)

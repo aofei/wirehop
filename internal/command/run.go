@@ -39,6 +39,7 @@ import (
 var (
 	// ErrUsage indicates missing or inconsistent invocation configuration.
 	ErrUsage = errors.New("invalid command usage")
+
 	// versionOverride is set by the linker for release builds.
 	versionOverride string
 )
@@ -46,40 +47,58 @@ var (
 const (
 	// defaultHandshakeTimeout bounds carrier admission operations.
 	defaultHandshakeTimeout = 10 * time.Second
+
 	// listenerStartupTimeout bounds preparation of all required local listeners.
 	listenerStartupTimeout = 30 * time.Second
+
 	// defaultAuthenticationSkew bounds authenticated wall-clock timestamps.
 	defaultAuthenticationSkew = 2 * time.Minute
+
 	// defaultReconnectGrace retains detached server sessions.
 	defaultReconnectGrace = 2 * time.Minute
+
 	// defaultControlDeadline bounds WireGuard handshake and cookie packets.
 	defaultControlDeadline = 5 * time.Second
+
 	// defaultTransportDeadline permits ordinary TCP loss recovery while bounding retained WireGuard transport packets.
 	defaultTransportDeadline = 5 * time.Second
+
 	// defaultDeduplicationWindow bounds received packet sequence retention.
 	defaultDeduplicationWindow = 1_048_576
+
 	// defaultIngressPackets lets MTU-sized bursts use the byte budget while bounding small-packet occupancy.
 	defaultIngressPackets = 4096
+
 	// defaultIngressBytes bounds one session ingress queue by byte count.
 	defaultIngressBytes = 4 * 1024 * 1024
+
 	// defaultLanePackets bounds one lane queue by packet count.
 	defaultLanePackets = 65_536
+
 	// defaultLaneBytes bounds one lane queue by byte count.
 	defaultLaneBytes = 32 * 1024 * 1024
+
 	// defaultRetainedPackets bounds aggregate server packet retention.
 	defaultRetainedPackets = 262_144
+
 	// defaultRetainedBytes bounds aggregate server accounted packet bytes.
 	defaultRetainedBytes = 256 * 1024 * 1024
+
 	// defaultReplayEntries bounds global creation nonces.
 	defaultReplayEntries = 65_536
+
 	// defaultMaxSessions bounds concurrent attached and detached sessions.
 	defaultMaxSessions = 1024
+
 	// defaultMaxLanesPerSession bounds stable lane identifiers per session.
 	defaultMaxLanesPerSession = 16
+
 	// defaultMaxPendingAdmissions bounds shared unauthenticated server handshake work.
 	defaultMaxPendingAdmissions = 512
+
 	// defaultTLSClientSessionCacheEntries bounds resumable TLS state retained by one client process.
 	defaultTLSClientSessionCacheEntries = 64
+
 	// rootUsage describes the stable top-level command shape.
 	rootUsage = `Usage:
   wirehop client [options]
@@ -100,6 +119,7 @@ Options:
 
 Run "wirehop help <command>" for command options.
 `
+
 	// clientUsage describes the client command and its complete option surface.
 	clientUsage = `Usage:
   wirehop client --listen IP:PORT --target HOST:PORT --lane SPEC [--lane SPEC ...] [options]
@@ -118,6 +138,7 @@ Environment:
   WIREHOP_TOKEN                       Shared authentication token (required)
   HTTP_PROXY, HTTPS_PROXY, NO_PROXY   Standard WebSocket proxy selection
 `
+
 	// serverUsage describes the server command and its complete option surface.
 	serverUsage = `Usage:
   wirehop server --listen URL --allow-target HOST:PORT [options]
@@ -133,6 +154,7 @@ Options:
 Environment:
   WIREHOP_TOKEN             Shared authentication token (required)
 `
+
 	// forwardUsage describes the forward command and its complete option surface.
 	forwardUsage = `Usage:
   wirehop forward --listen IP:PORT --target HOST:PORT [options]
@@ -144,6 +166,7 @@ Options:
   --fwmark UINT32     Linux upstream UDP and DNS socket firewall mark
   -h, --help          Show this help
 `
+
 	// versionUsage describes the version command.
 	versionUsage = `Usage:
   wirehop version
@@ -394,10 +417,16 @@ func runClient(ctx context.Context, args []string, getenv func(string) string, s
 		return nil
 	}
 	instance, err := client.Start(context.WithoutCancel(ctx), client.Config{
-		Lanes: specs, Listen: listen, Target: remoteTarget, Reserved: reserved, Token: token,
-		TLSConfig: tlsConfig,
-		Dialer:    dialer, Logger: slog.New(slog.NewTextHandler(stderr, nil)), MaxLanes: defaultMaxLanesPerSession,
+		Lanes:               specs,
+		Listen:              listen,
+		Target:              remoteTarget,
+		Reserved:            reserved,
+		Token:               token,
+		Dialer:              dialer,
+		TLSConfig:           tlsConfig,
+		Logger:              slog.New(slog.NewTextHandler(stderr, nil)),
 		HandshakeTimeout:    defaultHandshakeTimeout,
+		MaxLanes:            defaultMaxLanesPerSession,
 		IngressLimits:       packetqueue.Limits{Packets: defaultIngressPackets, Bytes: defaultIngressBytes},
 		LaneLimits:          packetqueue.Limits{Packets: defaultLanePackets, Bytes: defaultLaneBytes},
 		Deadlines:           relay.DeadlinePolicy{Control: defaultControlDeadline, Transport: defaultTransportDeadline},
@@ -424,13 +453,13 @@ func runClient(ctx context.Context, args []string, getenv func(string) string, s
 	result := make(chan error, 1)
 	go func() { result <- instance.Wait() }()
 	select {
+	case <-ctx.Done():
+		return nil
 	case err = <-result:
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
-	case <-ctx.Done():
-		return nil
 	}
 }
 
@@ -514,10 +543,14 @@ func runServer(ctx context.Context, args []string, getenv func(string) string, s
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	instance, err := server.New(server.Config{
-		Token: token, Targets: allowlist, Logger: logger,
-		AuthenticationSkew: defaultAuthenticationSkew, HandshakeTimeout: defaultHandshakeTimeout,
-		ReplayEntries: defaultReplayEntries,
-		MaxSessions:   defaultMaxSessions, MaxLanesPerSession: defaultMaxLanesPerSession,
+		Token:                token,
+		Targets:              allowlist,
+		Logger:               logger,
+		AuthenticationSkew:   defaultAuthenticationSkew,
+		HandshakeTimeout:     defaultHandshakeTimeout,
+		ReplayEntries:        defaultReplayEntries,
+		MaxSessions:          defaultMaxSessions,
+		MaxLanesPerSession:   defaultMaxLanesPerSession,
 		MaxPendingAdmissions: defaultMaxPendingAdmissions,
 		ReconnectGrace:       defaultReconnectGrace,
 		IngressLimits:        packetqueue.Limits{Packets: defaultIngressPackets, Bytes: defaultIngressBytes},
@@ -586,8 +619,12 @@ func runForward(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return nil
 	}
 	instance, err := forward.Start(ctx, forward.Config{
-		Listen: listen, Target: remoteTarget, Reserved: reserved, Resolver: dialer.Resolver,
-		TargetListenConfig: *listenConfig, Logger: slog.New(slog.NewTextHandler(stderr, nil)),
+		Listen:             listen,
+		Target:             remoteTarget,
+		Reserved:           reserved,
+		Resolver:           dialer.Resolver,
+		TargetListenConfig: *listenConfig,
+		Logger:             slog.New(slog.NewTextHandler(stderr, nil)),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -825,7 +862,8 @@ func serveListeners(ctx context.Context, instance *server.Server, urls []laneurl
 		}
 		if url.Scheme().Secure() {
 			tlsConfig := &tls.Config{
-				Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12,
+				Certificates: []tls.Certificate{certificate},
+				MinVersion:   tls.VersionTLS12,
 			}
 			if url.Scheme().WebSocket() {
 				tlsConfig.NextProtos = []string{"http/1.1"}
@@ -840,11 +878,12 @@ func serveListeners(ctx context.Context, instance *server.Server, urls []laneurl
 			handler := exactPathHandler(url.EscapedPath(), instance.WebSocketHandler(runtimeContext))
 			runtime.httpServer = &http.Server{
 				Handler:           runtime.handlers.handler(handler),
+				ReadHeaderTimeout: defaultHandshakeTimeout,
+				WriteTimeout:      defaultHandshakeTimeout,
+				MaxHeaderBytes:    16 * 1024,
+				ErrorLog:          log.New(httpErrorWriter{logger: logger}, "", 0),
+				ConnContext:       instance.WebSocketConnContext,
 				Protocols:         protocols,
-				ReadHeaderTimeout: defaultHandshakeTimeout, WriteTimeout: defaultHandshakeTimeout,
-				MaxHeaderBytes: 16 * 1024,
-				ConnContext:    instance.WebSocketConnContext,
-				ErrorLog:       log.New(httpErrorWriter{logger: logger}, "", 0),
 			}
 			runtime.httpServer.SetKeepAlivesEnabled(false)
 		}

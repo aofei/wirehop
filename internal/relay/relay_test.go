@@ -51,10 +51,15 @@ func (o *testLaneObserver) ObserveDeliveryReport(_ context.Context, source proto
 func TestLaneReadControlDeliveryReportSource(t *testing.T) {
 	observer := &testLaneObserver{}
 	lane := &Lane{
-		laneID: protocol.LaneID(2), generation: 7, clock: &testClock{now: 12345}, observer: observer,
+		clock:      &testClock{now: 12345},
+		observer:   observer,
+		laneID:     protocol.LaneID(2),
+		generation: 7,
 	}
 	report := protocol.DeliveryReport{
-		LaneID: protocol.LaneID(3), Generation: 9, DataFrames: 1,
+		LaneID:     protocol.LaneID(3),
+		Generation: 9,
+		DataFrames: 1,
 	}
 	frame, err := protocol.MarshalDeliveryReport(report)
 	if err != nil {
@@ -78,7 +83,12 @@ func TestLaneReadControlDeliveryReportSource(t *testing.T) {
 	if observer.result != result {
 		t.Fatal("report reader did not reuse its result channel")
 	}
-	replacement := &Lane{laneID: lane.laneID, generation: lane.generation + 1, clock: lane.clock, observer: observer}
+	replacement := &Lane{
+		clock:      lane.clock,
+		observer:   observer,
+		laneID:     lane.laneID,
+		generation: lane.generation + 1,
+	}
 	if err := replacement.readControl(context.Background(), frame, &clockSyncPending); err != nil {
 		t.Fatal(err)
 	}
@@ -292,20 +302,21 @@ func (e *deadlineEndpoint) Write(ctx context.Context, payload []byte, deadline t
 }
 
 func (e *blockingWriteEndpoint) Write(ctx context.Context, payload []byte, deadline time.Time) error {
+	marker := payload[4]
 	select {
-	case e.entered <- payload[4]:
 	case <-ctx.Done():
 		return ctx.Err()
+	case e.entered <- marker:
 	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-e.release:
 		return nil
 	case <-timer.C:
 		return context.DeadlineExceeded
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
@@ -332,29 +343,33 @@ func (e *dropOnceEndpoint) Write(ctx context.Context, payload []byte, deadline t
 }
 
 func newTestEndpoint() *testEndpoint {
-	return &testEndpoint{reads: make(chan datagram.Packet, 8), writes: make(chan []byte, 8), done: make(chan struct{})}
+	return &testEndpoint{
+		reads:  make(chan datagram.Packet, 8),
+		writes: make(chan []byte, 8),
+		done:   make(chan struct{}),
+	}
 }
 
 func (e *testEndpoint) Read(ctx context.Context) (datagram.Packet, error) {
 	select {
+	case <-ctx.Done():
+		return datagram.Packet{}, ctx.Err()
 	case packet := <-e.reads:
 		return packet, nil
 	case <-e.done:
 		return datagram.Packet{}, net.ErrClosed
-	case <-ctx.Done():
-		return datagram.Packet{}, ctx.Err()
 	}
 }
 
 func (e *testEndpoint) Write(ctx context.Context, payload []byte, _ time.Time) error {
 	copyPayload := append([]byte(nil), payload...)
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case e.writes <- copyPayload:
 		return nil
 	case <-e.done:
 		return net.ErrClosed
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
@@ -374,19 +389,21 @@ type testCarrier struct {
 
 func newTestCarrier() *testCarrier {
 	return &testCarrier{
-		reads: make(chan protocol.Frame, 8), writes: make(chan []protocol.Frame, 8), aborts: make(chan struct{}, 1),
-		done: make(chan struct{}),
+		reads:  make(chan protocol.Frame, 8),
+		writes: make(chan []protocol.Frame, 8),
+		aborts: make(chan struct{}, 1),
+		done:   make(chan struct{}),
 	}
 }
 
 func (c *testCarrier) ReadFrame(ctx context.Context) (protocol.Frame, error) {
 	select {
+	case <-ctx.Done():
+		return protocol.Frame{}, ctx.Err()
 	case frame := <-c.reads:
 		return frame, nil
 	case <-c.done:
 		return protocol.Frame{}, net.ErrClosed
-	case <-ctx.Done():
-		return protocol.Frame{}, ctx.Err()
 	}
 }
 
@@ -396,12 +413,12 @@ func (c *testCarrier) WriteFrames(ctx context.Context, frames []protocol.Frame) 
 		batch[index] = protocol.Frame{Type: frame.Type, Payload: append([]byte(nil), frame.Payload...)}
 	}
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case c.writes <- batch:
 		return nil
 	case <-c.done:
 		return net.ErrClosed
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
@@ -610,8 +627,10 @@ func TestDeliveryProgressRejectsCounterOverflow(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			progress := deliveryProgress{
-				dataBytes: test.dataBytes, dataFrames: test.dataFrames, revision: test.revision,
-				notify: make(chan struct{}, 1),
+				dataBytes:  test.dataBytes,
+				dataFrames: test.dataFrames,
+				revision:   test.revision,
+				notify:     make(chan struct{}, 1),
 			}
 			if err := progress.addData(16, 16); !errors.Is(err, ErrCounterExhausted) {
 				t.Fatalf("addData() error = %v, want %v", err, ErrCounterExhausted)
@@ -625,7 +644,9 @@ func TestDeliveryProgressRejectsCounterOverflow(t *testing.T) {
 
 	t.Run("ExactDataLimit", func(t *testing.T) {
 		progress := deliveryProgress{
-			dataBytes: ^uint64(0) - 16, dataFrames: ^uint64(0) - 16, revision: ^uint64(0) - 1,
+			dataBytes:  ^uint64(0) - 16,
+			dataFrames: ^uint64(0) - 16,
+			revision:   ^uint64(0) - 1,
 		}
 		if err := progress.addData(16, 16); err != nil {
 			t.Fatal(err)
@@ -677,7 +698,9 @@ func TestLaneReadDataBatch(t *testing.T) {
 			lane := newTestLane(t, newTestCarrier(), endpoint)
 			if test.priorProgress {
 				prefix, err := protocol.MarshalData(protocol.Data{
-					PacketID: 1, DeadlineMicros: 1_000_000, Payload: relayWireGuardPacket(wgpacket.TransportData),
+					PacketID:       1,
+					DeadlineMicros: 1_000_000,
+					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -701,8 +724,9 @@ func TestLaneReadDataBatch(t *testing.T) {
 			var firstPacket protocol.Data
 			for index := range frames {
 				packet := protocol.Data{
-					PacketID: uint64(index + 1), DeadlineMicros: 1_000_000,
-					Payload: relayWireGuardPacket(wgpacket.TransportData),
+					PacketID:       uint64(index + 1),
+					DeadlineMicros: 1_000_000,
+					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				}
 				if test.priorProgress {
 					packet.PacketID++
@@ -895,28 +919,71 @@ func TestLaneReadDataBatchPartialDelivery(t *testing.T) {
 				first     []byte
 				retry     []byte
 			}{
-				{name: "DropFirst", failureAt: 1, failure: datagram.ErrDatagramDropped,
-					first: []byte{2, 3, 4, 5}, retry: []byte{1}},
-				{name: "DropMiddle", failureAt: 3, failure: datagram.ErrDatagramDropped,
-					first: []byte{1, 2, 4, 5}, retry: []byte{3}},
-				{name: "DropLast", failureAt: 5, failure: datagram.ErrDatagramDropped,
-					first: []byte{1, 2, 3, 4}, retry: []byte{5}},
-				{name: "MissingLocalPeer", failureAt: 3, failure: datagram.ErrNoLocalPeer,
-					first: []byte{1, 2}, retry: []byte{3, 4, 5}},
-				{name: "EndpointFailure", failureAt: 3, failure: net.ErrClosed, wantError: ErrEndpointFailure,
-					first: []byte{1, 2}, retry: []byte{3, 4, 5}},
-				{name: "CanceledAfterPrefix", failureAt: 3, failure: context.Canceled, cancel: true,
-					wantError: ErrEndpointFailure, first: []byte{1, 2}, retry: []byte{3, 4, 5}},
-				{name: "ExpiryAfterDrop", failureAt: 3, failure: datagram.ErrDatagramDropped, expire: true,
-					first: []byte{1, 2, 5}, retry: []byte{3}},
+				{
+					name:      "DropFirst",
+					failureAt: 1,
+					failure:   datagram.ErrDatagramDropped,
+					first:     []byte{2, 3, 4, 5},
+					retry:     []byte{1},
+				},
+				{
+					name:      "DropMiddle",
+					failureAt: 3,
+					failure:   datagram.ErrDatagramDropped,
+					first:     []byte{1, 2, 4, 5},
+					retry:     []byte{3},
+				},
+				{
+					name:      "DropLast",
+					failureAt: 5,
+					failure:   datagram.ErrDatagramDropped,
+					first:     []byte{1, 2, 3, 4},
+					retry:     []byte{5},
+				},
+				{
+					name:      "MissingLocalPeer",
+					failureAt: 3,
+					failure:   datagram.ErrNoLocalPeer,
+					first:     []byte{1, 2},
+					retry:     []byte{3, 4, 5},
+				},
+				{
+					name:      "EndpointFailure",
+					failureAt: 3,
+					failure:   net.ErrClosed,
+					wantError: ErrEndpointFailure,
+					first:     []byte{1, 2},
+					retry:     []byte{3, 4, 5},
+				},
+				{
+					name:      "CanceledAfterPrefix",
+					failureAt: 3,
+					failure:   context.Canceled,
+					cancel:    true,
+					wantError: ErrEndpointFailure,
+					first:     []byte{1, 2},
+					retry:     []byte{3, 4, 5},
+				},
+				{
+					name:      "ExpiryAfterDrop",
+					failureAt: 3,
+					failure:   datagram.ErrDatagramDropped,
+					expire:    true,
+					first:     []byte{1, 2, 5},
+					retry:     []byte{3},
+				},
 			} {
 				t.Run(test.name, func(t *testing.T) {
 					endpoint := &partialWriteEndpoint{
-						testEndpoint: newTestEndpoint(), failureAt: test.failureAt, failure: test.failure,
+						testEndpoint: newTestEndpoint(),
+						failureAt:    test.failureAt,
+						failure:      test.failure,
 					}
 					lane := newTestLane(t, newTestCarrier(), endpoint.testEndpoint)
 					receiver, err := NewReceiver(ReceiverConfig{
-						Endpoint: endpoint, Clock: lane.clock, DeduplicationSize: 257,
+						Endpoint:          endpoint,
+						Clock:             lane.clock,
+						DeduplicationSize: 257,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -938,8 +1005,9 @@ func TestLaneReadDataBatchPartialDelivery(t *testing.T) {
 					var encodedBytes uint64
 					for index := range 5 {
 						packet := protocol.Data{
-							PacketID: mode.firstID + uint64(index), DeadlineMicros: 1_000_000,
-							Payload: relayWireGuardPacket(wgpacket.TransportData),
+							PacketID:       mode.firstID + uint64(index),
+							DeadlineMicros: 1_000_000,
+							Payload:        relayWireGuardPacket(wgpacket.TransportData),
 						}
 						packet.Payload[4] = byte(index + 1)
 						if test.expire && index == 3 {
@@ -1031,8 +1099,9 @@ func TestLaneReadDataBatchDelivery(t *testing.T) {
 			var encodedBytes uint64
 			for index := range frames {
 				packet := protocol.Data{
-					PacketID: uint64(index + 1), DeadlineMicros: 1_000_000,
-					Payload: relayWireGuardPacket(wgpacket.TransportData),
+					PacketID:       uint64(index + 1),
+					DeadlineMicros: 1_000_000,
+					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				}
 				if test.duplicate && index == 1 {
 					packet.PacketID = 1
@@ -1122,7 +1191,9 @@ func TestNextIdleInterval(t *testing.T) {
 
 func TestLanePingState(t *testing.T) {
 	lane := &Lane{
-		pingInterval: time.Second, pingTimeout: 3 * time.Second, pingChanged: make(chan struct{}, 1),
+		pingInterval: time.Second,
+		pingTimeout:  3 * time.Second,
+		pingChanged:  make(chan struct{}, 1),
 	}
 	now := time.Now()
 	if pending, remaining := lane.pingState(now); pending || remaining != 0 {
@@ -1178,6 +1249,7 @@ func TestLanePingState(t *testing.T) {
 			t.Fatal("stale pong changed the newer request's local send timestamp")
 		}
 	})
+
 	t.Run("PongValidation", func(t *testing.T) {
 		for _, tt := range []struct {
 			name  string
@@ -1195,7 +1267,9 @@ func TestLanePingState(t *testing.T) {
 					want = nil
 				}
 				frame, err := protocol.MarshalTimingPong(protocol.TimingPong{
-					ID: 1, ReceiveMicros: 1000, SendMicros: 1000,
+					ID:            1,
+					ReceiveMicros: 1000,
+					SendMicros:    1000,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -1213,13 +1287,16 @@ func TestLanePingState(t *testing.T) {
 			})
 		}
 	})
+
 	t.Run("LocalSendTimestamp", func(t *testing.T) {
 		lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
 		lane.clock = &testClock{now: 220}
 		lane.startPing(1)
 		lane.recordPingSend(1, 100)
 		frame, err := protocol.MarshalTimingPong(protocol.TimingPong{
-			ID: 1, ReceiveMicros: 150, SendMicros: 160,
+			ID:            1,
+			ReceiveMicros: 150,
+			SendMicros:    160,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1233,10 +1310,14 @@ func TestLanePingState(t *testing.T) {
 			t.Fatalf("receiver mapping = %+v, want %+v", lane.receiver.mapping, want)
 		}
 	})
+
 	t.Run("ReplyBeforeWriteCompletion", func(t *testing.T) {
 		for _, sendMicros := range []uint64{0, 128} {
-			lane := &Lane{pingInterval: time.Second, pingTimeout: 3 * time.Second,
-				pingChanged: make(chan struct{}, 1)}
+			lane := &Lane{
+				pingInterval: time.Second,
+				pingTimeout:  3 * time.Second,
+				pingChanged:  make(chan struct{}, 1),
+			}
 			lane.startPing(1)
 			lane.recordPingSend(1, sendMicros)
 			if got, matched := lane.completePing(1); !matched || got != sendMicros {
@@ -1390,7 +1471,8 @@ func TestIngressDeadlineFollowsProtocolClock(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- ingress.Run(ctx) }()
 	endpoint.reads <- datagram.Packet{
-		Kind: wgpacket.TransportData, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		Kind:    wgpacket.TransportData,
+		Payload: relayWireGuardPacket(wgpacket.TransportData),
 	}
 	select {
 	case <-queue.Ready():
@@ -1434,13 +1516,17 @@ func TestIngressMarksEndpointFailure(t *testing.T) {
 func TestReceiverRetriesDuplicateAfterWriteFailure(t *testing.T) {
 	endpoint := &failOnceEndpoint{testEndpoint: newTestEndpoint()}
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+		Endpoint:          endpoint,
+		Clock:             &testClock{now: 1000},
+		DeduplicationSize: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := protocol.Data{
-		PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		PacketID:       1,
+		DeadlineMicros: 100_900,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
 	}
 	results := make(chan error, 2)
 	for range 2 {
@@ -1460,13 +1546,17 @@ func TestReceiverRetriesDuplicateAfterWriteFailure(t *testing.T) {
 func TestReceiverRetriesDuplicateAfterDatagramDrop(t *testing.T) {
 	endpoint := &dropOnceEndpoint{testEndpoint: newTestEndpoint()}
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+		Endpoint:          endpoint,
+		Clock:             &testClock{now: 1000},
+		DeduplicationSize: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := protocol.Data{
-		PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		PacketID:       1,
+		DeadlineMicros: 100_900,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
 	}
 	results := make(chan error, 2)
 	for range 2 {
@@ -1485,13 +1575,17 @@ func TestReceiverRetriesDuplicateAfterDatagramDrop(t *testing.T) {
 func TestReceiverFailedHighPacketIDDoesNotAdvanceWindow(t *testing.T) {
 	endpoint := &failOnceEndpoint{testEndpoint: newTestEndpoint()}
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 2,
+		Endpoint:          endpoint,
+		Clock:             &testClock{now: 1000},
+		DeduplicationSize: 2,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := protocol.Data{
-		PacketID: 100, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		PacketID:       100,
+		DeadlineMicros: 100_900,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
 	}
 	if err := receiver.deliverOne(context.Background(), data); !errors.Is(err, ErrEndpointFailure) {
 		t.Fatalf("deliverOne() error = %v, want %v", err, ErrEndpointFailure)
@@ -1519,7 +1613,9 @@ func TestReceiverDeliverBatch(t *testing.T) {
 		endpoint := newTestEndpoint()
 		endpoint.writes = make(chan []byte, lanes*repetitions*len(packetIDs))
 		receiver, err := NewReceiver(ReceiverConfig{
-			Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 257,
+			Endpoint:          endpoint,
+			Clock:             &testClock{now: 1000},
+			DeduplicationSize: 257,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1579,7 +1675,9 @@ func TestReceiverDeliverBatch(t *testing.T) {
 	t.Run("PreservesPacketIDOrder", func(t *testing.T) {
 		endpoint := &recordingBatchEndpoint{testEndpoint: newTestEndpoint()}
 		receiver, err := NewReceiver(ReceiverConfig{
-			Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+			Endpoint:          endpoint,
+			Clock:             &testClock{now: 1000},
+			DeduplicationSize: 64,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1608,7 +1706,9 @@ func TestReceiverDeliverBatch(t *testing.T) {
 	t.Run("ReclassifiesAfterDatagramDrop", func(t *testing.T) {
 		endpoint := &recordingBatchEndpoint{testEndpoint: newTestEndpoint(), dropFirst: true}
 		receiver, err := NewReceiver(ReceiverConfig{
-			Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 2,
+			Endpoint:          endpoint,
+			Clock:             &testClock{now: 1000},
+			DeduplicationSize: 2,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1639,16 +1739,22 @@ func TestReceiverDeliverBatch(t *testing.T) {
 
 func TestReceiverSerializesUDPWrites(t *testing.T) {
 	endpoint := &blockingWriteEndpoint{
-		testEndpoint: newTestEndpoint(), entered: make(chan byte), release: make(chan struct{}),
+		testEndpoint: newTestEndpoint(),
+		entered:      make(chan byte),
+		release:      make(chan struct{}),
 	}
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+		Endpoint:          endpoint,
+		Clock:             &testClock{now: 1000},
+		DeduplicationSize: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := protocol.Data{
-		PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		PacketID:       1,
+		DeadlineMicros: 100_900,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
 	}
 	second := first
 	second.PacketID = 2
@@ -1700,13 +1806,17 @@ func TestReceiverDeliverBatchCancellation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			endpoint := newTestEndpoint()
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+				Endpoint:          endpoint,
+				Clock:             &testClock{now: 1000},
+				DeduplicationSize: 64,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			data := []protocol.Data{{
-				PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+				PacketID:       1,
+				DeadlineMicros: 100_900,
+				Payload:        relayWireGuardPacket(wgpacket.TransportData),
 			}}
 			if tt.duplicate {
 				if err := receiver.deliverBatch(t.Context(), data); err != nil {
@@ -1746,13 +1856,18 @@ func TestReceiverDeliverBatchCancellation(t *testing.T) {
 func TestReceiverWriteDeadline(t *testing.T) {
 	endpoint := &deadlineEndpoint{testEndpoint: newTestEndpoint(), deadlines: make(chan time.Time, 2)}
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64, UDPWriteTimeout: time.Hour,
+		Endpoint:          endpoint,
+		Clock:             &testClock{now: 1000},
+		DeduplicationSize: 64,
+		UDPWriteTimeout:   time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := protocol.Data{
-		PacketID: 1, DeadlineMicros: 100_900, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		PacketID:       1,
+		DeadlineMicros: 100_900,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
 	}
 	before := time.Now()
 	if err := receiver.deliverOne(context.Background(), data); err != nil {
@@ -1779,7 +1894,9 @@ func TestReceiverDeadlineValidation(t *testing.T) {
 	clock := &testClock{now: 1000}
 	endpoint := newTestEndpoint()
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: clock, DeduplicationSize: 64,
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1796,7 +1913,9 @@ func TestReceiverDeadlineValidation(t *testing.T) {
 	receiver.UpdateClock(clockmap.Mapping{UncertaintyMicros: 100})
 	clock.now = 1100
 	data := protocol.Data{
-		PacketID: 1, DeadlineMicros: 1000, Payload: relayWireGuardPacket(wgpacket.TransportData),
+		PacketID:       1,
+		DeadlineMicros: 1000,
+		Payload:        relayWireGuardPacket(wgpacket.TransportData),
 	}
 	if err := receiver.deliverOne(context.Background(), data); err != nil {
 		t.Fatal(err)
@@ -1818,13 +1937,21 @@ func TestNewLaneRequiresObserver(t *testing.T) {
 	endpoint := newTestEndpoint()
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock,
-		LaneID: protocol.LaneID(1), Generation: 1,
+		Carrier:    carrier,
+		Receiver:   receiver,
+		Store:      store,
+		Clock:      clock,
+		LaneID:     protocol.LaneID(1),
+		Generation: 1,
 	}); !errors.Is(err, ErrInvalidLane) {
 		t.Fatalf("NewLane() error = %v, want %v", err, ErrInvalidLane)
 	}
@@ -1841,7 +1968,9 @@ func TestLane(t *testing.T) {
 	payload := relayWireGuardPacket(wgpacket.TransportData)
 	for range 2 {
 		frame, err := protocol.MarshalData(protocol.Data{
-			PacketID: 1, DeadlineMicros: 1900, Payload: payload,
+			PacketID:       1,
+			DeadlineMicros: 1900,
+			Payload:        payload,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1905,7 +2034,9 @@ func TestLaneProtocolErrorIsPreserved(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- lane.Run(context.Background()) }()
 	frame, err := protocol.MarshalData(protocol.Data{
-		PacketID: 1, DeadlineMicros: 1900, Payload: make([]byte, 32),
+		PacketID:       1,
+		DeadlineMicros: 1900,
+		Payload:        make([]byte, 32),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1977,8 +2108,14 @@ func TestLaneRequiresInitialClockSync(t *testing.T) {
 		name string
 		data protocol.Data
 	}{
-		{name: "Datagram", data: protocol.Data{PacketID: 1, DeadlineMicros: 1900,
-			Payload: relayWireGuardPacket(wgpacket.TransportData)}},
+		{
+			name: "Datagram",
+			data: protocol.Data{
+				PacketID:       1,
+				DeadlineMicros: 1900,
+				Payload:        relayWireGuardPacket(wgpacket.TransportData),
+			},
+		},
 		{name: "CapacityProbe", data: protocol.Data{Payload: probePadding[:]}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1986,14 +2123,24 @@ func TestLaneRequiresInitialClockSync(t *testing.T) {
 			endpoint := newTestEndpoint()
 			store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 			clock := &testClock{now: 1000}
-			receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+			receiver, err := NewReceiver(ReceiverConfig{
+				Endpoint:          endpoint,
+				Clock:             clock,
+				DeduplicationSize: 64,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			synced := false
 			lane, err := newObservedLane(LaneConfig{
-				Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-				Generation: 1, ClockSyncTimeout: time.Second, ClockSynced: func() { synced = true },
+				Carrier:          carrier,
+				Receiver:         receiver,
+				Store:            store,
+				Clock:            clock,
+				LaneID:           protocol.LaneID(1),
+				Generation:       1,
+				ClockSyncTimeout: time.Second,
+				ClockSynced:      func() { synced = true },
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -2088,8 +2235,12 @@ func TestLaneAcceptsSessionCloseOnlyWhenConfigured(t *testing.T) {
 
 func TestLaneRejectsMisdirectedError(t *testing.T) {
 	frame, err := protocol.MarshalErrorFrame(protocol.ErrorFrame{
-		Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected, Scope: protocol.ErrorScopeLane,
-		LaneID: protocol.LaneID(2), Generation: 1, Diagnostic: "misdirected",
+		Code:       protocol.ErrorProtocolViolation,
+		Class:      protocol.ErrorLaneRejected,
+		Scope:      protocol.ErrorScopeLane,
+		LaneID:     protocol.LaneID(2),
+		Generation: 1,
+		Diagnostic: "misdirected",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2110,13 +2261,25 @@ func TestLaneAppliesRemoteErrorScope(t *testing.T) {
 		value     protocol.ErrorFrame
 		wantClose bool
 	}{
-		{name: "Lane", value: protocol.ErrorFrame{
-			Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected,
-			Scope: protocol.ErrorScopeLane, LaneID: protocol.LaneID(1), Generation: 1,
-		}},
-		{name: "Session", value: protocol.ErrorFrame{
-			Code: protocol.ErrorUnavailable, Class: protocol.ErrorRetryable, Scope: protocol.ErrorScopeSession,
-		}, wantClose: true},
+		{
+			name: "Lane",
+			value: protocol.ErrorFrame{
+				Code:       protocol.ErrorProtocolViolation,
+				Class:      protocol.ErrorLaneRejected,
+				Scope:      protocol.ErrorScopeLane,
+				LaneID:     protocol.LaneID(1),
+				Generation: 1,
+			},
+		},
+		{
+			name: "Session",
+			value: protocol.ErrorFrame{
+				Code:  protocol.ErrorUnavailable,
+				Class: protocol.ErrorRetryable,
+				Scope: protocol.ErrorScopeSession,
+			},
+			wantClose: true,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			frame, err := protocol.MarshalErrorFrame(test.value)
@@ -2155,13 +2318,23 @@ func TestLanePingTimeout(t *testing.T) {
 	endpoint := newTestEndpoint()
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lane, err := newObservedLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, PingInterval: 5 * time.Millisecond, PingTimeout: 15 * time.Millisecond,
+		Carrier:      carrier,
+		Receiver:     receiver,
+		Store:        store,
+		Clock:        clock,
+		LaneID:       protocol.LaneID(1),
+		Generation:   1,
+		PingInterval: 5 * time.Millisecond,
+		PingTimeout:  15 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2191,13 +2364,23 @@ func TestLanePingTimeoutPreemptsIdleBackoff(t *testing.T) {
 		endpoint := newTestEndpoint()
 		store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 		clock := &testClock{now: 1000}
-		receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+		receiver, err := NewReceiver(ReceiverConfig{
+			Endpoint:          endpoint,
+			Clock:             clock,
+			DeduplicationSize: 64,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		lane, err := newObservedLane(LaneConfig{
-			Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-			Generation: 1, PingInterval: pingInterval, PingTimeout: pingTimeout,
+			Carrier:      carrier,
+			Receiver:     receiver,
+			Store:        store,
+			Clock:        clock,
+			LaneID:       protocol.LaneID(1),
+			Generation:   1,
+			PingInterval: pingInterval,
+			PingTimeout:  pingTimeout,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -2210,7 +2393,9 @@ func TestLanePingTimeoutPreemptsIdleBackoff(t *testing.T) {
 		for range 4 {
 			ping := awaitLanePing(t, carrier)
 			pong, err := protocol.MarshalTimingPong(protocol.TimingPong{
-				ID: ping.ID, ReceiveMicros: clock.now, SendMicros: clock.now,
+				ID:            ping.ID,
+				ReceiveMicros: clock.now,
+				SendMicros:    clock.now,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -2246,15 +2431,26 @@ func TestLanePingTimeoutStartsAfterCarrierWrite(t *testing.T) {
 	endpoint := newTestEndpoint()
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	initial := clockmap.Sample{LocalSendMicros: 100, LocalReceiveMicros: 900}
 	lane, err := newObservedLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, InitialTiming: &initial, PingInterval: 5 * time.Millisecond,
-		PingTimeout: 15 * time.Millisecond, WriteTimeout: 250 * time.Millisecond,
+		Carrier:       carrier,
+		Receiver:      receiver,
+		Store:         store,
+		Clock:         clock,
+		LaneID:        protocol.LaneID(1),
+		Generation:    1,
+		InitialTiming: &initial,
+		PingInterval:  5 * time.Millisecond,
+		PingTimeout:   15 * time.Millisecond,
+		WriteTimeout:  250 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2349,19 +2545,34 @@ func TestLaneWriteTimeout(t *testing.T) {
 	endpoint := newTestEndpoint()
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := newObservedLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, WriteTimeout: -time.Second,
+		Carrier:      carrier,
+		Receiver:     receiver,
+		Store:        store,
+		Clock:        clock,
+		LaneID:       protocol.LaneID(1),
+		Generation:   1,
+		WriteTimeout: -time.Second,
 	}); !errors.Is(err, ErrInvalidLane) {
 		t.Fatalf("NewLane() error = %v, want %v", err, ErrInvalidLane)
 	}
 	lane, err := newObservedLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, InitialTiming: &clockmap.Sample{}, WriteTimeout: 10 * time.Millisecond,
+		Carrier:       carrier,
+		Receiver:      receiver,
+		Store:         store,
+		Clock:         clock,
+		LaneID:        protocol.LaneID(1),
+		Generation:    1,
+		InitialTiming: &clockmap.Sample{},
+		WriteTimeout:  10 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2500,13 +2711,23 @@ func TestLaneRejectsMismatchedPong(t *testing.T) {
 	endpoint := newTestEndpoint()
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	clock := &testClock{now: 1000}
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lane, err := newObservedLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: protocol.LaneID(1),
-		Generation: 1, PingInterval: 5 * time.Millisecond, PingTimeout: 100 * time.Millisecond,
+		Carrier:      carrier,
+		Receiver:     receiver,
+		Store:        store,
+		Clock:        clock,
+		LaneID:       protocol.LaneID(1),
+		Generation:   1,
+		PingInterval: 5 * time.Millisecond,
+		PingTimeout:  100 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2530,7 +2751,9 @@ func TestLaneRejectsMismatchedPong(t *testing.T) {
 		}
 	}
 	pong, err := protocol.MarshalTimingPong(protocol.TimingPong{
-		ID: ping.ID + 1, ReceiveMicros: 1000, SendMicros: 1000,
+		ID:            ping.ID + 1,
+		ReceiveMicros: 1000,
+		SendMicros:    1000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2578,13 +2801,22 @@ func newTestLane(t *testing.T, carrier *testCarrier, endpoint *testEndpoint) *La
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	laneID := protocol.LaneID(1)
 	clock := &testClock{now: 1000}
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          endpoint,
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lane, err := newObservedLane(LaneConfig{
-		Carrier: carrier, Receiver: receiver, Store: store, Clock: clock, LaneID: laneID,
-		Generation: 1, ReportInterval: time.Millisecond,
+		Carrier:        carrier,
+		Receiver:       receiver,
+		Store:          store,
+		Clock:          clock,
+		LaneID:         laneID,
+		Generation:     1,
+		ReportInterval: time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)

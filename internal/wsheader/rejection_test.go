@@ -23,9 +23,13 @@ func TestRejectionRoundTrip(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rejection := protocol.ServerHello{
-				Result: protocol.ServerRejected, RequestNonce: protocol.Nonce{1}, ServerUnixSeconds: 1_700_000_000,
-				ErrorCode: protocol.ErrorClockSkew, ErrorClass: protocol.ErrorRetryable,
-				ErrorScope: protocol.ErrorScopeLane, Diagnostic: tt.diagnostic,
+				Result:            protocol.ServerRejected,
+				RequestNonce:      protocol.Nonce{1},
+				ServerUnixSeconds: 1_700_000_000,
+				ErrorCode:         protocol.ErrorClockSkew,
+				ErrorClass:        protocol.ErrorRetryable,
+				ErrorScope:        protocol.ErrorScopeLane,
+				Diagnostic:        tt.diagnostic,
 			}
 			if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
 				t.Fatal(err)
@@ -50,9 +54,12 @@ func TestRejectionRoundTrip(t *testing.T) {
 
 func TestRejectionErrors(t *testing.T) {
 	rejection := protocol.ServerHello{
-		Result: protocol.ServerRejected, RequestNonce: protocol.Nonce{1}, ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: protocol.ErrorAuthentication, ErrorClass: protocol.ErrorSessionRejected,
-		ErrorScope: protocol.ErrorScopeSession,
+		Result:            protocol.ServerRejected,
+		RequestNonce:      protocol.Nonce{1},
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         protocol.ErrorAuthentication,
+		ErrorClass:        protocol.ErrorSessionRejected,
+		ErrorScope:        protocol.ErrorScopeSession,
 	}
 	if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
 		t.Fatal(err)
@@ -96,9 +103,12 @@ func TestRejectionErrors(t *testing.T) {
 
 func TestParseRejectionLineBreaks(t *testing.T) {
 	rejection := protocol.ServerHello{
-		Result: protocol.ServerRejected, RequestNonce: protocol.Nonce{1}, ServerUnixSeconds: 1_700_000_000,
-		ErrorCode: protocol.ErrorAuthentication, ErrorClass: protocol.ErrorSessionRejected,
-		ErrorScope: protocol.ErrorScopeSession,
+		Result:            protocol.ServerRejected,
+		RequestNonce:      protocol.Nonce{1},
+		ServerUnixSeconds: 1_700_000_000,
+		ErrorCode:         protocol.ErrorAuthentication,
+		ErrorClass:        protocol.ErrorSessionRejected,
+		ErrorScope:        protocol.ErrorScopeSession,
 	}
 	if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
 		t.Fatal(err)
@@ -136,9 +146,13 @@ func FuzzParseRejection(f *testing.F) {
 	}
 	for _, diagnostic := range []string{"", strings.Repeat("x", protocol.MaxDiagnosticSize)} {
 		rejection := protocol.ServerHello{
-			Result: protocol.ServerRejected, RequestNonce: protocol.Nonce{1}, ServerUnixSeconds: 1_700_000_000,
-			ErrorCode: protocol.ErrorAuthentication, ErrorClass: protocol.ErrorSessionRejected,
-			ErrorScope: protocol.ErrorScopeSession, Diagnostic: diagnostic,
+			Result:            protocol.ServerRejected,
+			RequestNonce:      protocol.Nonce{1},
+			ServerUnixSeconds: 1_700_000_000,
+			ErrorCode:         protocol.ErrorAuthentication,
+			ErrorClass:        protocol.ErrorSessionRejected,
+			ErrorScope:        protocol.ErrorScopeSession,
+			Diagnostic:        diagnostic,
 		}
 		if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
 			f.Fatal(err)

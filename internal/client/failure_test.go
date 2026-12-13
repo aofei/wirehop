@@ -57,7 +57,9 @@ func TestLaneFailureEndsSession(t *testing.T) {
 		t.Fatal("wrapped session-gone error did not end the session")
 	}
 	remoteGone := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code: protocol.ErrorSessionNotFound, Class: protocol.ErrorSessionGone, Scope: protocol.ErrorScopeSession,
+		Code:  protocol.ErrorSessionNotFound,
+		Class: protocol.ErrorSessionGone,
+		Scope: protocol.ErrorScopeSession,
 	}}
 	if !sessionGoneFailure(remoteGone) || !laneFailureEndsSession(remoteGone, 1) {
 		t.Fatal("typed remote session-gone error did not end the session")
@@ -71,28 +73,38 @@ func TestLaneFailureEndsSession(t *testing.T) {
 		t.Fatal("session replacement failures were classified incorrectly")
 	}
 	remoteLane := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected, Scope: protocol.ErrorScopeLane,
-		LaneID: protocol.LaneID(1), Generation: 1,
+		Code:       protocol.ErrorProtocolViolation,
+		Class:      protocol.ErrorLaneRejected,
+		Scope:      protocol.ErrorScopeLane,
+		LaneID:     protocol.LaneID(1),
+		Generation: 1,
 	}}
 	if classifyLaneFailure(remoteLane) != failureCloseLane {
 		t.Fatal("typed lane-scoped rejection did not close only its lane")
 	}
 	remoteSessionRetry := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code: protocol.ErrorUnavailable, Class: protocol.ErrorRetryable, Scope: protocol.ErrorScopeSession,
+		Code:  protocol.ErrorUnavailable,
+		Class: protocol.ErrorRetryable,
+		Scope: protocol.ErrorScopeSession,
 	}}
 	if classifyLaneFailure(remoteSessionRetry) != failureCloseSession ||
 		!laneFailureEndsSession(remoteSessionRetry, 1) || !sessionReplacementFailure(remoteSessionRetry) {
 		t.Fatal("retryable session-scoped error did not replace the complete session")
 	}
 	remoteLaneRetry := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code: protocol.ErrorUnavailable, Class: protocol.ErrorRetryable, Scope: protocol.ErrorScopeLane,
-		LaneID: protocol.LaneID(1), Generation: 1,
+		Code:       protocol.ErrorUnavailable,
+		Class:      protocol.ErrorRetryable,
+		Scope:      protocol.ErrorScopeLane,
+		LaneID:     protocol.LaneID(1),
+		Generation: 1,
 	}}
 	if classifyLaneFailure(remoteLaneRetry) != failureRetry || sessionReplacementFailure(remoteLaneRetry) {
 		t.Fatal("retryable lane-scoped error escaped its lane")
 	}
 	rejectedSessionRetry := &RejectionError{
-		Code: protocol.ErrorUnavailable, Class: protocol.ErrorRetryable, Scope: protocol.ErrorScopeSession,
+		Code:  protocol.ErrorUnavailable,
+		Class: protocol.ErrorRetryable,
+		Scope: protocol.ErrorScopeSession,
 	}
 	if classifyLaneFailure(rejectedSessionRetry) != failureCloseSession ||
 		!sessionReplacementFailure(rejectedSessionRetry) {
@@ -134,8 +146,12 @@ func TestLogDisabledLaneRedactsRemoteDiagnostic(t *testing.T) {
 		lanes:  []clientLane{{spec: spec}},
 	}
 	instance.logDisabledLane(0, &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected, Scope: protocol.ErrorScopeLane,
-		LaneID: protocol.LaneID(1), Generation: 1, Diagnostic: "private diagnostic",
+		Code:       protocol.ErrorProtocolViolation,
+		Class:      protocol.ErrorLaneRejected,
+		Scope:      protocol.ErrorScopeLane,
+		LaneID:     protocol.LaneID(1),
+		Generation: 1,
+		Diagnostic: "private diagnostic",
 	}})
 	logged := output.String()
 	for _, value := range []string{
@@ -165,11 +181,12 @@ func TestClientSuperviseLaneReportsProlongedRetries(t *testing.T) {
 			t.Fatal(err)
 		}
 		output := make(retryLogWriter, 8)
-		instance := &Client{config: Config{Clock: monotime.New(),
-			Logger: slog.New(slog.NewTextHandler(output, nil)),
+		instance := &Client{config: Config{
+			Clock: monotime.New(),
 			Dialer: &net.Dialer{Control: func(string, string, syscall.RawConn) error {
 				return errors.New("simulated unavailable carrier")
 			}},
+			Logger: slog.New(slog.NewTextHandler(output, nil)),
 		}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -207,7 +224,7 @@ func TestClientSuperviseLaneReportsProlongedRetries(t *testing.T) {
 }
 
 func TestTLSConfigEnforcesMinimumVersion(t *testing.T) {
-	configured := &tls.Config{MinVersion: tls.VersionTLS10, NextProtos: []string{"custom"}}
+	configured := &tls.Config{NextProtos: []string{"custom"}, MinVersion: tls.VersionTLS10}
 	instance := &Client{config: Config{TLSConfig: configured}}
 	url, err := laneurl.ParseDial("tls://relay.example:443")
 	if err != nil {
@@ -294,10 +311,15 @@ func TestReconnectAttemptAfterUptime(t *testing.T) {
 		want    int
 	}{
 		{
-			name: "Unstable", attempt: 5, uptime: reconnectStabilityInterval - time.Nanosecond, want: 5,
+			name:    "Unstable",
+			attempt: 5,
+			uptime:  reconnectStabilityInterval - time.Nanosecond,
+			want:    5,
 		},
 		{
-			name: "Stable", attempt: 63, uptime: reconnectStabilityInterval,
+			name:    "Stable",
+			attempt: 63,
+			uptime:  reconnectStabilityInterval,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -310,11 +332,16 @@ func TestReconnectAttemptAfterUptime(t *testing.T) {
 
 func TestSuperviseLaneTimestampsAfterPreparation(t *testing.T) {
 	clock := &notifyingClock{}
-	instance := &Client{config: Config{Clock: clock, Dialer: &net.Dialer{
-		ControlContext: func(context.Context, string, string, syscall.RawConn) error { return ErrLaneRejected },
-	}}}
+	instance := &Client{config: Config{
+		Clock: clock,
+		Dialer: &net.Dialer{
+			ControlContext: func(context.Context, string, string, syscall.RawConn) error { return ErrLaneRejected },
+		},
+	}}
 	err := instance.superviseLane(t.Context(), clientLane{
-		spec: testLaneSpec(t, "tcp://127.0.0.1:51820"), laneID: protocol.LaneID(1), pathGroupID: protocol.PathGroupID(1),
+		spec:        testLaneSpec(t, "tcp://127.0.0.1:51820"),
+		laneID:      protocol.LaneID(1),
+		pathGroupID: protocol.PathGroupID(1),
 	}, creationResult{}, nil, nil, nil)
 	// Resume detection samples once. Admission must not sample a timestamp before preparation completes.
 	if got := clock.calls.Load(); got != 1 {
@@ -384,20 +411,38 @@ func TestClientRetryCandidate(t *testing.T) {
 		retry bool
 	}{
 		{name: "SessionGone", first: ErrSessionGone, retry: true},
-		{name: "AuthenticatedSessionGone", first: &RejectionError{
-			Code: protocol.ErrorSessionNotFound, Class: protocol.ErrorSessionGone, Scope: protocol.ErrorScopeSession,
-		}, retry: true},
-		{name: "RetryableSession", first: &RejectionError{
-			Code: protocol.ErrorUnavailable, Class: protocol.ErrorRetryable, Scope: protocol.ErrorScopeSession,
-		}, retry: true},
-		{name: "RejectedSession", first: &RejectionError{
-			Code: protocol.ErrorTargetDenied, Class: protocol.ErrorSessionRejected, Scope: protocol.ErrorScopeSession,
-		}},
+		{
+			name: "AuthenticatedSessionGone",
+			first: &RejectionError{
+				Code:  protocol.ErrorSessionNotFound,
+				Class: protocol.ErrorSessionGone,
+				Scope: protocol.ErrorScopeSession,
+			},
+			retry: true,
+		},
+		{
+			name: "RetryableSession",
+			first: &RejectionError{
+				Code:  protocol.ErrorUnavailable,
+				Class: protocol.ErrorRetryable,
+				Scope: protocol.ErrorScopeSession,
+			},
+			retry: true,
+		},
+		{
+			name: "RejectedSession",
+			first: &RejectionError{
+				Code:  protocol.ErrorTargetDenied,
+				Class: protocol.ErrorSessionRejected,
+				Scope: protocol.ErrorScopeSession,
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			attempts := 0
 			instance := &Client{
-				config: Config{Clock: monotime.New(), SessionAttemptTimeout: time.Second,
+				config: Config{
+					Clock: monotime.New(),
 					Dialer: &net.Dialer{ControlContext: func(context.Context, string, string, syscall.RawConn) error {
 						attempts++
 						if attempts == 1 {
@@ -405,6 +450,7 @@ func TestClientRetryCandidate(t *testing.T) {
 						}
 						return ErrLaneRejected
 					}},
+					SessionAttemptTimeout: time.Second,
 				},
 				lanes: []clientLane{{spec: testLaneSpec(t, "tcp://127.0.0.1:51820")}},
 			}
@@ -426,12 +472,13 @@ func TestClientRetryCandidate(t *testing.T) {
 	t.Run("TerminalRejection", func(t *testing.T) {
 		attempts := 0
 		instance := &Client{
-			config: Config{Clock: monotime.New(),
-				SessionAttemptTimeout: time.Second,
+			config: Config{
+				Clock: monotime.New(),
 				Dialer: &net.Dialer{ControlContext: func(context.Context, string, string, syscall.RawConn) error {
 					attempts++
 					return ErrLaneRejected
 				}},
+				SessionAttemptTimeout: time.Second,
 			},
 			lanes: []clientLane{{spec: testLaneSpec(t, "tcp://127.0.0.1:51820")}},
 		}
@@ -442,16 +489,18 @@ func TestClientRetryCandidate(t *testing.T) {
 			t.Fatalf("terminal candidate = %v, attempts = %d, retry notices = %d", candidate.err, attempts, len(failures))
 		}
 	})
+
 	t.Run("CancellationWhileReporting", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			attempts := 0
 			instance := &Client{
-				config: Config{Clock: monotime.New(),
-					SessionAttemptTimeout: time.Second,
+				config: Config{
+					Clock: monotime.New(),
 					Dialer: &net.Dialer{ControlContext: func(context.Context, string, string, syscall.RawConn) error {
 						attempts++
 						return syscall.ECONNREFUSED
 					}},
+					SessionAttemptTimeout: time.Second,
 				},
 				lanes: []clientLane{{spec: testLaneSpec(t, "tcp://127.0.0.1:51820")}},
 			}
@@ -484,12 +533,13 @@ func TestClientCreateCandidate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				instance := &Client{
-					config: Config{Clock: monotime.New(),
-						SessionAttemptTimeout: time.Second,
+					config: Config{
+						Clock: monotime.New(),
 						Dialer: &net.Dialer{ControlContext: func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
 							<-ctx.Done()
 							return ctx.Err()
 						}},
+						SessionAttemptTimeout: time.Second,
 					},
 					lanes: []clientLane{{spec: testLaneSpec(t, "tcp://127.0.0.1:51820")}},
 				}

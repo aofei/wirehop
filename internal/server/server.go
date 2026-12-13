@@ -32,8 +32,10 @@ import (
 var (
 	// ErrInvalidConfig indicates missing authentication, policy, timing, or queue configuration.
 	ErrInvalidConfig = errors.New("invalid server configuration")
+
 	// ErrSessionLimit indicates that the server has reached its bounded session capacity.
 	ErrSessionLimit = errors.New("server session limit reached")
+
 	// ErrSessionIDCollision indicates that generated session identity was already retained.
 	ErrSessionIDCollision = errors.New("generated session ID collision")
 )
@@ -199,7 +201,9 @@ func New(config Config) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		config: config, replay: replay, retention: retentionBudget,
+		config:     config,
+		replay:     replay,
+		retention:  retentionBudget,
 		sessions:   make(map[protocol.SessionID]*serverSession),
 		admissions: make(chan struct{}, config.MaxPendingAdmissions),
 	}, nil
@@ -299,7 +303,8 @@ func (s *Server) createSession(ctx, parent context.Context, endpointTarget targe
 		}
 	}()
 	endpoint, err := datagram.OpenRemote(ctx, endpointTarget, datagram.RemoteConfig{
-		Resolver: s.config.Resolver, Logger: s.config.Logger,
+		Resolver: s.config.Resolver,
+		Logger:   s.config.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", relay.ErrEndpointFailure, err)
@@ -380,7 +385,9 @@ func (s *Server) Snapshot() Snapshot {
 	creating := s.creating
 	s.mu.Unlock()
 	result := Snapshot{
-		Sessions: len(sessions), CreatingSessions: creating, PendingAdmissions: len(s.admissions),
+		Sessions:          len(sessions),
+		CreatingSessions:  creating,
+		PendingAdmissions: len(s.admissions),
 	}
 	usage := s.retention.Usage()
 	result.RetainedPackets = usage.Packets
@@ -398,8 +405,8 @@ func (s *Server) Snapshot() Snapshot {
 	return result
 }
 
-// Serve accepts binary stream carrier connections until context cancellation or listener failure.
-// Wrap the TCP listener with [carrier.NewTCPOptionsListener] before applying any TLS wrapper.
+// Serve accepts binary stream carrier connections until context cancellation or listener failure. Wrap the TCP listener
+// with [carrier.NewTCPOptionsListener] before applying any TLS wrapper.
 func (s *Server) Serve(parent context.Context, listener net.Listener) error {
 	if listener == nil {
 		return ErrInvalidConfig
@@ -428,10 +435,10 @@ func (s *Server) Serve(parent context.Context, listener net.Listener) error {
 				notice.Failed("error", err)
 				timer := time.NewTimer(retryDelay)
 				select {
-				case <-timer.C:
 				case <-ctx.Done():
 					timer.Stop()
 					return nil
+				case <-timer.C:
 				}
 				continue
 			}
@@ -569,9 +576,14 @@ func (s *Server) serveRawCreate(ctx context.Context, connection net.Conn, hello 
 		return ErrSessionClosed
 	}
 	response := protocol.ServerHello{
-		Result: protocol.ServerSessionCreated, RequestNonce: hello.Nonce,
-		ServerUnixSeconds: s.authenticationTime(), SessionID: sessionID, SessionSecret: sessionSecret,
-		PathGroupID: hello.PathGroupID, ReceiveMicros: receiveMicros, SendMicros: s.config.Clock.NowMicros(),
+		Result:            protocol.ServerSessionCreated,
+		RequestNonce:      hello.Nonce,
+		ServerUnixSeconds: s.authenticationTime(),
+		SessionID:         sessionID,
+		SessionSecret:     sessionSecret,
+		PathGroupID:       hello.PathGroupID,
+		ReceiveMicros:     receiveMicros,
+		SendMicros:        s.config.Clock.NowMicros(),
 	}
 	if err := protocol.SignServerHello(&response, s.config.Token); err != nil {
 		session.close()
@@ -659,9 +671,13 @@ func (s *Server) serveRawJoin(connection net.Conn, hello protocol.ClientHello,
 		return err
 	}
 	response := protocol.ServerHello{
-		Result: protocol.ServerLaneAccepted, RequestNonce: hello.Nonce,
-		ServerUnixSeconds: s.authenticationTime(), SessionID: session.id, PathGroupID: hello.PathGroupID,
-		ReceiveMicros: receiveMicros, SendMicros: s.config.Clock.NowMicros(),
+		Result:            protocol.ServerLaneAccepted,
+		RequestNonce:      hello.Nonce,
+		ServerUnixSeconds: s.authenticationTime(),
+		SessionID:         session.id,
+		PathGroupID:       hello.PathGroupID,
+		ReceiveMicros:     receiveMicros,
+		SendMicros:        s.config.Clock.NowMicros(),
 	}
 	if err := protocol.SignServerHello(&response, secret[:]); err != nil {
 		session.releaseLaneReservation()
@@ -692,9 +708,13 @@ func (s *Server) rejectWithKey(connection net.Conn, requestNonce protocol.Nonce,
 	code protocol.ErrorCode, class protocol.ErrorClass, scope protocol.ErrorScope, diagnostic string,
 	key []byte) error {
 	response := protocol.ServerHello{
-		Result: protocol.ServerRejected, RequestNonce: requestNonce,
+		Result:            protocol.ServerRejected,
+		RequestNonce:      requestNonce,
 		ServerUnixSeconds: s.authenticationTime(),
-		ErrorCode:         code, ErrorClass: class, ErrorScope: scope, Diagnostic: diagnostic,
+		ErrorCode:         code,
+		ErrorClass:        class,
+		ErrorScope:        scope,
+		Diagnostic:        diagnostic,
 	}
 	if err := protocol.SignServerHello(&response, key); err != nil {
 		return err
@@ -941,9 +961,13 @@ func (s *Server) rejectWebSocket(writer http.ResponseWriter, requestNonce protoc
 	code protocol.ErrorCode, class protocol.ErrorClass, scope protocol.ErrorScope, diagnostic string, key []byte,
 	cause error) error {
 	rejection := protocol.ServerHello{
-		Result: protocol.ServerRejected, RequestNonce: requestNonce,
-		ServerUnixSeconds: s.authenticationTime(), ErrorCode: code, ErrorClass: class, ErrorScope: scope,
-		Diagnostic: diagnostic,
+		Result:            protocol.ServerRejected,
+		RequestNonce:      requestNonce,
+		ServerUnixSeconds: s.authenticationTime(),
+		ErrorCode:         code,
+		ErrorClass:        class,
+		ErrorScope:        scope,
+		Diagnostic:        diagnostic,
 	}
 	if err := protocol.SignServerHello(&rejection, key); err != nil {
 		http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -1016,7 +1040,8 @@ func reservationRejection(err error) (protocol.ErrorCode, protocol.ErrorClass, p
 func acceptWebSocket(writer http.ResponseWriter, request *http.Request) (*carrier.WebSocketConn, error) {
 	connection, err := carrier.AcceptWebSocket(writer, request,
 		&websocket.AcceptOptions{
-			Subprotocols: []string{wsheader.Subprotocol}, CompressionMode: websocket.CompressionDisabled,
+			Subprotocols:    []string{wsheader.Subprotocol},
+			CompressionMode: websocket.CompressionDisabled,
 		})
 	if err != nil {
 		return nil, err

@@ -249,7 +249,10 @@ func TestTransmissionStoreTransferQueuedToWakesExposedPadding(t *testing.T) {
 	if err := source.push(large); err != nil {
 		t.Fatal(err)
 	}
-	padding := retainedTransmission{deadlineMicros: uint64(now.Add(5 * time.Second).UnixMicro()), packet: datagram.Packet{Payload: make([]byte, protocol.ProbePayloadSize)}}
+	padding := retainedTransmission{
+		deadlineMicros: uint64(now.Add(5 * time.Second).UnixMicro()),
+		packet:         datagram.Packet{Payload: make([]byte, protocol.ProbePayloadSize)},
+	}
 	if err := source.push(padding); err != nil {
 		t.Fatal(err)
 	}

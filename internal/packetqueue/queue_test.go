@@ -117,7 +117,11 @@ func TestPushReclaimsExpiredAggregateCapacity(t *testing.T) {
 		}
 	}
 	now = now.Add(2 * time.Millisecond)
-	if err := queue.Push(Item[string]{Value: "fresh", Size: 4, Deadline: now.Add(time.Second)}); err != nil {
+	if err := queue.Push(Item[string]{
+		Value:    "fresh",
+		Size:     4,
+		Deadline: now.Add(time.Second),
+	}); err != nil {
 		t.Fatalf("Push() after aggregate expiry error = %v", err)
 	}
 	if queue.Len() != 2 || queue.Bytes() != 6 {
@@ -205,7 +209,12 @@ func TestQueueLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid := Item[int]{Value: 1, Size: 2, Priority: PriorityNormal, Deadline: now.Add(time.Second)}
+	valid := Item[int]{
+		Value:    1,
+		Size:     2,
+		Priority: PriorityNormal,
+		Deadline: now.Add(time.Second),
+	}
 	if err := queue.Push(valid); err != nil {
 		t.Fatal(err)
 	}
@@ -221,10 +230,18 @@ func TestQueueLimits(t *testing.T) {
 	if err := queue.TryPop(&item, queue.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := queue.Push(Item[int]{Size: 3, Priority: PriorityNormal, Deadline: now.Add(time.Second)}); !errors.Is(err, ErrFull) {
+	if err := queue.Push(Item[int]{
+		Size:     3,
+		Priority: PriorityNormal,
+		Deadline: now.Add(time.Second),
+	}); !errors.Is(err, ErrFull) {
 		t.Fatalf("byte limit error = %v", err)
 	}
-	if err := queue.Push(Item[int]{Size: 1, Priority: PriorityNormal, Deadline: now}); !errors.Is(err, ErrExpired) {
+	if err := queue.Push(Item[int]{
+		Size:     1,
+		Priority: PriorityNormal,
+		Deadline: now,
+	}); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expired item error = %v", err)
 	}
 	if err := queue.Push(Item[int]{}); !errors.Is(err, ErrInvalidItem) {
@@ -301,7 +318,10 @@ func TestPushReclaimsExpiredCapacity(t *testing.T) {
 	}
 	now = now.Add(2 * time.Millisecond)
 	if err := queue.Push(Item[string]{
-		Value: "fresh", Size: 2, Priority: PriorityNormal, Deadline: now.Add(time.Second),
+		Value:    "fresh",
+		Size:     2,
+		Priority: PriorityNormal,
+		Deadline: now.Add(time.Second),
 	}); err != nil {
 		t.Fatalf("Push() after expiry error = %v", err)
 	}
@@ -327,13 +347,19 @@ func TestControlAdmissionEvictsNormal(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for _, value := range []string{"old", "new"} {
 		if err := queue.Push(Item[string]{
-			Value: value, Size: 2, Priority: PriorityNormal, Deadline: deadline,
+			Value:    value,
+			Size:     2,
+			Priority: PriorityNormal,
+			Deadline: deadline,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := queue.Push(Item[string]{
-		Value: "control", Size: 2, Priority: PriorityControl, Deadline: deadline,
+		Value:    "control",
+		Size:     2,
+		Priority: PriorityControl,
+		Deadline: deadline,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +379,11 @@ func TestControlAdmissionEvictsNormalForAggregateCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue, err := NewWithBudget[string](Limits{Packets: 4, Bytes: 12, ControlPreemption: true}, budget, time.Now)
+	queue, err := NewWithBudget[string](Limits{
+		Packets:           4,
+		Bytes:             12,
+		ControlPreemption: true,
+	}, budget, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +401,10 @@ func TestControlAdmissionEvictsNormalForAggregateCapacity(t *testing.T) {
 		}
 	}
 	if err := queue.Push(Item[string]{
-		Value: "control", Size: 5, Priority: PriorityControl, Deadline: deadline,
+		Value:    "control",
+		Size:     5,
+		Priority: PriorityControl,
+		Deadline: deadline,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -401,12 +434,18 @@ func TestQueueClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := queue.Push(Item[int]{
-		Value: 1, Size: 1, Priority: PriorityNormal, Deadline: time.Now().Add(time.Second),
+		Value:    1,
+		Size:     1,
+		Priority: PriorityNormal,
+		Deadline: time.Now().Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := queue.Push(Item[int]{
-		Value: 2, Size: 1, Priority: PriorityControl, Deadline: time.Now().Add(time.Second),
+		Value:    2,
+		Size:     1,
+		Priority: PriorityControl,
+		Deadline: time.Now().Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +458,11 @@ func TestQueueClose(t *testing.T) {
 		t.Fatalf("TryPop() error = %v, want %v", err, ErrClosed)
 	}
 
-	if err := queue.Push(Item[int]{Size: 1, Priority: PriorityNormal, Deadline: time.Now().Add(time.Second)}); !errors.Is(err, ErrClosed) {
+	if err := queue.Push(Item[int]{
+		Size:     1,
+		Priority: PriorityNormal,
+		Deadline: time.Now().Add(time.Second),
+	}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Push() error = %v", err)
 	}
 	if err := queue.TryPopPriority(PriorityControl, &item, queue.Now()); !errors.Is(err, ErrClosed) {
@@ -430,7 +473,9 @@ func TestQueueClose(t *testing.T) {
 func TestQueueReleasesOwnedValues(t *testing.T) {
 	now := time.Unix(100, 0)
 	queue, err := NewWithClock[ownedQueueValue](Limits{
-		Packets: 2, Bytes: 2, ControlPreemption: true,
+		Packets:           2,
+		Bytes:             2,
+		ControlPreemption: true,
 	}, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
@@ -439,13 +484,18 @@ func TestQueueReleasesOwnedValues(t *testing.T) {
 	deadline := now.Add(time.Second)
 	for range 2 {
 		if err := queue.Push(Item[ownedQueueValue]{
-			Value: ownedQueueValue{releases: &releases}, Size: 1, Deadline: deadline,
+			Value:    ownedQueueValue{releases: &releases},
+			Size:     1,
+			Deadline: deadline,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := queue.Push(Item[ownedQueueValue]{
-		Value: ownedQueueValue{releases: &releases}, Size: 1, Priority: PriorityControl, Deadline: deadline,
+		Value:    ownedQueueValue{releases: &releases},
+		Size:     1,
+		Priority: PriorityControl,
+		Deadline: deadline,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +541,9 @@ func TestQueueReclaimsUnorderedDeadlines(t *testing.T) {
 	push := func(index int, deadline time.Time) {
 		t.Helper()
 		if err := queue.Push(Item[ownedQueueValue]{
-			Value: ownedQueueValue{releases: &releases[index]}, Size: 1, Deadline: deadline,
+			Value:    ownedQueueValue{releases: &releases[index]},
+			Size:     1,
+			Deadline: deadline,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -662,7 +714,9 @@ func TestQueueRetentionStateMachine(t *testing.T) {
 	queues := make([]*Queue[int], 2)
 	for index := range queues {
 		queues[index], err = newQueue[int](Limits{
-			Packets: 8, Bytes: 512, ControlPreemption: true,
+			Packets:           8,
+			Bytes:             512,
+			ControlPreemption: true,
 		}, func() time.Time { return now }, budget)
 		if err != nil {
 			t.Fatal(err)
@@ -683,7 +737,9 @@ func TestQueueRetentionStateMachine(t *testing.T) {
 			size := int(next()%64 + 1)
 			priority := Priority(next() % 2)
 			item := Item[int]{
-				Value: step, Size: size, Priority: priority,
+				Value:    step,
+				Size:     size,
+				Priority: priority,
 				Deadline: now.Add(time.Duration(next()%20+1) * time.Millisecond),
 			}
 			if err := queue.Push(item); err != nil && !errors.Is(err, ErrFull) {

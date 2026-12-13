@@ -30,8 +30,11 @@ func TestListenWithRetry(t *testing.T) {
 					}
 					calls++
 					if calls == 1 {
-						return nil, &net.OpError{Op: "listen", Net: network,
-							Err: &net.DNSError{Err: "no such host", Name: "relay.example.com", IsNotFound: true}}
+						return nil, &net.OpError{
+							Op:  "listen",
+							Net: network,
+							Err: &net.DNSError{Err: "no such host", Name: "relay.example.com", IsNotFound: true},
+						}
 					}
 					return listener, nil
 				})

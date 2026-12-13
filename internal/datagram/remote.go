@@ -20,12 +20,16 @@ import (
 const (
 	// targetRefreshInterval bounds DNS query frequency during WireGuard handshake retries.
 	targetRefreshInterval = 5 * time.Second
+
 	// targetCandidateGrace permits replies to handshakes sent just before a DNS candidate replacement.
 	targetCandidateGrace = 15 * time.Second
+
 	// targetRouteLifetime retains public WireGuard index affinity for one key lifetime.
 	targetRouteLifetime = 3 * time.Minute
+
 	// targetHandshakeRetryInterval gives an established target one WireGuard handshake attempt before failover.
 	targetHandshakeRetryInterval = 5 * time.Second
+
 	// maximumTargetRoutes bounds unauthenticated public index state for one target endpoint.
 	maximumTargetRoutes = 1024
 )
@@ -124,14 +128,20 @@ func openRemote(parent context.Context, endpoint target.Endpoint, config RemoteC
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	remote := &Remote{
-		target: endpoint, resolver: config.Resolver, listenConfig: config.ListenConfig,
-		resolveTimeout: resolveTimeout, refreshInterval: refreshInterval,
-		ctx: ctx, cancel: cancel, reads: make(chan remoteRead),
+		target:          endpoint,
+		resolver:        config.Resolver,
+		listenConfig:    config.ListenConfig,
+		resolveTimeout:  resolveTimeout,
+		refreshInterval: refreshInterval,
+		ctx:             ctx,
+		cancel:          cancel,
+		reads:           make(chan remoteRead),
 		recent:          make(map[netip.AddrPort]time.Time),
 		retained:        make(map[netip.AddrPort]int),
-		handshakeRoutes: make(map[uint32]targetRoute), transportRoutes: make(map[uint32]targetRoute),
-		lastRefresh: time.Now(),
-		notice:      udpNotice{logger: config.Logger},
+		handshakeRoutes: make(map[uint32]targetRoute),
+		transportRoutes: make(map[uint32]targetRoute),
+		lastRefresh:     time.Now(),
+		notice:          udpNotice{logger: config.Logger},
 	}
 	if err := remote.ensureSockets(parent, addresses); err != nil {
 		remote.Close()
@@ -272,8 +282,8 @@ func (e *Remote) WriteBatch(ctx context.Context, payloads [][]byte, deadline tim
 	return written, nil
 }
 
-// prepareMessagesLocked appends packets that can use the first packet's socket without changing routing state.
-// If the write fails, the caller may retry the unsent suffix in its original order.
+// prepareMessagesLocked appends packets that can use the first packet's socket without changing routing state. If the
+// write fails, the caller may retry the unsent suffix in its original order.
 func (e *Remote) prepareMessagesLocked(payloads [][]byte, header wgpacket.Header,
 	peer netip.AddrPort) ([]udpMessage, *net.UDPConn, udpBatchConn) {
 	family := familyIndex(peer.Addr())
@@ -533,9 +543,9 @@ func (e *Remote) retireSocket(connection *net.UDPConn) bool {
 // offerRead publishes one target read unless the endpoint has closed.
 func (e *Remote) offerRead(result remoteRead) {
 	select {
-	case e.reads <- result:
 	case <-e.ctx.Done():
 		result.release()
+	case e.reads <- result:
 	}
 }
 

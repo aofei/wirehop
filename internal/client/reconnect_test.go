@@ -178,8 +178,9 @@ func startSharedOutageServer(t *testing.T, config server.Config, listener net.Li
 	var httpServer *http.Server
 	if webSocket {
 		httpServer = &http.Server{
-			Handler: instance.WebSocketHandler(ctx), ConnContext: instance.WebSocketConnContext,
+			Handler:           instance.WebSocketHandler(ctx),
 			ReadHeaderTimeout: config.HandshakeTimeout,
+			ConnContext:       instance.WebSocketConnContext,
 		}
 		go func() { done <- httpServer.Serve(configured) }()
 	} else {

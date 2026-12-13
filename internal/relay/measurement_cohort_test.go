@@ -123,7 +123,11 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 					ready, rejected = rejected, ready
 				}
 				accept := func() {
-					client.receive(t, ready, protocol.Measurement{Kind: protocol.MeasurementReady, ID: begin.value.ID, Accepted: true}, 2)
+					client.receive(t, ready, protocol.Measurement{
+						Kind:     protocol.MeasurementReady,
+						ID:       begin.value.ID,
+						Accepted: true,
+					}, 2)
 				}
 				decline := func() {
 					client.receive(t, rejected, protocol.Measurement{Kind: protocol.MeasurementReady, ID: begin.value.ID}, 2)
@@ -146,8 +150,11 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 					t.Fatal("rejected carrier blocked or acquired the remaining target's probe")
 				}
 				client.receive(t, ready, protocol.Measurement{
-					Kind: protocol.MeasurementReply, ID: begin.value.ID,
-					ReceiveMicros: 200, ReplyMicros: 200, HoldMicros: 1000,
+					Kind:          protocol.MeasurementReply,
+					ID:            begin.value.ID,
+					ReceiveMicros: 200,
+					ReplyMicros:   200,
+					HoldMicros:    1000,
 				}, 300)
 				client.apply(t)
 				result := client.write(t, 400)
@@ -183,7 +190,12 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			if begin.value.Kind != protocol.MeasurementBegin || begin.source != hint.source {
 				t.Fatal("primary enrollment did not precede its own probe")
 			}
-			early := protocol.Measurement{Kind: protocol.MeasurementProbe, ID: begin.value.ID, ProbeMicros: 550, HoldMicros: 1000}
+			early := protocol.Measurement{
+				Kind:        protocol.MeasurementProbe,
+				ID:          begin.value.ID,
+				ProbeMicros: 550,
+				HoldMicros:  1000,
+			}
 			if err := server.scheduler.ObserveMeasurement(begin.source, early, 550); err != ErrUnexpectedFrame {
 				t.Fatalf("primary Probe before its Begin returned %v, want protocol error", err)
 			}

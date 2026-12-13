@@ -193,7 +193,8 @@ func BenchmarkWebSocketConnReadFrames(b *testing.B) {
 					for range frameCount {
 						var err error
 						message, err = protocol.AppendFrame(message, protocol.Frame{
-							Type: protocol.FrameDeliveryReport, Payload: make([]byte, 1420),
+							Type:    protocol.FrameDeliveryReport,
+							Payload: make([]byte, 1420),
 						})
 						if err != nil {
 							b.Fatal(err)
@@ -261,8 +262,9 @@ func BenchmarkWebSocketConnReadBufferedFrames(b *testing.B) {
 					for index := range frameCount {
 						var err error
 						message, err = protocol.AppendDataFrame(message, protocol.Data{
-							PacketID: 1_000_000_000 + uint64(index), DeadlineMicros: 864_005_000_000,
-							Payload: payload,
+							PacketID:       1_000_000_000 + uint64(index),
+							DeadlineMicros: 864_005_000_000,
+							Payload:        payload,
 						})
 						if err != nil {
 							b.Fatal(err)
@@ -308,7 +310,9 @@ func BenchmarkStreamConnReadBufferedFrames(b *testing.B) {
 			for index := range frameCount {
 				var err error
 				encoded, err = protocol.AppendDataFrame(encoded, protocol.Data{
-					PacketID: 1_000_000_000 + uint64(index), DeadlineMicros: 86_405_000_000, Payload: payload,
+					PacketID:       1_000_000_000 + uint64(index),
+					DeadlineMicros: 86_405_000_000,
+					Payload:        payload,
 				})
 				if err != nil {
 					b.Fatal(err)

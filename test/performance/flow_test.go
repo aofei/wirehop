@@ -11,9 +11,10 @@ import (
 
 func TestReadFlow(t *testing.T) {
 	for _, tt := range []struct {
-		name, old, replacement string
-		seconds                float64
-		wantError              bool
+		name             string
+		seconds          float64
+		old, replacement string
+		wantError        bool
 	}{
 		{name: "Complete", seconds: 20},
 		{name: "CompletionAllowance", seconds: 19},

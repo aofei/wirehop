@@ -17,8 +17,10 @@ import (
 var (
 	// ErrInvalidTransmissionStore indicates invalid lane transmission limits or state.
 	ErrInvalidTransmissionStore = errors.New("invalid transmission store")
+
 	// ErrInvalidTransmission indicates inconsistent retained packet metadata.
 	ErrInvalidTransmission = errors.New("invalid transmission")
+
 	// ErrInvalidDeliveryReport indicates cumulative progress that cannot describe the sent prefix.
 	ErrInvalidDeliveryReport = errors.New("invalid delivery report")
 )
@@ -35,8 +37,10 @@ type retainedTransmission struct {
 	packet         datagram.Packet
 	delivery       deliverySnapshot
 	size           uint32
+
 	// payloadBytes preserves real-transport proof after the sent payload expires.
-	payloadBytes       uint16
+	payloadBytes uint16
+
 	migrated           bool
 	applicationLimited bool
 }
@@ -69,11 +73,13 @@ type deliverySample struct {
 type deadlineAssessment struct {
 	// usefulRemainingMicros and usefulBytes describe the earliest live migration candidate.
 	usefulRemainingMicros uint64
-	usefulBytes           uint64
+
+	usefulBytes uint64
 
 	// queuedRemainingMicros and queuedBytes are independent optimistic bounds for unsent work.
 	queuedRemainingMicros uint64
-	queuedBytes           uint64
+
+	queuedBytes uint64
 
 	committedPacket bool
 	atRisk          bool
@@ -293,15 +299,17 @@ type TransmissionStore struct {
 	measurementDrain        atomic.Bool
 	measurementSupplyPaused bool
 	measurementWindow       uint64
+
 	// transportReported saturates at minimumTransportProofBytes and excludes capacity padding.
 	transportReported atomic.Uint64
-	writeBudget       atomic.Uint64
-	backlogPackets    atomic.Int64
-	backlogBytes      atomic.Uint64
-	notify            chan struct{}
-	admissionReady    chan<- struct{}
-	done              chan struct{}
-	closed            bool
+
+	writeBudget    atomic.Uint64
+	backlogPackets atomic.Int64
+	backlogBytes   atomic.Uint64
+	notify         chan struct{}
+	admissionReady chan<- struct{}
+	done           chan struct{}
+	closed         bool
 }
 
 // NewTransmissionStoreWithBudget returns an empty store sharing an aggregate retention budget and deadline clock.
@@ -482,8 +490,10 @@ func (s *TransmissionStore) takeBatch(destination []protocol.Data, ownership []d
 			s.sent.earliestDeadline = transmission.deadlineMicros
 		}
 		transmission.delivery = deliverySnapshot{
-			sentMicros: sentMicros, firstSentMicros: s.firstSentMicros,
-			deliveredMicros: s.deliveredMicros, deliveredBytes: s.reportedBytes,
+			sentMicros:      sentMicros,
+			firstSentMicros: s.firstSentMicros,
+			deliveredMicros: s.deliveredMicros,
+			deliveredBytes:  s.reportedBytes,
 		}
 		s.sent.items = append(s.sent.items, transmission)
 		s.sentPackets++
@@ -514,8 +524,8 @@ func (s *TransmissionStore) takeBatch(destination []protocol.Data, ownership []d
 	return count, nil
 }
 
-// preferRecordPrefixLocked estimates whether one record's committed prefix packs better than ordinary coalescing.
-// Its bounded suffix preview does not change queues or simulate flight credit. takeBatch enforces admission limits.
+// preferRecordPrefixLocked estimates whether one record's committed prefix packs better than ordinary coalescing. Its
+// bounded suffix preview does not change queues or simulate flight credit. takeBatch enforces admission limits.
 func (s *TransmissionStore) preferRecordPrefixLocked(frames, targetBytes, recordBytes, prefixBytes int, nowMicros uint64) bool {
 	bytes, inspected := prefixBytes, 0
 preview:
@@ -676,8 +686,8 @@ func (s *TransmissionStore) canAcceptLocked(frameBytes uint64) bool {
 		frameBytes <= uint64(s.limits.Bytes-s.bytes)
 }
 
-// transportBacklog checks transport admission and snapshots the work ahead of a new transport packet.
-// Queued pressure arms a local wake. An empty queue permits one larger frame.
+// transportBacklog checks transport admission and snapshots the work ahead of a new transport packet. Queued pressure
+// arms a local wake. An empty queue permits one larger frame.
 func (s *TransmissionStore) transportBacklog(frameBytes, limit uint64) (queued, retained uint64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -937,8 +947,8 @@ func (s *TransmissionStore) notifyLocked() {
 	}
 }
 
-// beginMeasurementSupplyPause preserves finite-supply provenance while the accepted ingress cut drains.
-// Publishing drain credit wakes a writer that has already exhausted ordinary flight credit.
+// beginMeasurementSupplyPause preserves finite-supply provenance while the accepted ingress cut drains. Publishing
+// drain credit wakes a writer that has already exhausted ordinary flight credit.
 func (s *TransmissionStore) beginMeasurementSupplyPause(window uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

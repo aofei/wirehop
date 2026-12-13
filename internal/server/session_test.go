@@ -111,8 +111,11 @@ func TestLaneReconnectSessionRecreationAndGracefulClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientInstance, err := client.Start(context.Background(), client.Config{
-		Lanes: []lanespec.Spec{laneSpec, laneSpec}, Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: target,
-		Token: token, HandshakeTimeout: time.Second,
+		Lanes:               []lanespec.Spec{laneSpec, laneSpec},
+		Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:              target,
+		Token:               token,
+		HandshakeTimeout:    time.Second,
 		IngressLimits:       packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
 		LaneLimits:          packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
 		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
@@ -390,8 +393,10 @@ func TestSessionCloseReleasesRetainedCapacity(t *testing.T) {
 	payload := make([]byte, 32)
 	payload[0] = 4
 	if err := session.ingressQueue.Push(packetqueue.Item[relay.Packet]{
-		Value: relay.Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
-		Size:  len(payload), Priority: packetqueue.PriorityNormal, Deadline: time.Now().Add(time.Second),
+		Value:    relay.Packet{Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}},
+		Size:     len(payload),
+		Priority: packetqueue.PriorityNormal,
+		Deadline: time.Now().Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -439,8 +444,13 @@ func TestWebSocketCreationReplayCapacityIsRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: target, LaneID: protocol.LaneID(1), Generation: 1,
-		PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{2}, UnixSeconds: now,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: now,
+		Nonce:       protocol.Nonce{2},
+		LaneID:      protocol.LaneID(1),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(1),
+		Target:      target,
 	}, token)
 	if err != nil {
 		t.Fatal(err)
@@ -477,8 +487,13 @@ func TestWebSocketCreationReplayIsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: target, LaneID: protocol.LaneID(1), Generation: 1,
-		PathGroupID: protocol.PathGroupID(1), Nonce: nonce, UnixSeconds: now,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: now,
+		Nonce:       nonce,
+		LaneID:      protocol.LaneID(1),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(1),
+		Target:      target,
 	}, token)
 	if err != nil {
 		t.Fatal(err)
@@ -511,8 +526,13 @@ func TestWebSocketClockSkewIsRetryable(t *testing.T) {
 	instance := newSessionTestServer(t, token, target, time.Second)
 	instance.config.WallClock = func() time.Time { return time.Unix(2_000, 0) }
 	headers, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: target, LaneID: protocol.LaneID(1), Generation: 1,
-		PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{2}, UnixSeconds: 3_000,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: 3_000,
+		Nonce:       protocol.Nonce{2},
+		LaneID:      protocol.LaneID(1),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(1),
+		Target:      target,
 	}, token)
 	if err != nil {
 		t.Fatal(err)
@@ -559,8 +579,13 @@ func TestWebSocketRejectionSurvivesReverseProxy(t *testing.T) {
 	proxy := httptest.NewServer(httputil.NewSingleHostReverseProxy(upstreamURL))
 	defer proxy.Close()
 	headers, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: target, LaneID: protocol.LaneID(1), Generation: 1,
-		PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{2}, UnixSeconds: 1_000,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: 1_000,
+		Nonce:       protocol.Nonce{2},
+		LaneID:      protocol.LaneID(1),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(1),
+		Target:      target,
 	}, token)
 	if err != nil {
 		t.Fatal(err)
@@ -607,8 +632,13 @@ func TestWebSocketLaneLimitIsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	join := protocol.ClientHello{
-		Mode: protocol.HelloJoin, SessionID: session.id, LaneID: protocol.LaneID(2), Generation: 1,
-		PathGroupID: protocol.PathGroupID(2), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
+		Mode:        protocol.HelloJoin,
+		UnixSeconds: time.Now().Unix(),
+		Nonce:       protocol.Nonce{1},
+		LaneID:      protocol.LaneID(2),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(2),
+		SessionID:   session.id,
 	}
 	headers, err := wsheader.Headers("/_wirehop", join, session.secret[:])
 	if err != nil {
@@ -773,11 +803,13 @@ func TestWebSocketListenerReleasesAdmissionAfterTLSFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := tls.NewListener(instance.WebSocketListener(base), &tls.Config{
-		Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12,
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS12,
 	})
 	httpServer := &http.Server{
-		Handler: http.NotFoundHandler(), ConnContext: instance.WebSocketConnContext,
-		ErrorLog: log.New(io.Discard, "", 0),
+		Handler:     http.NotFoundHandler(),
+		ErrorLog:    log.New(io.Discard, "", 0),
+		ConnContext: instance.WebSocketConnContext,
 	}
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- httpServer.Serve(listener) }()
@@ -813,7 +845,8 @@ func TestWebSocketListenerPreservesTLSStateAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := tls.NewListener(instance.WebSocketListener(base), &tls.Config{
-		Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12,
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS12,
 	})
 	type observation struct {
 		tls       bool
@@ -822,19 +855,20 @@ func TestWebSocketListenerPreservesTLSStateAndAdmission(t *testing.T) {
 	}
 	observed := make(chan observation, 1)
 	httpServer := &http.Server{
-		ReadHeaderTimeout: time.Second,
-		ConnContext:       instance.WebSocketConnContext,
 		Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			release, admitted := instance.webSocketAdmission(request)
 			if admitted {
 				release()
 			}
 			observed <- observation{
-				tls: request.TLS != nil, admitted: admitted,
+				tls:       request.TLS != nil,
+				admitted:  admitted,
 				remaining: instance.Snapshot().PendingAdmissions,
 			}
 			writer.WriteHeader(http.StatusNoContent)
 		}),
+		ReadHeaderTimeout: time.Second,
+		ConnContext:       instance.WebSocketConnContext,
 	}
 	serveResult := make(chan error, 1)
 	go func() { serveResult <- httpServer.Serve(listener) }()
@@ -954,9 +988,13 @@ func TestRawClockSkewIsRetryable(t *testing.T) {
 	instance := newSessionTestServer(t, token, target, time.Second)
 	instance.config.WallClock = func() time.Time { return time.Unix(2_000, 0) }
 	hello := protocol.ClientHello{
-		Mode: protocol.HelloCreate, UnixSeconds: 3_000,
-		Nonce: protocol.Nonce{2}, LaneID: protocol.LaneID(1), Generation: 1,
-		PathGroupID: protocol.PathGroupID(1), Target: target,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: 3_000,
+		Nonce:       protocol.Nonce{2},
+		LaneID:      protocol.LaneID(1),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(1),
+		Target:      target,
 	}
 	if err := protocol.SignClientHello(&hello, token); err != nil {
 		t.Fatal(err)
@@ -1034,13 +1072,26 @@ func TestAdmissionReplayAfterClockRollback(t *testing.T) {
 					var headers http.Header
 					var err error
 					if tt.join {
-						join := protocol.ClientHello{Mode: protocol.HelloJoin, SessionID: sessionID,
-							LaneID: 1, Generation: 1, PathGroupID: 1, Nonce: nonce, UnixSeconds: timestamp}
+						join := protocol.ClientHello{
+							Mode:        protocol.HelloJoin,
+							UnixSeconds: timestamp,
+							Nonce:       nonce,
+							LaneID:      1,
+							Generation:  1,
+							PathGroupID: 1,
+							SessionID:   sessionID,
+						}
 						headers, err = wsheader.Headers("/_wirehop", join, secret[:])
 					} else {
-						headers, err = wsheader.Headers("/_wirehop", protocol.ClientHello{Mode: protocol.HelloCreate,
-							Target: targetpkg.MustParse("127.0.0.1:51821"), LaneID: 1, Generation: 1,
-							PathGroupID: 1, Nonce: nonce, UnixSeconds: timestamp}, token)
+						headers, err = wsheader.Headers("/_wirehop", protocol.ClientHello{
+							Mode:        protocol.HelloCreate,
+							UnixSeconds: timestamp,
+							Nonce:       nonce,
+							LaneID:      1,
+							Generation:  1,
+							PathGroupID: 1,
+							Target:      targetpkg.MustParse("127.0.0.1:51821"),
+						}, token)
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -1054,9 +1105,15 @@ func TestAdmissionReplayAfterClockRollback(t *testing.T) {
 						t.Fatalf("parse rejection for HTTP %d: %v", writer.Code, err)
 					}
 				} else {
-					hello := protocol.ClientHello{Mode: protocol.HelloCreate, UnixSeconds: timestamp,
-						Nonce: nonce, LaneID: 1, Generation: 1, PathGroupID: 1,
-						Target: targetpkg.MustParse("127.0.0.1:51821")}
+					hello := protocol.ClientHello{
+						Mode:        protocol.HelloCreate,
+						UnixSeconds: timestamp,
+						Nonce:       nonce,
+						LaneID:      1,
+						Generation:  1,
+						PathGroupID: 1,
+						Target:      targetpkg.MustParse("127.0.0.1:51821"),
+					}
 					if tt.join {
 						hello.Mode, hello.SessionID, hello.Target = protocol.HelloJoin, sessionID, targetpkg.Endpoint{}
 					}
@@ -1139,6 +1196,7 @@ func TestServerAuthenticationTime(t *testing.T) {
 			}
 		}
 	})
+
 	t.Run("ConcurrentSamples", func(t *testing.T) {
 		const workers, samples = 16, 500
 		var calls atomic.Uint64
@@ -1177,12 +1235,27 @@ func TestReplayRejection(t *testing.T) {
 		class protocol.ErrorClass
 		scope protocol.ErrorScope
 	}{
-		{name: "Replay", err: auth.ErrReplay, code: protocol.ErrorReplay,
-			class: protocol.ErrorSessionRejected, scope: protocol.ErrorScopeSession},
-		{name: "Capacity", err: auth.ErrReplayCacheFull, code: protocol.ErrorRateLimited,
-			class: protocol.ErrorRetryable, scope: protocol.ErrorScopeSession},
-		{name: "ExpiredConcurrentSample", err: auth.ErrTimestampOutsideWindow, code: protocol.ErrorClockSkew,
-			class: protocol.ErrorRetryable, scope: protocol.ErrorScopeLane},
+		{
+			name:  "Replay",
+			err:   auth.ErrReplay,
+			code:  protocol.ErrorReplay,
+			class: protocol.ErrorSessionRejected,
+			scope: protocol.ErrorScopeSession,
+		},
+		{
+			name:  "Capacity",
+			err:   auth.ErrReplayCacheFull,
+			code:  protocol.ErrorRateLimited,
+			class: protocol.ErrorRetryable,
+			scope: protocol.ErrorScopeSession,
+		},
+		{
+			name:  "ExpiredConcurrentSample",
+			err:   auth.ErrTimestampOutsideWindow,
+			code:  protocol.ErrorClockSkew,
+			class: protocol.ErrorRetryable,
+			scope: protocol.ErrorScopeLane,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			code, class, scope := replayRejection(tt.err)
@@ -1201,16 +1274,36 @@ func TestReservationRejection(t *testing.T) {
 		class protocol.ErrorClass
 		scope protocol.ErrorScope
 	}{
-		{err: auth.ErrTimestampOutsideWindow, code: protocol.ErrorClockSkew,
-			class: protocol.ErrorRetryable, scope: protocol.ErrorScopeLane},
-		{err: relay.ErrStaleLane, code: protocol.ErrorStaleGeneration,
-			class: protocol.ErrorLaneRejected, scope: protocol.ErrorScopeLane},
-		{err: ErrLaneLimit, code: protocol.ErrorLaneLimit,
-			class: protocol.ErrorLaneRejected, scope: protocol.ErrorScopeLane},
-		{err: ErrPathGroupMismatch, code: protocol.ErrorProtocolViolation,
-			class: protocol.ErrorLaneRejected, scope: protocol.ErrorScopeLane},
-		{err: ErrSessionClosed, code: protocol.ErrorSessionNotFound,
-			class: protocol.ErrorSessionGone, scope: protocol.ErrorScopeSession},
+		{
+			err:   auth.ErrTimestampOutsideWindow,
+			code:  protocol.ErrorClockSkew,
+			class: protocol.ErrorRetryable,
+			scope: protocol.ErrorScopeLane,
+		},
+		{
+			err:   relay.ErrStaleLane,
+			code:  protocol.ErrorStaleGeneration,
+			class: protocol.ErrorLaneRejected,
+			scope: protocol.ErrorScopeLane,
+		},
+		{
+			err:   ErrLaneLimit,
+			code:  protocol.ErrorLaneLimit,
+			class: protocol.ErrorLaneRejected,
+			scope: protocol.ErrorScopeLane,
+		},
+		{
+			err:   ErrPathGroupMismatch,
+			code:  protocol.ErrorProtocolViolation,
+			class: protocol.ErrorLaneRejected,
+			scope: protocol.ErrorScopeLane,
+		},
+		{
+			err:   ErrSessionClosed,
+			code:  protocol.ErrorSessionNotFound,
+			class: protocol.ErrorSessionGone,
+			scope: protocol.ErrorScopeSession,
+		},
 	} {
 		code, class, scope := reservationRejection(test.err)
 		if code != test.code || class != test.class || scope != test.scope {
@@ -1226,8 +1319,13 @@ func TestRawUnsupportedVersionIsRejected(t *testing.T) {
 	token := []byte("test-token")
 	instance := newSessionTestServer(t, token, target, time.Second)
 	hello := protocol.ClientHello{
-		Mode: protocol.HelloCreate, UnixSeconds: time.Now().Unix(), Nonce: protocol.Nonce{1},
-		LaneID: protocol.LaneID(1), Generation: 1, PathGroupID: protocol.PathGroupID(1), Target: target,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: time.Now().Unix(),
+		Nonce:       protocol.Nonce{1},
+		LaneID:      protocol.LaneID(1),
+		Generation:  1,
+		PathGroupID: protocol.PathGroupID(1),
+		Target:      target,
 	}
 	if err := protocol.SignClientHello(&hello, token); err != nil {
 		t.Fatal(err)
@@ -1282,8 +1380,11 @@ func TestShouldReportLaneError(t *testing.T) {
 		{
 			name: "ActiveRemoteProtocolViolation",
 			err: &activeLaneError{cause: &relay.RemoteError{Value: protocol.ErrorFrame{
-				Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected,
-				Scope: protocol.ErrorScopeLane, LaneID: protocol.LaneID(1), Generation: 1,
+				Code:       protocol.ErrorProtocolViolation,
+				Class:      protocol.ErrorLaneRejected,
+				Scope:      protocol.ErrorScopeLane,
+				LaneID:     protocol.LaneID(1),
+				Generation: 1,
 				Diagnostic: "private diagnostic",
 			}}},
 			want: true,
@@ -1306,8 +1407,11 @@ func TestServerLogLaneErrorRedactsRemoteDiagnostic(t *testing.T) {
 	instance.config.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	instance.logLaneError("stream lane ended", "192.0.2.1:1234", &activeLaneError{
 		cause: &relay.RemoteError{Value: protocol.ErrorFrame{
-			Code: protocol.ErrorProtocolViolation, Class: protocol.ErrorLaneRejected,
-			Scope: protocol.ErrorScopeLane, LaneID: protocol.LaneID(1), Generation: 1,
+			Code:       protocol.ErrorProtocolViolation,
+			Class:      protocol.ErrorLaneRejected,
+			Scope:      protocol.ErrorScopeLane,
+			LaneID:     protocol.LaneID(1),
+			Generation: 1,
 			Diagnostic: "private diagnostic",
 		}},
 	})
@@ -1334,8 +1438,10 @@ func TestServerLogLaneErrorRedactsTargetEndpoint(t *testing.T) {
 	instance := &Server{config: Config{Logger: slog.New(slog.NewTextHandler(&output, nil))}}
 	target := "203.0.113.10:51820"
 	endpointError := &net.OpError{
-		Op: "write", Net: "udp", Addr: &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 51820},
-		Err: errors.New("test failure"),
+		Op:   "write",
+		Net:  "udp",
+		Addr: &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 51820},
+		Err:  errors.New("test failure"),
 	}
 	instance.logLaneError("stream lane ended", "192.0.2.1:1234", &activeLaneError{
 		cause: fmt.Errorf("%w: %w", relay.ErrEndpointFailure, endpointError),
@@ -1379,12 +1485,20 @@ func newSessionTestConfig(t *testing.T, token []byte, target targetpkg.Endpoint,
 		t.Fatal(err)
 	}
 	return Config{
-		Token: token, Targets: targets, AuthenticationSkew: time.Minute, HandshakeTimeout: time.Second,
-		ReplayEntries: 1024, MaxSessions: 16, MaxLanesPerSession: 8, MaxPendingAdmissions: 1,
-		ReconnectGrace: grace, IngressLimits: packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
-		LaneLimits:      packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
-		RetentionLimits: retention.Limits{Packets: 1024, Bytes: 4 * 1024 * 1024},
-		Deadlines:       relay.DeadlinePolicy{Control: time.Second, Transport: time.Second}, DeduplicationWindow: 1024,
+		Token:                token,
+		Targets:              targets,
+		AuthenticationSkew:   time.Minute,
+		HandshakeTimeout:     time.Second,
+		ReplayEntries:        1024,
+		MaxSessions:          16,
+		MaxLanesPerSession:   8,
+		MaxPendingAdmissions: 1,
+		ReconnectGrace:       grace,
+		IngressLimits:        packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
+		LaneLimits:           packetqueue.Limits{Packets: 64, Bytes: 256 * 1024},
+		RetentionLimits:      retention.Limits{Packets: 1024, Bytes: 4 * 1024 * 1024},
+		Deadlines:            relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:  1024,
 	}
 }
 

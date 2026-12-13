@@ -62,8 +62,11 @@ func TestQueuePushBatchEquivalence(t *testing.T) {
 					case 0, 1:
 						items := make([]Item[int], random.IntN(40))
 						for position := range items {
-							items[position] = Item[int]{Value: step*40 + position, Size: random.IntN(160) + 1,
-								Deadline: now.Add(time.Duration(random.IntN(8)-1) * 20 * time.Millisecond)}
+							items[position] = Item[int]{
+								Value:    step*40 + position,
+								Size:     random.IntN(160) + 1,
+								Deadline: now.Add(time.Duration(random.IntN(8)-1) * 20 * time.Millisecond),
+							}
 							if random.IntN(6) == 0 {
 								items[position].Priority = PriorityControl
 							}
@@ -94,8 +97,11 @@ func TestQueuePushBatchEquivalence(t *testing.T) {
 							var batches [2][]Item[int]
 							for model := range batches {
 								for position := range 7 {
-									batches[model] = append(batches[model], Item[int]{Value: step*40 + position,
-										Size: 16, Deadline: now.Add(100 * time.Millisecond)})
+									batches[model] = append(batches[model], Item[int]{
+										Value:    step*40 + position,
+										Size:     16,
+										Deadline: now.Add(100 * time.Millisecond),
+									})
 								}
 								batches[model][3] = items[model]
 							}
@@ -176,7 +182,11 @@ func TestQueuePushBatchConcurrentBudget(t *testing.T) {
 					defer queue.Close()
 					var items [16]Item[int]
 					for index := range items {
-						items[index] = Item[int]{Value: worker*16 + index, Size: 32 + index*8, Deadline: now.Add(time.Second)}
+						items[index] = Item[int]{
+							Value:    worker*16 + index,
+							Size:     32 + index*8,
+							Deadline: now.Add(time.Second),
+						}
 					}
 					for range 1000 {
 						count, err := queue.PushBatch(items[:])

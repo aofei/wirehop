@@ -17,10 +17,13 @@ import (
 var (
 	// ErrInvalidReceiver indicates missing endpoint, clock, or deduplication configuration.
 	ErrInvalidReceiver = errors.New("invalid relay receiver")
+
 	// ErrInvalidPacketDeadline indicates a deadline that cannot describe bounded in-flight work.
 	ErrInvalidPacketDeadline = errors.New("invalid packet deadline")
+
 	// ErrEndpointFailure indicates that a relay UDP endpoint could not be created, read, or written.
 	ErrEndpointFailure = errors.New("relay UDP endpoint failure")
+
 	// ErrStaleClockSample indicates timing uncertainty too large for useful packet freshness.
 	ErrStaleClockSample = errors.New("clock sample is too uncertain")
 )
@@ -73,9 +76,12 @@ func NewReceiver(config ReceiverConfig) (*Receiver, error) {
 		return nil, err
 	}
 	return &Receiver{
-		endpoint: config.Endpoint, clock: config.Clock, udpWriteTimeout: config.UDPWriteTimeout,
-		writeSlot: make(chan struct{}, 1), mapping: config.ClockMapping,
-		deduplication: window,
+		endpoint:        config.Endpoint,
+		clock:           config.Clock,
+		udpWriteTimeout: config.UDPWriteTimeout,
+		writeSlot:       make(chan struct{}, 1),
+		mapping:         config.ClockMapping,
+		deduplication:   window,
 	}, nil
 }
 
@@ -90,8 +96,8 @@ func (r *Receiver) UpdateClock(mapping clockmap.Mapping) {
 	r.mapping = mapping
 }
 
-// ValidateDeadlines checks the batch against one mapping and clock sample.
-// Adjacent packets often share a millisecond deadline.
+// ValidateDeadlines checks the batch against one mapping and clock sample. Adjacent packets often share a millisecond
+// deadline.
 func (r *Receiver) ValidateDeadlines(data []protocol.Data) error {
 	r.mappingMu.Lock()
 	defer r.mappingMu.Unlock()
@@ -117,8 +123,8 @@ func (r *Receiver) deliverBatch(ctx context.Context, data []protocol.Data) error
 	return err
 }
 
-// writeBatch serializes and groups packets already validated before parse acknowledgement.
-// Unique packets receive a fresh deadline check immediately before each UDP submission.
+// writeBatch serializes and groups packets already validated before parse acknowledgement. Unique packets receive a
+// fresh deadline check immediately before each UDP submission.
 func (r *Receiver) writeBatch(ctx context.Context, data []protocol.Data) error {
 	if len(data) == 0 {
 		return nil

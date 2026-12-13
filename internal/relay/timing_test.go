@@ -87,7 +87,11 @@ func TestIngressDeadlineRepresentation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer item.Release()
-			data := protocol.Data{PacketID: 1, DeadlineMicros: uint64(item.Deadline.UnixMicro()), Payload: item.Value.Payload}
+			data := protocol.Data{
+				PacketID:       1,
+				DeadlineMicros: uint64(item.Deadline.UnixMicro()),
+				Payload:        item.Value.Payload,
+			}
 			frame, err := protocol.MarshalData(data)
 			if err != nil {
 				t.Fatalf("admitted deadline cannot be encoded: %v", err)
@@ -107,7 +111,11 @@ func (c *timingClock) NowMicros() uint64 {
 func TestReceiverUpdateClock(t *testing.T) {
 	clock := &timingClock{}
 	clock.now.Store(1000)
-	receiver, err := NewReceiver(ReceiverConfig{Endpoint: newTestEndpoint(), Clock: clock, DeduplicationSize: 64})
+	receiver, err := NewReceiver(ReceiverConfig{
+		Endpoint:          newTestEndpoint(),
+		Clock:             clock,
+		DeduplicationSize: 64,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,13 +127,22 @@ func TestReceiverUpdateClock(t *testing.T) {
 		want    clockmap.Mapping
 	}{
 		{name: "LateSample", mapping: clockmap.Mapping{UncertaintyMicros: 60_000_000}, want: precise},
-		{name: "LessPreciseFreshSample", mapping: clockmap.Mapping{UncertaintyMicros: 200},
-			want: clockmap.Mapping{UncertaintyMicros: 200}},
-		{name: "MaximumUncertainty", mapping: clockmap.Mapping{UncertaintyMicros: 5_000_000},
-			want: clockmap.Mapping{UncertaintyMicros: 5_000_000}},
+		{
+			name:    "LessPreciseFreshSample",
+			mapping: clockmap.Mapping{UncertaintyMicros: 200},
+			want:    clockmap.Mapping{UncertaintyMicros: 200},
+		},
+		{
+			name:    "MaximumUncertainty",
+			mapping: clockmap.Mapping{UncertaintyMicros: 5_000_000},
+			want:    clockmap.Mapping{UncertaintyMicros: 5_000_000},
+		},
 		{name: "ExcessUncertainty", mapping: clockmap.Mapping{UncertaintyMicros: 5_000_001}, want: precise},
-		{name: "MorePreciseSample", mapping: clockmap.Mapping{UncertaintyMicros: 50},
-			want: clockmap.Mapping{UncertaintyMicros: 50}},
+		{
+			name:    "MorePreciseSample",
+			mapping: clockmap.Mapping{UncertaintyMicros: 50},
+			want:    clockmap.Mapping{UncertaintyMicros: 50},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			receiver.UpdateClock(precise)
@@ -216,10 +233,16 @@ func TestReceiverWriteBatchOperationDeadline(t *testing.T) {
 				clock := &timingClock{}
 				clock.now.Store(1000)
 				endpoint := &steppedDeadlineEndpoint{
-					testEndpoint: newTestEndpoint(), clock: clock, dropFirst: tt.dropFirst, timeoutFirst: tt.timeoutFirst,
+					testEndpoint: newTestEndpoint(),
+					clock:        clock,
+					dropFirst:    tt.dropFirst,
+					timeoutFirst: tt.timeoutFirst,
 				}
 				receiver, err := NewReceiver(ReceiverConfig{
-					Endpoint: endpoint, Clock: clock, DeduplicationSize: 64, UDPWriteTimeout: 100 * time.Millisecond,
+					Endpoint:          endpoint,
+					Clock:             clock,
+					DeduplicationSize: 64,
+					UDPWriteTimeout:   100 * time.Millisecond,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -236,7 +259,9 @@ func TestReceiverWriteBatchOperationDeadline(t *testing.T) {
 				var data []protocol.Data
 				for _, id := range tt.ids {
 					data = append(data, protocol.Data{
-						PacketID: id, DeadlineMicros: 1_000_000, Payload: relayWireGuardPacket(wgpacket.TransportData),
+						PacketID:       id,
+						DeadlineMicros: 1_000_000,
+						Payload:        relayWireGuardPacket(wgpacket.TransportData),
 					})
 				}
 				err = receiver.deliverBatch(ctx, data)
@@ -263,7 +288,9 @@ func TestReceiverWriteBatchOperationDeadline(t *testing.T) {
 					nextDeadline = expectedDeadline
 				}
 				if err := receiver.deliverOne(ctx, protocol.Data{
-					PacketID: tt.nextID, DeadlineMicros: 1_000_000, Payload: relayWireGuardPacket(wgpacket.TransportData),
+					PacketID:       tt.nextID,
+					DeadlineMicros: 1_000_000,
+					Payload:        relayWireGuardPacket(wgpacket.TransportData),
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -293,17 +320,22 @@ func TestReceiverDeliverAfterDeadlinePreparation(t *testing.T) {
 			clock.now.Store(1000)
 			endpoint := newTestEndpoint()
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: endpoint, Clock: clock, DeduplicationSize: 64,
-				ClockMapping: clockmap.Mapping{UncertaintyMicros: tt.uncertainty},
+				Endpoint:          endpoint,
+				Clock:             clock,
+				ClockMapping:      clockmap.Mapping{UncertaintyMicros: tt.uncertainty},
+				DeduplicationSize: 64,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx := deadlineHookContext{
-				Context: t.Context(), beforeDeadline: func() { clock.now.Store(2_000_000) },
+				Context:        t.Context(),
+				beforeDeadline: func() { clock.now.Store(2_000_000) },
 			}
 			data := protocol.Data{
-				PacketID: 1, DeadlineMicros: tt.deadline, Payload: relayWireGuardPacket(wgpacket.TransportData),
+				PacketID:       1,
+				DeadlineMicros: tt.deadline,
+				Payload:        relayWireGuardPacket(wgpacket.TransportData),
 			}
 			if err := receiver.deliverOne(ctx, data); err != nil {
 				t.Fatal(err)
@@ -343,15 +375,26 @@ func TestReceiverWriteBatchExpiry(t *testing.T) {
 			clock := &timingClock{}
 			clock.now.Store(tt.now)
 			endpoint := &expiringBatchEndpoint{
-				testEndpoint: newTestEndpoint(), clock: clock, partial: tt.partial, dropped: tt.dropped,
+				testEndpoint: newTestEndpoint(),
+				clock:        clock,
+				partial:      tt.partial,
+				dropped:      tt.dropped,
 			}
-			receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+			receiver, err := NewReceiver(ReceiverConfig{
+				Endpoint:          endpoint,
+				Clock:             clock,
+				DeduplicationSize: 64,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			var data []protocol.Data
 			for _, id := range tt.ids {
-				data = append(data, protocol.Data{PacketID: id, DeadlineMicros: 1_000_000, Payload: []byte{1}})
+				data = append(data, protocol.Data{
+					PacketID:       id,
+					DeadlineMicros: 1_000_000,
+					Payload:        []byte{1},
+				})
 			}
 			if err := receiver.deliverBatch(t.Context(), data); err != nil {
 				t.Fatal(err)
@@ -379,7 +422,11 @@ func TestReceiverWriteBatchInvalidatedDeadlineReleasesBuffers(t *testing.T) {
 			clock := &timingClock{}
 			clock.now.Store(1000)
 			endpoint := newTestEndpoint()
-			receiver, err := NewReceiver(ReceiverConfig{Endpoint: endpoint, Clock: clock, DeduplicationSize: 64})
+			receiver, err := NewReceiver(ReceiverConfig{
+				Endpoint:          endpoint,
+				Clock:             clock,
+				DeduplicationSize: 64,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,7 +436,11 @@ func TestReceiverWriteBatchInvalidatedDeadlineReleasesBuffers(t *testing.T) {
 				if index == len(tt.ids)-1 {
 					deadline = 1000 + protocol.MaxPacketLifetimeMicros
 				}
-				data = append(data, protocol.Data{PacketID: id, DeadlineMicros: deadline, Payload: []byte{byte(id)}})
+				data = append(data, protocol.Data{
+					PacketID:       id,
+					DeadlineMicros: deadline,
+					Payload:        []byte{byte(id)},
+				})
 			}
 			if err := receiver.ValidateDeadlines(data); err != nil {
 				t.Fatal(err)
@@ -414,12 +465,16 @@ func TestReceiverWriteBatchInvalidatedDeadlineReleasesBuffers(t *testing.T) {
 func TestReceiverDeliverBatchDeadlineAfterClockChange(t *testing.T) {
 	clock := &testClock{now: 1000}
 	endpoint := &partialWriteEndpoint{
-		testEndpoint: newTestEndpoint(), failureAt: 1, failure: datagram.ErrDatagramDropped,
+		testEndpoint: newTestEndpoint(),
+		failureAt:    1,
+		failure:      datagram.ErrDatagramDropped,
 		afterFailure: func() { clock.now = 2000 },
 	}
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: clock, DeduplicationSize: 64,
-		ClockMapping: clockmap.Mapping{OffsetMicros: -1000},
+		Endpoint:          endpoint,
+		Clock:             clock,
+		ClockMapping:      clockmap.Mapping{OffsetMicros: -1000},
+		DeduplicationSize: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +624,9 @@ func TestLaneRunClockSyncTeardown(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				connection := &cancellationClosingCarrier{
-					testCarrier: newTestCarrier(), reading: make(chan context.Context, 1), entered: make(chan struct{}),
+					testCarrier: newTestCarrier(),
+					reading:     make(chan context.Context, 1),
+					entered:     make(chan struct{}),
 				}
 				lane := newTestLane(t, connection.testCarrier, newTestEndpoint())
 				lane.carrier = connection
@@ -724,7 +781,9 @@ func TestLaneReadValidPrefixBeforeError(t *testing.T) {
 				payload[4] = byte(index)
 				payload[1] = byte(index % 2)
 				frame, err := protocol.MarshalData(protocol.Data{
-					PacketID: uint64(index + 1), DeadlineMicros: lane.clock.NowMicros() + 1_000_000, Payload: payload,
+					PacketID:       uint64(index + 1),
+					DeadlineMicros: lane.clock.NowMicros() + 1_000_000,
+					Payload:        payload,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -791,16 +850,34 @@ func TestNewLaneInitialTiming(t *testing.T) {
 		interval time.Duration
 	}{
 		{name: "Missing", interval: defaultReportInterval},
-		{name: "Admission", sample: &clockmap.Sample{
-			LocalSendMicros: 1000, RemoteReceiveMicros: 9000, RemoteSendMicros: 11_000, LocalReceiveMicros: 15_000,
-		}, rtt: 12_000, interval: 3 * time.Millisecond},
+		{
+			name: "Admission",
+			sample: &clockmap.Sample{
+				LocalSendMicros:     1000,
+				RemoteReceiveMicros: 9000,
+				RemoteSendMicros:    11_000,
+				LocalReceiveMicros:  15_000,
+			},
+			rtt:      12_000,
+			interval: 3 * time.Millisecond,
+		},
 		{name: "ZeroSpan", sample: &clockmap.Sample{}, rtt: 1, interval: time.Millisecond},
-		{name: "ClockRateDifference", sample: &clockmap.Sample{
-			LocalReceiveMicros: 1000, RemoteSendMicros: 1001,
-		}, interval: defaultReportInterval},
-		{name: "ReversedClientTimes", sample: &clockmap.Sample{
-			LocalSendMicros: 1001, LocalReceiveMicros: 1000,
-		}, wantErr: protocol.ErrInvalidControlFrame},
+		{
+			name: "ClockRateDifference",
+			sample: &clockmap.Sample{
+				RemoteSendMicros:   1001,
+				LocalReceiveMicros: 1000,
+			},
+			interval: defaultReportInterval,
+		},
+		{
+			name: "ReversedClientTimes",
+			sample: &clockmap.Sample{
+				LocalSendMicros:    1001,
+				LocalReceiveMicros: 1000,
+			},
+			wantErr: protocol.ErrInvalidControlFrame,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			clock := &testClock{now: 20_000}
@@ -851,22 +928,44 @@ func TestLaneReadClockSync(t *testing.T) {
 		ignoreRTT bool
 		err       error
 	}{
-		{name: "AdmissionSample", sync: protocol.ClockSync{ClientSendMicros: 1000, ClientReceiveMicros: 7000},
-			timing: AdmissionTiming{ReceiveMicros: 9000, SendMicros: 11_000}},
-		{name: "QuantizedZeroRTT", sync: protocol.ClockSync{ClientSendMicros: 1000, ClientReceiveMicros: 1000},
-			timing: AdmissionTiming{ReceiveMicros: 2000, SendMicros: 2000}},
-		{name: "ClockRateDifference", sync: protocol.ClockSync{ClientSendMicros: 100, ClientReceiveMicros: 5_000_100},
-			timing: AdmissionTiming{ReceiveMicros: 200, SendMicros: 5_000_201}, ignoreRTT: true},
+		{
+			name:   "AdmissionSample",
+			sync:   protocol.ClockSync{ClientSendMicros: 1000, ClientReceiveMicros: 7000},
+			timing: AdmissionTiming{ReceiveMicros: 9000, SendMicros: 11_000},
+		},
+		{
+			name:   "QuantizedZeroRTT",
+			sync:   protocol.ClockSync{ClientSendMicros: 1000, ClientReceiveMicros: 1000},
+			timing: AdmissionTiming{ReceiveMicros: 2000, SendMicros: 2000},
+		},
+		{
+			name:      "ClockRateDifference",
+			sync:      protocol.ClockSync{ClientSendMicros: 100, ClientReceiveMicros: 5_000_100},
+			timing:    AdmissionTiming{ReceiveMicros: 200, SendMicros: 5_000_201},
+			ignoreRTT: true,
+		},
 		{name: "MalformedSample", malformed: true, err: protocol.ErrInvalidControlFrame},
-		{name: "MaximumUncertainty", sync: protocol.ClockSync{
-			ClientReceiveMicros: 2 * uint64(maximumClockUncertainty/time.Microsecond),
-		}},
-		{name: "TimestampOverflow", sync: protocol.ClockSync{
-			ClientSendMicros: 1 << 63, ClientReceiveMicros: 1 << 63,
-		}, err: clockmap.ErrTimestampOverflow},
-		{name: "StaleSample", sync: protocol.ClockSync{
-			ClientReceiveMicros: 2*uint64(maximumClockUncertainty/time.Microsecond) + 1,
-		}, err: ErrStaleClockSample},
+		{
+			name: "MaximumUncertainty",
+			sync: protocol.ClockSync{
+				ClientReceiveMicros: 2 * uint64(maximumClockUncertainty/time.Microsecond),
+			},
+		},
+		{
+			name: "TimestampOverflow",
+			sync: protocol.ClockSync{
+				ClientSendMicros:    1 << 63,
+				ClientReceiveMicros: 1 << 63,
+			},
+			err: clockmap.ErrTimestampOverflow,
+		},
+		{
+			name: "StaleSample",
+			sync: protocol.ClockSync{
+				ClientReceiveMicros: 2*uint64(maximumClockUncertainty/time.Microsecond) + 1,
+			},
+			err: ErrStaleClockSample,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
@@ -912,7 +1011,11 @@ func TestLaneReadClockSync(t *testing.T) {
 
 	t.Run("PerGeneration", func(t *testing.T) {
 		clock := &testClock{now: 1200}
-		receiver, err := NewReceiver(ReceiverConfig{Endpoint: newTestEndpoint(), Clock: clock, DeduplicationSize: 64})
+		receiver, err := NewReceiver(ReceiverConfig{
+			Endpoint:          newTestEndpoint(),
+			Clock:             clock,
+			DeduplicationSize: 64,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -35,10 +35,14 @@ func TestSchedulerScheduleTimingPause(t *testing.T) {
 				lane.registration.Store.beginMeasurementPause()
 				t.Cleanup(func() { releaseTransmissions(lane.registration.Store.drain()) })
 			}
-			scheduler := &Scheduler{measurementStarted: now, measurementQuiet: true, packetID: 7}
+			scheduler := &Scheduler{packetID: 7, measurementStarted: now, measurementQuiet: true}
 			preferred := protocol.LaneID(1)
 			payload := relayWireGuardPacket(tt.kind)
-			item := packetqueue.Item[Packet]{Value: newPacket(datagram.Packet{Kind: tt.kind, Payload: payload}), Size: len(payload), Deadline: now.Add(40 * time.Millisecond)}
+			item := packetqueue.Item[Packet]{
+				Value:    newPacket(datagram.Packet{Kind: tt.kind, Payload: payload}),
+				Size:     len(payload),
+				Deadline: now.Add(40 * time.Millisecond),
+			}
 			if tt.expired {
 				item.Deadline = now
 			}
@@ -134,7 +138,12 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 			if kind.Control() {
 				priority = packetqueue.PriorityControl
 			}
-			if err := ingress.Push(packetqueue.Item[Packet]{Value: newPacket(datagram.Packet{Kind: kind, Payload: payload}), Size: len(payload), Priority: priority, Deadline: time.Now().Add(time.Second)}); err != nil {
+			if err := ingress.Push(packetqueue.Item[Packet]{
+				Value:    newPacket(datagram.Packet{Kind: kind, Payload: payload}),
+				Size:     len(payload),
+				Priority: priority,
+				Deadline: time.Now().Add(time.Second),
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -142,7 +151,13 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 		if packets, _ := store.backlog(); packets != 3 {
 			t.Fatal("pause did not retain pending ingress behind the committed prefix")
 		}
-		if err := scheduler.ObserveDeliveryReport(ctx, protocol.LaneGeneration{LaneID: 1, Generation: 1}, protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1}, uint64(time.Now().UnixMicro())+1, make(chan error, 1)); err != nil {
+		if err := scheduler.ObserveDeliveryReport(
+			ctx,
+			protocol.LaneGeneration{LaneID: 1, Generation: 1},
+			protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1},
+			uint64(time.Now().UnixMicro())+1,
+			make(chan error, 1),
+		); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -156,7 +171,11 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 		result := make(chan error, 1)
-		scheduler.events <- schedulerEvent{kind: schedulerCloseSession, frame: closeFrame, result: result}
+		scheduler.events <- schedulerEvent{
+			kind:   schedulerCloseSession,
+			frame:  closeFrame,
+			result: result,
+		}
 		if err := <-result; err != nil || controls != 1 {
 			t.Fatalf("paused protocol control = %v, writes %d", err, controls)
 		}
@@ -173,7 +192,11 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 		}
 		payload := relayWireGuardPacket(wgpacket.TransportData)
 		deadline := time.Now().Add(time.Second)
-		if err := ingress.Push(packetqueue.Item[Packet]{Value: newPacket(datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}), Size: len(payload), Deadline: deadline}); err != nil {
+		if err := ingress.Push(packetqueue.Item[Packet]{
+			Value:    newPacket(datagram.Packet{Kind: wgpacket.TransportData, Payload: payload}),
+			Size:     len(payload),
+			Deadline: deadline,
+		}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()

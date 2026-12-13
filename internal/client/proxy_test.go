@@ -56,9 +56,12 @@ func TestDialWebSocketProxyRejection(t *testing.T) {
 					if secure {
 						roots.AddCert(proxy.Certificate())
 					}
-					instance := &Client{config: Config{Clock: monotime.New(),
-						Dialer: &net.Dialer{}, Proxy: http.ProxyURL(proxyURL), HandshakeTimeout: time.Second,
-						TLSConfig: &tls.Config{RootCAs: roots, ServerName: "relay.example"},
+					instance := &Client{config: Config{
+						Clock:            monotime.New(),
+						Dialer:           &net.Dialer{},
+						Proxy:            http.ProxyURL(proxyURL),
+						TLSConfig:        &tls.Config{RootCAs: roots, ServerName: "relay.example"},
+						HandshakeTimeout: time.Second,
 					}}
 					spec := testLaneSpec(t, "wss://relay.example/_wirehop")
 					prepared, err := instance.prepareLane(t.Context(), spec)

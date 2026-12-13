@@ -26,10 +26,10 @@ func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
 				go func() {
 					for {
 						select {
-						case <-carrier.writes:
-						case <-endpoint.writes:
 						case <-ctx.Done():
 							return
+						case <-carrier.writes:
+						case <-endpoint.writes:
 						}
 					}
 				}()
@@ -40,8 +40,9 @@ func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
 					switch name {
 					case "Data":
 						frame, err = protocol.MarshalData(protocol.Data{
-							PacketID: uint64(index + 1), DeadlineMicros: 1000000,
-							Payload: relayWireGuardPacket(wgpacket.TransportData),
+							PacketID:       uint64(index + 1),
+							DeadlineMicros: 1000000,
+							Payload:        relayWireGuardPacket(wgpacket.TransportData),
 						})
 					case "Probe":
 						frame, err = protocol.MarshalData(protocol.Data{Payload: probePadding[:]})
@@ -65,7 +66,9 @@ func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
 					}
 				}
 				pong, err := protocol.MarshalTimingPong(protocol.TimingPong{
-					ID: ping.ID, ReceiveMicros: 1000, SendMicros: 1000,
+					ID:            ping.ID,
+					ReceiveMicros: 1000,
+					SendMicros:    1000,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -130,6 +133,7 @@ func TestLaneReadPing(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("InvalidRequestPreservesQueuedResponse", func(t *testing.T) {
 		for _, tt := range []struct {
 			name string
@@ -171,6 +175,7 @@ func TestLaneReadPing(t *testing.T) {
 			})
 		}
 	})
+
 	t.Run("NextPingBeforeWriteCompletion", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			carrier := &incompletePongCarrier{testCarrier: newTestCarrier(), complete: make(chan struct{})}
@@ -219,10 +224,10 @@ func (c *incompletePongCarrier) WriteFrames(ctx context.Context, frames []protoc
 		return err
 	}
 	select {
-	case <-c.complete:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-c.complete:
+		return nil
 	}
 }
 

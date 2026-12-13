@@ -41,13 +41,16 @@ func TestWebSocketConnPreservesTLSCloseDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			called := false
-			transport := closeDeadlineConn{Conn: local, onClose: func() {
-				called = true
-				// An application write can finish just as the library closes the upgraded transport.
-				if err := connection.setWriteDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
-					t.Errorf("deadline reset during close = %v, want net.ErrClosed", err)
-				}
-			}}
+			transport := closeDeadlineConn{
+				Conn: local,
+				onClose: func() {
+					called = true
+					// An application write can finish just as the library closes the upgraded transport.
+					if err := connection.setWriteDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
+						t.Errorf("deadline reset during close = %v, want net.ErrClosed", err)
+					}
+				},
+			}
 			var upgraded io.Closer
 			if role == "Client" {
 				upgraded = &webSocketResponseBody{ReadWriteCloser: transport, deadline: deadline}

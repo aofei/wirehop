@@ -22,7 +22,10 @@ func TestScheduledLaneInitialSampleQualification(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			store := newRateRecoveryStore(t, &now, 64, 65536)
-			lane := &scheduledLane{registration: schedulerRegistration(1, 1, store), deliveryRate: defaultInitialRateBytesPerSecond}
+			lane := &scheduledLane{
+				registration: schedulerRegistration(1, 1, store),
+				deliveryRate: defaultInitialRateBytesPerSecond,
+			}
 			lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 10_000}, false)
 			if test.mtu {
 				pushRateRecoveryFrame(t, store, 1, 1458, now.Add(time.Second))
@@ -67,7 +70,10 @@ func TestScheduledLaneInitialSampleQualification(t *testing.T) {
 func TestScheduledLaneIsolatedReverseFramesDoNotRequestTiming(t *testing.T) {
 	now := time.Unix(100, 0)
 	store := newRateRecoveryStore(t, &now, 64, 65536)
-	lane := &scheduledLane{registration: schedulerRegistration(1, 1, store), deliveryRate: defaultInitialRateBytesPerSecond}
+	lane := &scheduledLane{
+		registration: schedulerRegistration(1, 1, store),
+		deliveryRate: defaultInitialRateBytesPerSecond,
+	}
 	lane.applyTiming(clockmap.Sample{LocalReceiveMicros: 100_000}, false)
 	requests := 0
 	for id := uint64(1); id <= 64; id++ {
@@ -87,7 +93,10 @@ func TestScheduledLaneIsolatedReverseFramesDoNotRequestTiming(t *testing.T) {
 			t.Fatal("isolated report did not empty the prefix")
 		}
 		// Opposite-direction loading may inflate ordinary RTT without supplying a larger sample in this direction.
-		roundTrip := lane.applyTiming(clockmap.Sample{LocalSendMicros: uint64(now.Add(-800 * time.Millisecond).UnixMicro()), LocalReceiveMicros: uint64(now.UnixMicro())}, false)
+		roundTrip := lane.applyTiming(clockmap.Sample{
+			LocalSendMicros:    uint64(now.Add(-800 * time.Millisecond).UnixMicro()),
+			LocalReceiveMicros: uint64(now.UnixMicro()),
+		}, false)
 		if lane.shouldRefreshTiming(now, roundTrip) {
 			requests++
 		}

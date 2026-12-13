@@ -17,24 +17,56 @@ func TestParseDial(t *testing.T) {
 		result  string
 	}{
 		{value: "tcp://example.com:80", scheme: TCP, address: "example.com:80", result: "tcp://example.com:80"},
-		{value: "tls://[2001:db8::1]:443", scheme: TLS, address: "[2001:db8::1]:443",
-			result: "tls://[2001:db8::1]:443"},
-		{value: "tls://[fe80::1%25en0]:443", scheme: TLS, address: "[fe80::1%en0]:443",
-			result: "tls://[fe80::1%25en0]:443"},
+		{
+			value:   "tls://[2001:db8::1]:443",
+			scheme:  TLS,
+			address: "[2001:db8::1]:443",
+			result:  "tls://[2001:db8::1]:443",
+		},
+		{
+			value:   "tls://[fe80::1%25en0]:443",
+			scheme:  TLS,
+			address: "[fe80::1%en0]:443",
+			result:  "tls://[fe80::1%25en0]:443",
+		},
 		{value: "ws://example.com:80", scheme: WS, address: "example.com:80", result: "ws://example.com:80/"},
 		{value: "ws://example.com", scheme: WS, address: "example.com:80", result: "ws://example.com:80/"},
-		{value: "wss://example.com/_wirehop", scheme: WSS, address: "example.com:443",
-			result: "wss://example.com:443/_wirehop"},
-		{value: "wss://[2001:db8::1]/_wirehop", scheme: WSS, address: "[2001:db8::1]:443",
-			result: "wss://[2001:db8::1]:443/_wirehop"},
-		{value: "wss://EXAMPLE.COM:00443/%7ewirehop", scheme: WSS, address: "example.com:443",
-			result: "wss://example.com:443/%7Ewirehop"},
-		{value: "WSS://EXAMPLE.COM/_wirehop", scheme: WSS, address: "example.com:443",
-			result: "wss://example.com:443/_wirehop"},
-		{value: "wss://example.com/path%23suffix", scheme: WSS, address: "example.com:443",
-			result: "wss://example.com:443/path%23suffix"},
-		{value: "tls://[::ffff:192.0.2.1]:443", scheme: TLS, address: "192.0.2.1:443",
-			result: "tls://192.0.2.1:443"},
+		{
+			value:   "wss://example.com/_wirehop",
+			scheme:  WSS,
+			address: "example.com:443",
+			result:  "wss://example.com:443/_wirehop",
+		},
+		{
+			value:   "wss://[2001:db8::1]/_wirehop",
+			scheme:  WSS,
+			address: "[2001:db8::1]:443",
+			result:  "wss://[2001:db8::1]:443/_wirehop",
+		},
+		{
+			value:   "wss://EXAMPLE.COM:00443/%7ewirehop",
+			scheme:  WSS,
+			address: "example.com:443",
+			result:  "wss://example.com:443/%7Ewirehop",
+		},
+		{
+			value:   "WSS://EXAMPLE.COM/_wirehop",
+			scheme:  WSS,
+			address: "example.com:443",
+			result:  "wss://example.com:443/_wirehop",
+		},
+		{
+			value:   "wss://example.com/path%23suffix",
+			scheme:  WSS,
+			address: "example.com:443",
+			result:  "wss://example.com:443/path%23suffix",
+		},
+		{
+			value:   "tls://[::ffff:192.0.2.1]:443",
+			scheme:  TLS,
+			address: "192.0.2.1:443",
+			result:  "tls://192.0.2.1:443",
+		},
 	} {
 		parsed, err := ParseDial(test.value)
 		if err != nil {

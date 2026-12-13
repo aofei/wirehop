@@ -17,13 +17,13 @@ func (c *Client) preparationContext(parent context.Context) (context.Context, co
 		defer ticker.Stop()
 		for {
 			select {
+			case <-ctx.Done():
+				return
 			case <-ticker.C:
 				if resume.Resumed() {
 					cancel(monotime.ErrResumed)
 					return
 				}
-			case <-ctx.Done():
-				return
 			}
 		}
 	}()

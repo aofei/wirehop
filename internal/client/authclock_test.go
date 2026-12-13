@@ -87,19 +87,34 @@ func TestAuthenticatedWebSocketRejection(t *testing.T) {
 	}{
 		{name: "Valid", signingKey: key, responseNonce: protocol.Nonce{1}, wantAuthenticated: true, wantUnix: 5_000},
 		{name: "WrongKey", signingKey: []byte("wrong key"), responseNonce: protocol.Nonce{1}, wantUnix: 1_000},
-		{name: "WrongNonce", signingKey: key, responseNonce: protocol.Nonce{2}, wantAuthenticated: true,
-			wantError: ErrUnexpectedServerResponse, wantUnix: 1_000},
-		{name: "TamperedTime", signingKey: key, responseNonce: protocol.Nonce{1},
-			mutate: func(value *protocol.ServerHello) { value.ServerUnixSeconds++ }, wantUnix: 1_000},
+		{
+			name:              "WrongNonce",
+			signingKey:        key,
+			responseNonce:     protocol.Nonce{2},
+			wantAuthenticated: true,
+			wantError:         ErrUnexpectedServerResponse,
+			wantUnix:          1_000,
+		},
+		{
+			name:          "TamperedTime",
+			signingKey:    key,
+			responseNonce: protocol.Nonce{1},
+			mutate:        func(value *protocol.ServerHello) { value.ServerUnixSeconds++ },
+			wantUnix:      1_000,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(1_000, 0)
 			clock := newAuthenticationClock(func() time.Time { return now })
 			attempt := admissionAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
 			rejection := protocol.ServerHello{
-				Result: protocol.ServerRejected, RequestNonce: tt.responseNonce, ServerUnixSeconds: 5_000,
-				ErrorCode: protocol.ErrorClockSkew, ErrorClass: protocol.ErrorRetryable,
-				ErrorScope: protocol.ErrorScopeLane, Diagnostic: "request timestamp rejected",
+				Result:            protocol.ServerRejected,
+				RequestNonce:      tt.responseNonce,
+				ServerUnixSeconds: 5_000,
+				ErrorCode:         protocol.ErrorClockSkew,
+				ErrorClass:        protocol.ErrorRetryable,
+				ErrorScope:        protocol.ErrorScopeLane,
+				Diagnostic:        "request timestamp rejected",
 			}
 			if err := protocol.SignServerHello(&rejection, tt.signingKey); err != nil {
 				t.Fatal(err)
@@ -139,9 +154,13 @@ func TestAuthenticatedWebSocketSessionGoneFallback(t *testing.T) {
 	clock := newAuthenticationClock(func() time.Time { return now })
 	attempt := admissionAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
 	rejection := protocol.ServerHello{
-		Result: protocol.ServerRejected, RequestNonce: attempt.nonce, ServerUnixSeconds: 5_000,
-		ErrorCode: protocol.ErrorSessionNotFound, ErrorClass: protocol.ErrorSessionGone,
-		ErrorScope: protocol.ErrorScopeSession, Diagnostic: "session is not available",
+		Result:            protocol.ServerRejected,
+		RequestNonce:      attempt.nonce,
+		ServerUnixSeconds: 5_000,
+		ErrorCode:         protocol.ErrorSessionNotFound,
+		ErrorClass:        protocol.ErrorSessionGone,
+		ErrorScope:        protocol.ErrorScopeSession,
+		Diagnostic:        "session is not available",
 	}
 	if err := protocol.SignServerHello(&rejection, longTermKey); err != nil {
 		t.Fatal(err)

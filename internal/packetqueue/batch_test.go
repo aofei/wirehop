@@ -162,8 +162,11 @@ func TestQueuePushBatchBudget(t *testing.T) {
 		budget := newBatchBudget(t, 8, 12)
 		queue := newBatchQueue[ownedQueueValue](t, Limits{Packets: 8, Bytes: 16}, budget, func() time.Time { return now })
 		expiredReleases := 0
-		if err := queue.Push(Item[ownedQueueValue]{Value: ownedQueueValue{releases: &expiredReleases}, Size: 5,
-			Deadline: now.Add(time.Millisecond)}); err != nil {
+		if err := queue.Push(Item[ownedQueueValue]{
+			Value:    ownedQueueValue{releases: &expiredReleases},
+			Size:     5,
+			Deadline: now.Add(time.Millisecond),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(2 * time.Millisecond)
@@ -185,7 +188,11 @@ func TestQueuePushBatchBudget(t *testing.T) {
 	t.Run("ControlPreemption", func(t *testing.T) {
 		now := time.Unix(100, 0)
 		budget := newBatchBudget(t, 4, 16)
-		queue := newBatchQueue[ownedQueueValue](t, Limits{Packets: 4, Bytes: 16, ControlPreemption: true}, budget,
+		queue := newBatchQueue[ownedQueueValue](t, Limits{
+			Packets:           4,
+			Bytes:             16,
+			ControlPreemption: true,
+		}, budget,
 			func() time.Time { return now })
 		var releases [5]int
 		items := batchOwnedItems(releases[:], 2, now.Add(time.Second))
@@ -359,7 +366,11 @@ func newBatchQueue[T any](t *testing.T, limits Limits, budget *retention.Budget,
 func batchOwnedItems(releases []int, size int, deadline time.Time) []Item[ownedQueueValue] {
 	items := make([]Item[ownedQueueValue], len(releases))
 	for index := range items {
-		items[index] = Item[ownedQueueValue]{Value: ownedQueueValue{releases: &releases[index]}, Size: size, Deadline: deadline}
+		items[index] = Item[ownedQueueValue]{
+			Value:    ownedQueueValue{releases: &releases[index]},
+			Size:     size,
+			Deadline: deadline,
+		}
 	}
 	return items
 }

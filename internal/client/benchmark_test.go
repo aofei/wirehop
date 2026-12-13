@@ -17,8 +17,8 @@ import (
 
 const relayBenchmarkWindowSize = 32
 
-// BenchmarkRelayPipeline measures verified echo throughput with a fixed in-flight window.
-// Draining all remaining requests after timing makes missing or duplicate responses invalidate the run.
+// BenchmarkRelayPipeline measures verified echo throughput with a fixed in-flight window. Draining all remaining
+// requests after timing makes missing or duplicate responses invalidate the run.
 func BenchmarkRelayPipeline(b *testing.B) {
 	for _, test := range []struct {
 		name   string

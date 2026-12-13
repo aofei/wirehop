@@ -21,6 +21,7 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			t.Fatal("clean ordinary RTT reused old queue delay or lost completion")
 		}
 	})
+
 	t.Run("ReportDelayDropDoesNotReuseOldEWMA", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 121_031)
 		f.lane.registration.Store.limits.Bytes = 4 << 20
@@ -42,6 +43,7 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			t.Fatal("later clean ordinary RTT did not lower the operating estimate without a pause")
 		}
 	})
+
 	t.Run("FirstGenuineStepAndOneSecondRetry", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFreshTimingFixture(t, 10_000)
@@ -72,6 +74,7 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			}
 		})
 	})
+
 	t.Run("OneRawSpikeDoesNotBypassOperatingGuard", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 10_000)
 		f.ordinary(140_000)
@@ -83,6 +86,7 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			t.Fatal("one raw queue spike requested before the existing operating guard")
 		}
 	})
+
 	t.Run("FirstCapacityReportWaitsForNextOrdinarySample", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 600_000)
 		f.lane.rateObserved = false
@@ -109,6 +113,7 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			t.Fatal("new capacity evidence was not used by the next ordinary RTT sample")
 		}
 	})
+
 	t.Run("MeasuredTimingUpdatesWithoutChainedRequest", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 600_000)
 		f.measured(200_000)
@@ -118,11 +123,12 @@ func TestSchedulerFreshTimingConfirmation(t *testing.T) {
 			t.Fatal("measured evidence lost its update or started a chained request")
 		}
 	})
+
 	t.Run("InvalidAndStaleOrdinaryEvidenceDoesNotRequest", func(t *testing.T) {
 		for _, event := range []schedulerEvent{
 			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{LocalSendMicros: 2, LocalReceiveMicros: 1}},
-			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{LocalReceiveMicros: 10, RemoteReceiveMicros: 2, RemoteSendMicros: 1}},
-			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{LocalReceiveMicros: 10, RemoteSendMicros: 11}},
+			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{RemoteReceiveMicros: 2, RemoteSendMicros: 1, LocalReceiveMicros: 10}},
+			{kind: schedulerTiming, laneID: 1, generation: 1, timing: clockmap.Sample{RemoteSendMicros: 11, LocalReceiveMicros: 10}},
 			{kind: schedulerTiming, laneID: 1, generation: 2, timing: clockmap.Sample{LocalReceiveMicros: 1_200_000}},
 		} {
 			f := newFreshTimingFixture(t, 600_000)
@@ -174,10 +180,10 @@ func TestScheduledLaneApplyTimingReturnsAdjustedRTT(t *testing.T) {
 		sample clockmap.Sample
 		want   uint64
 	}{
-		{name: "ProcessingRemoved", sample: clockmap.Sample{LocalSendMicros: 100, LocalReceiveMicros: 1400, RemoteReceiveMicros: 200, RemoteSendMicros: 500}, want: 1000},
+		{name: "ProcessingRemoved", sample: clockmap.Sample{LocalSendMicros: 100, RemoteReceiveMicros: 200, RemoteSendMicros: 500, LocalReceiveMicros: 1400}, want: 1000},
 		{name: "ZeroTimestamp", want: 1},
-		{name: "EqualProcessing", sample: clockmap.Sample{LocalReceiveMicros: 100, RemoteSendMicros: 100}, want: 1},
-		{name: "NegativeAdjusted", sample: clockmap.Sample{LocalReceiveMicros: 100, RemoteSendMicros: 101}},
+		{name: "EqualProcessing", sample: clockmap.Sample{RemoteSendMicros: 100, LocalReceiveMicros: 100}, want: 1},
+		{name: "NegativeAdjusted", sample: clockmap.Sample{RemoteSendMicros: 101, LocalReceiveMicros: 100}},
 		{name: "ReversedLocal", sample: clockmap.Sample{LocalSendMicros: 2, LocalReceiveMicros: 1}},
 		{name: "ReversedRemote", sample: clockmap.Sample{RemoteReceiveMicros: 2, RemoteSendMicros: 1}},
 		{name: "Maximum", sample: clockmap.Sample{LocalReceiveMicros: math.MaxUint64}, want: math.MaxUint64},
@@ -227,8 +233,12 @@ func newFreshTimingFixture(t *testing.T, operating uint64) *freshTimingFixture {
 }
 
 func (f *freshTimingFixture) ordinary(roundTrip uint64) {
-	f.apply(schedulerEvent{kind: schedulerTiming, laneID: 1, generation: 1,
-		timing: clockmap.Sample{LocalReceiveMicros: roundTrip}})
+	f.apply(schedulerEvent{
+		kind:       schedulerTiming,
+		laneID:     1,
+		generation: 1,
+		timing:     clockmap.Sample{LocalReceiveMicros: roundTrip},
+	})
 }
 
 func (f *freshTimingFixture) apply(event schedulerEvent) {
@@ -239,8 +249,18 @@ func (f *freshTimingFixture) report(t *testing.T, packets, delay uint64) {
 	t.Helper()
 	result := make(chan error, 1)
 	f.scheduler.applyEvent(f.lanes, &f.preferred, schedulerEvent{
-		kind: schedulerReport, laneID: 1, generation: 1, receiveMicros: uint64(f.now.UnixMicro()), result: result,
-		report: protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: packets, PingID: f.lane.lastPingID + 1, DelayMicros: delay},
+		kind:       schedulerReport,
+		laneID:     1,
+		generation: 1,
+		report: protocol.DeliveryReport{
+			LaneID:      1,
+			Generation:  1,
+			DataFrames:  packets,
+			PingID:      f.lane.lastPingID + 1,
+			DelayMicros: delay,
+		},
+		receiveMicros: uint64(f.now.UnixMicro()),
+		result:        result,
 	}, f.now, false)
 	if err := <-result; err != nil {
 		t.Fatal(err)

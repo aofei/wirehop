@@ -15,6 +15,7 @@ func TestScheduledLaneTimingReferencesFollowImprovements(t *testing.T) {
 			t.Fatal("proof reference did not include its operating RTT floor")
 		}
 	})
+
 	t.Run("RTTConvergenceDuringCooldownThenRise", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 600_000)
 		f.lane.applyRoundTrip(10_000, true)
@@ -39,6 +40,7 @@ func TestScheduledLaneTimingReferencesFollowImprovements(t *testing.T) {
 			t.Fatal("unsuccessful request reset evidence or lost its retry")
 		}
 	})
+
 	t.Run("FallingOrdinaryRTTDoesNotRequest", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 832_969)
 		f.lane.applyRoundTrip(10_000, true)
@@ -47,6 +49,7 @@ func TestScheduledLaneTimingReferencesFollowImprovements(t *testing.T) {
 			t.Fatal("RTT improvement requested another timing pause")
 		}
 	})
+
 	t.Run("CapacityGrowthThenStrictQuarterLoss", func(t *testing.T) {
 		for _, rate := range []uint64{1_500_000, 1_499_999} {
 			f := newFreshTimingFixture(t, 600_000)
@@ -67,12 +70,17 @@ func TestScheduledLaneTimingReferencesFollowImprovements(t *testing.T) {
 			}
 		}
 	})
+
 	t.Run("RejectedObservationsPreserveReferences", func(t *testing.T) {
 		f := newFreshTimingFixture(t, 600_000)
 		f.lane.applyRoundTrip(10_000, true)
 		f.lane.updateDeliveryRate(deliverySample{bytes: 4_000_000, intervalMicros: 999}, 1_000_000)
-		f.apply(schedulerEvent{kind: schedulerTiming, laneID: 1, generation: 1,
-			timing: clockmap.Sample{LocalSendMicros: 2, LocalReceiveMicros: 1}})
+		f.apply(schedulerEvent{
+			kind:       schedulerTiming,
+			laneID:     1,
+			generation: 1,
+			timing:     clockmap.Sample{LocalSendMicros: 2, LocalReceiveMicros: 1},
+		})
 		if f.lane.timingReferenceRate != 1_000_000 || f.lane.timingReferenceRTT != 600_000 || f.calls != 0 {
 			t.Fatal("invalid sample changed refresh references")
 		}

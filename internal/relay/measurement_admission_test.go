@@ -259,7 +259,9 @@ func TestSchedulerMeasurementAdmissionCleanup(t *testing.T) {
 					defer func() { releaseTransmissions(next.Store.drain()) }()
 					result := make(chan error, 1)
 					scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-						kind: schedulerRegister, registration: next, result: result,
+						kind:         schedulerRegister,
+						registration: next,
+						result:       result,
 					}, queue.Now(), false)
 					if err := <-result; err != nil {
 						t.Fatal(err)

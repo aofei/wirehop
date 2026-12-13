@@ -13,8 +13,10 @@ import (
 var (
 	// ErrInvalidDeadlinePolicy indicates a zero or protocol-invalid packet lifetime.
 	ErrInvalidDeadlinePolicy = errors.New("invalid packet deadline policy")
+
 	// ErrCounterExhausted indicates that a nonwrapping relay counter cannot advance.
 	ErrCounterExhausted = errors.New("relay counter exhausted")
+
 	// ErrInvalidPacket indicates inconsistent relay packet metadata.
 	ErrInvalidPacket = errors.New("invalid relay packet")
 )
@@ -50,6 +52,7 @@ func (p DeadlinePolicy) Lifetime(kind wgpacket.Kind) time.Duration {
 // Packet is one ingress-owned WireGuard packet awaiting session scheduling.
 type Packet struct {
 	datagram.Packet
+
 	// queuedMicros records ingress arrival on the protocol clock. Zero leaves congestion timing uninitialized.
 	queuedMicros uint64
 }

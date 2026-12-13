@@ -14,8 +14,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// webSocketDeadline prevents an application write from clearing a concurrent TLS close deadline.
-// The WebSocket library can initiate shutdown itself, so both upgraded transports mark the start of Close.
+// webSocketDeadline prevents an application write from clearing a concurrent TLS close deadline. The WebSocket library
+// can initiate shutdown itself, so both upgraded transports mark the start of Close.
 type webSocketDeadline struct {
 	mu      sync.Mutex
 	closing bool
@@ -123,7 +123,9 @@ func AcceptWebSocket(writer http.ResponseWriter, request *http.Request, options 
 	var networkConnection net.Conn
 	deadline := new(webSocketDeadline)
 	connection, err := websocket.Accept(webSocketResponseWriter{
-		ResponseWriter: writer, connection: &networkConnection, deadline: deadline,
+		ResponseWriter: writer,
+		connection:     &networkConnection,
+		deadline:       deadline,
 	}, request, options)
 	if err != nil {
 		return nil, err

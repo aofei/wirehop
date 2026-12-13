@@ -45,10 +45,13 @@ type Scheme string
 const (
 	// TCP identifies an insecure raw TCP carrier.
 	TCP Scheme = "tcp"
+
 	// TLS identifies a raw TCP carrier protected by TLS.
 	TLS Scheme = "tls"
+
 	// WS identifies an insecure WebSocket carrier.
 	WS Scheme = "ws"
+
 	// WSS identifies a WebSocket carrier protected by TLS.
 	WSS Scheme = "wss"
 )

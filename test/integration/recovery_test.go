@@ -124,23 +124,34 @@ func TestVerifyRecoveryDirections(t *testing.T) {
 		mutate                  func(*flowResult)
 	}{
 		{name: "Forward", scenario: "tcp-asymmetric-stall"},
-		{name: "Reverse", scenario: "tcp-asymmetric-stall-reverse",
+		{
+			name:     "Reverse",
+			scenario: "tcp-asymmetric-stall-reverse",
 			mutate: func(flow *flowResult) {
 				for index := range flow.Intervals {
 					flow.Intervals[index].Sum = flow.Intervals[index].Reverse
 				}
 				flow.ServerOutput = nil
-			}},
+			},
+		},
 		{name: "Bidirectional", scenario: "tcp-asymmetric-stall-bidir"},
-		{name: "ForwardSenderOnly", scenario: "tcp-asymmetric-stall", wantErr: "missing completed receiver",
-			mutate: func(flow *flowResult) { flow.ServerOutput = nil }},
+		{
+			name:     "ForwardSenderOnly",
+			scenario: "tcp-asymmetric-stall",
+			wantErr:  "missing completed receiver",
+			mutate:   func(flow *flowResult) { flow.ServerOutput = nil },
+		},
 		{name: "ReverseSenderOnly", scenario: "tcp-asymmetric-stall-reverse", wantErr: "missing completed receiver"},
-		{name: "BidirectionalReverseStalled", scenario: "tcp-asymmetric-stall-bidir", wantErr: "reverse direction",
+		{
+			name:     "BidirectionalReverseStalled",
+			scenario: "tcp-asymmetric-stall-bidir",
+			wantErr:  "reverse direction",
 			mutate: func(flow *flowResult) {
 				for index := 15; index < 20; index++ {
 					flow.Intervals[index].Reverse.Bytes = 0
 				}
-			}},
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			flow := rttStepDirectionalFlow()

@@ -46,9 +46,12 @@ func TestScheduledLaneShouldRefreshTiming(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := &scheduledLane{
-				deliveryRate: tt.rate, rateObserved: !tt.unobserved,
-				rttMicros: tt.rtt, minimumRTTMicros: tt.minimum,
-				timingReferenceRate: tt.referenceRate, timingReferenceRTT: tt.referenceRTT,
+				rttMicros:           tt.rtt,
+				minimumRTTMicros:    tt.minimum,
+				timingReferenceRate: tt.referenceRate,
+				timingReferenceRTT:  tt.referenceRTT,
+				deliveryRate:        tt.rate,
+				rateObserved:        !tt.unobserved,
 			}
 			now := time.Unix(100, 0)
 			if got := lane.shouldRefreshTiming(now, lane.rttMicros); got != tt.want {
@@ -92,7 +95,12 @@ func TestScheduledLaneApplyTimingRequiresDrainedRefresh(t *testing.T) {
 		t.Fatal("ordinary queue delay changed the minimum or a peer clock origin suppressed local samples")
 	}
 	lane.applyTiming(clockmap.Sample{LocalSendMicros: 2, LocalReceiveMicros: 1}, true)
-	lane.applyTiming(clockmap.Sample{LocalSendMicros: 1, LocalReceiveMicros: 2, RemoteReceiveMicros: 3, RemoteSendMicros: 2}, true)
+	lane.applyTiming(clockmap.Sample{
+		LocalSendMicros:     1,
+		RemoteReceiveMicros: 3,
+		RemoteSendMicros:    2,
+		LocalReceiveMicros:  2,
+	}, true)
 	if lane.minimumRTTMicros != 10_000 || lane.timingReferenceRate != 0 || lane.timingReferenceRTT != 0 {
 		t.Fatal("invalid refresh changed timing or retry evidence")
 	}
@@ -115,7 +123,7 @@ func TestScheduledLaneApplyTimingClampsZero(t *testing.T) {
 		sample clockmap.Sample
 	}{
 		{name: "ZeroTimestamp"},
-		{name: "EqualProcessing", sample: clockmap.Sample{LocalReceiveMicros: 20, RemoteSendMicros: 20}},
+		{name: "EqualProcessing", sample: clockmap.Sample{RemoteSendMicros: 20, LocalReceiveMicros: 20}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var lane scheduledLane
@@ -144,8 +152,10 @@ func TestScheduledLaneApplyTimingRejectsNegativeRTT(t *testing.T) {
 			window := lane.deliveryWindowBytes()
 			// A one-microsecond clock-rate difference over a long peer wait is not a path RTT.
 			lane.applyTiming(clockmap.Sample{
-				LocalSendMicros: 100, LocalReceiveMicros: 5_000_100,
-				RemoteReceiveMicros: 200, RemoteSendMicros: 5_000_201,
+				LocalSendMicros:     100,
+				RemoteReceiveMicros: 200,
+				RemoteSendMicros:    5_000_201,
+				LocalReceiveMicros:  5_000_100,
 			}, tt.revalidated)
 			if lane.minimumRTTMicros != 100_000 || lane.rttMicros != 100_000 || lane.deliveryWindowBytes() != window ||
 				lane.timingReferenceRate != 900_000 || lane.timingReferenceRTT != 150_000 || lane.latestRTTMicros != 150_000 {
@@ -252,8 +262,16 @@ func TestSchedulerApplyMeasurementUpdatesRoutedFeedback(t *testing.T) {
 		}
 		result := make(chan error, 1)
 		f.scheduler.applyEvent(f.lanes, &f.preferred, schedulerEvent{
-			kind: schedulerReport, laneID: 2, generation: 1, result: result,
-			report: protocol.DeliveryReport{LaneID: 1, Generation: 1, PingID: 1, DelayMicros: 25_000},
+			kind:       schedulerReport,
+			laneID:     2,
+			generation: 1,
+			report: protocol.DeliveryReport{
+				LaneID:      1,
+				Generation:  1,
+				PingID:      1,
+				DelayMicros: 25_000,
+			},
+			result: result,
 		}, time.Now(), false)
 		if err := <-result; err != nil {
 			t.Fatal(err)
@@ -313,15 +331,21 @@ func newRTTWindowStoreLane(t *testing.T, limit int, propagation uint64) (*schedu
 	now := time.Unix(1, 0)
 	store := newTestStore(t, packetqueue.Limits{Packets: 4096, Bytes: limit}, func() time.Time { return now })
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
-	lane := &scheduledLane{registration: schedulerRegistration(1, 1, store), deliveryRate: defaultInitialRateBytesPerSecond}
-	lane.applyTiming(clockmap.Sample{LocalSendMicros: uint64(now.UnixMicro()) - propagation, LocalReceiveMicros: uint64(now.UnixMicro())}, false)
+	lane := &scheduledLane{
+		registration: schedulerRegistration(1, 1, store),
+		deliveryRate: defaultInitialRateBytesPerSecond,
+	}
+	lane.applyTiming(clockmap.Sample{
+		LocalSendMicros:    uint64(now.UnixMicro()) - propagation,
+		LocalReceiveMicros: uint64(now.UnixMicro()),
+	}, false)
 	return lane, &now
 }
 
 // runRTTWindowStorePhase feeds an ideal forward FIFO from real store credit and refills after each cumulative ACK.
 // Reports arrive one millisecond after parsing plus symmetric return propagation. A one-millisecond report interval is
-// supported by LaneConfig, and these 4096-byte frames serialize no faster than that interval in the tested paths.
-// This isolates delivery sampling and committed flight credit. It does not model ordinary Ping, proof epochs, TCP, or drops.
+// supported by LaneConfig, and these 4096-byte frames serialize no faster than that interval in the tested paths. This
+// isolates delivery sampling and committed flight credit. It does not model ordinary Ping, proof epochs, TCP, or drops.
 func runRTTWindowStorePhase(t *testing.T, lane *scheduledLane, now *time.Time, capacity, propagation uint64) int {
 	t.Helper()
 	store := lane.registration.Store
@@ -387,7 +411,8 @@ func runRTTWindowStorePhase(t *testing.T, lane *scheduledLane, now *time.Time, c
 			constrained++
 		}
 		progressed, err := lane.applyReport(protocol.DeliveryReport{
-			DataFrames: store.reportedPackets + 1, DelayMicros: 1000 + lane.minimumRTTMicros/2,
+			DataFrames:  store.reportedPackets + 1,
+			DelayMicros: 1000 + lane.minimumRTTMicros/2,
 		}, uint64(now.UnixMicro()), *now)
 		if err != nil || !progressed {
 			t.Fatalf("applyReport() = %t, %v", progressed, err)

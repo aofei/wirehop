@@ -12,10 +12,13 @@ import (
 const (
 	// Version is the current WireHop wire protocol version.
 	Version uint16 = 1
+
 	// maximumFrameHeaderSize bounds the packed type and content length through MaxFrameContentSize.
 	maximumFrameHeaderSize = 3
+
 	// MaxFrameContentSize is the largest valid type-specific frame content.
 	MaxFrameContentSize = maximumDataHeaderSize + MaxPacketSize
+
 	// MaxEncodedFrameSize is the largest valid frame including its common header.
 	MaxEncodedFrameSize = maximumFrameHeaderSize + MaxFrameContentSize
 )
@@ -23,8 +26,10 @@ const (
 var (
 	// ErrInvalidFrameType indicates an unknown or unset frame type.
 	ErrInvalidFrameType = errors.New("invalid frame type")
+
 	// ErrFrameTooLarge indicates a frame above the absolute protocol limit.
 	ErrFrameTooLarge = errors.New("frame too large")
+
 	// ErrTrailingFrameData indicates bytes remaining after a complete frame sequence.
 	ErrTrailingFrameData = errors.New("trailing frame data")
 )
@@ -36,27 +41,34 @@ type FrameType uint8
 const (
 	// FrameSessionCreated accepts a newly created session.
 	FrameSessionCreated FrameType = 1
+
 	// FrameLaneAccepted accepts a lane joined to an existing session.
 	FrameLaneAccepted FrameType = 2
 
 	// FrameData carries one WireGuard UDP datagram or fixed capacity padding.
 	FrameData FrameType = 3
+
 	// FrameDeliveryReport reports cumulative peer parsing progress.
 	FrameDeliveryReport FrameType = 4
 
 	// FrameClockSync updates the shared session clock mapping.
 	FrameClockSync FrameType = 5
+
 	// FramePing requests a lane timing response.
 	FramePing FrameType = 6
+
 	// FramePong responds to a lane timing request.
 	FramePong FrameType = 7
+
 	// FrameMeasurement coordinates one bounded session measurement on its target carrier.
 	FrameMeasurement FrameType = 8
 
 	// FrameLaneAbandon coordinates generation-specific connection abandonment.
 	FrameLaneAbandon FrameType = 9
+
 	// FrameSessionClose explicitly closes a session.
 	FrameSessionClose FrameType = 10
+
 	// FrameError reports an in-session protocol or policy error.
 	FrameError FrameType = 11
 )

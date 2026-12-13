@@ -604,12 +604,18 @@ func TestRemoteBatchReadErrorTriggersRefresh(t *testing.T) {
 			resolver := &mutableResolver{addresses: []netip.Addr{peerAddress.Addr()}}
 			ctx, cancel := context.WithCancel(context.Background())
 			remote := &Remote{
-				target:   targetpkg.MustParse("wg.example.com:" + strconv.Itoa(int(peerAddress.Port()))),
-				resolver: resolver, resolveTimeout: time.Second, refreshInterval: time.Nanosecond,
-				ctx: ctx, cancel: cancel, reads: make(chan remoteRead, 1),
-				recent: make(map[netip.AddrPort]time.Time), retained: make(map[netip.AddrPort]int),
-				handshakeRoutes: make(map[uint32]targetRoute), transportRoutes: make(map[uint32]targetRoute),
-				candidates: []netip.AddrPort{peerAddress},
+				target:          targetpkg.MustParse("wg.example.com:" + strconv.Itoa(int(peerAddress.Port()))),
+				resolver:        resolver,
+				resolveTimeout:  time.Second,
+				refreshInterval: time.Nanosecond,
+				ctx:             ctx,
+				cancel:          cancel,
+				reads:           make(chan remoteRead, 1),
+				candidates:      []netip.AddrPort{peerAddress},
+				recent:          make(map[netip.AddrPort]time.Time),
+				retained:        make(map[netip.AddrPort]int),
+				handshakeRoutes: make(map[uint32]targetRoute),
+				transportRoutes: make(map[uint32]targetRoute),
 			}
 			remote.sockets[0] = connection
 			remote.sockets[1] = fallback
@@ -757,8 +763,11 @@ func TestRemoteDestinationsPreservesConfirmedTarget(t *testing.T) {
 	first := netip.MustParseAddrPort("192.0.2.1:51820")
 	second := netip.MustParseAddrPort("192.0.2.2:51820")
 	remote := &Remote{
-		current: first, candidates: []netip.AddrPort{first, second}, retained: make(map[netip.AddrPort]int),
-		handshakeRoutes: make(map[uint32]targetRoute), transportRoutes: make(map[uint32]targetRoute),
+		candidates:      []netip.AddrPort{first, second},
+		retained:        make(map[netip.AddrPort]int),
+		current:         first,
+		handshakeRoutes: make(map[uint32]targetRoute),
+		transportRoutes: make(map[uint32]targetRoute),
 	}
 	now := time.Now()
 	firstTransport := wgpacket.Header{Kind: wgpacket.TransportData, ReceiverIndex: 11}
@@ -805,15 +814,15 @@ func TestRemoteReceiveBatch(t *testing.T) {
 	}
 	now := time.Now()
 	messages := []udpMessage{
-		{peer: first, payload: indexedWireGuardPacket(4, 32, 0, 1)},
-		{peer: first, payload: indexedWireGuardPacket(4, 48, 0, 2)},
-		{peer: first, payload: wireGuardPacket(4, 31)},
-		{peer: first, payload: indexedWireGuardPacket(1, 148, 11, 0)},
-		{peer: unknown, payload: indexedWireGuardPacket(4, 32, 0, 3)},
-		{peer: unknown, payload: indexedWireGuardPacket(2, 92, 13, 3)},
-		{peer: second, payload: indexedWireGuardPacket(4, 32, 0, 4)},
-		{peer: second, payload: indexedWireGuardPacket(2, 92, 12, 4)},
-		{peer: first, payload: indexedWireGuardPacket(4, 32, 0, 5)},
+		{payload: indexedWireGuardPacket(4, 32, 0, 1), peer: first},
+		{payload: indexedWireGuardPacket(4, 48, 0, 2), peer: first},
+		{payload: wireGuardPacket(4, 31), peer: first},
+		{payload: indexedWireGuardPacket(1, 148, 11, 0), peer: first},
+		{payload: indexedWireGuardPacket(4, 32, 0, 3), peer: unknown},
+		{payload: indexedWireGuardPacket(2, 92, 13, 3), peer: unknown},
+		{payload: indexedWireGuardPacket(4, 32, 0, 4), peer: second},
+		{payload: indexedWireGuardPacket(2, 92, 12, 4), peer: second},
+		{payload: indexedWireGuardPacket(4, 32, 0, 5), peer: first},
 	}
 	var read remoteRead
 	defer read.release()
@@ -874,8 +883,10 @@ func TestRemoteDestinationsRoutesCookies(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			peer := netip.MustParseAddrPort("192.0.2.1:51820")
 			remote := &Remote{
-				candidates: []netip.AddrPort{peer}, retained: make(map[netip.AddrPort]int),
-				handshakeRoutes: make(map[uint32]targetRoute), transportRoutes: make(map[uint32]targetRoute),
+				candidates:      []netip.AddrPort{peer},
+				retained:        make(map[netip.AddrPort]int),
+				handshakeRoutes: make(map[uint32]targetRoute),
+				transportRoutes: make(map[uint32]targetRoute),
 			}
 			now := time.Now()
 			remote.observeSourceLocked(peer, wgpacket.Header{Kind: kind, SenderIndex: 42}, now)
@@ -894,7 +905,8 @@ func TestRemoteRouteRetention(t *testing.T) {
 	first := netip.MustParseAddrPort("192.0.2.1:51820")
 	second := netip.MustParseAddrPort("192.0.2.2:51820")
 	remote := &Remote{
-		retained: make(map[netip.AddrPort]int), handshakeRoutes: make(map[uint32]targetRoute),
+		retained:        make(map[netip.AddrPort]int),
+		handshakeRoutes: make(map[uint32]targetRoute),
 		transportRoutes: make(map[uint32]targetRoute),
 	}
 	now := time.Now()
@@ -1021,8 +1033,16 @@ func TestReadCancellation(t *testing.T) {
 }
 
 func TestReadInterruptReusesContextRegistration(t *testing.T) {
-	first := &afterFuncContext{Context: context.Background(), done: make(chan struct{}), stopResult: false}
-	second := &afterFuncContext{Context: context.Background(), done: make(chan struct{}), stopResult: true}
+	first := &afterFuncContext{
+		Context:    context.Background(),
+		done:       make(chan struct{}),
+		stopResult: false,
+	}
+	second := &afterFuncContext{
+		Context:    context.Background(),
+		done:       make(chan struct{}),
+		stopResult: true,
+	}
 	conn := listenUDP(t)
 	var interrupt readInterrupt
 	if err := interrupt.prepare(first, conn); err != nil {
@@ -1074,15 +1094,21 @@ func TestEarlierDeadline(t *testing.T) {
 		{name: "MaximumOnly", context: context.Background(), maximum: maximum, expected: maximum},
 		{name: "NoDeadlines", context: context.Background()},
 		{
-			name: "EarlierContext", context: deadlineContext{deadline: maximum.Add(-time.Second)},
-			maximum: maximum, expected: maximum.Add(-time.Second),
+			name:     "EarlierContext",
+			context:  deadlineContext{deadline: maximum.Add(-time.Second)},
+			maximum:  maximum,
+			expected: maximum.Add(-time.Second),
 		},
 		{
-			name: "LaterContext", context: deadlineContext{deadline: maximum.Add(time.Second)},
-			maximum: maximum, expected: maximum,
+			name:     "LaterContext",
+			context:  deadlineContext{deadline: maximum.Add(time.Second)},
+			maximum:  maximum,
+			expected: maximum,
 		},
 		{
-			name: "ContextOnly", context: deadlineContext{deadline: maximum}, expected: maximum,
+			name:     "ContextOnly",
+			context:  deadlineContext{deadline: maximum},
+			expected: maximum,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

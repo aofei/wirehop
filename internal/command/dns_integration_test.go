@@ -140,12 +140,20 @@ func startDNSFallbackRelay(t *testing.T, ctx context.Context, scheme string, end
 		t.Fatal(err)
 	}
 	instance, err := server.New(server.Config{
-		Token: []byte("test-token"), Targets: targets, AuthenticationSkew: time.Minute,
-		HandshakeTimeout: defaultHandshakeTimeout, ReplayEntries: 16, MaxSessions: 4,
-		MaxLanesPerSession: 4, MaxPendingAdmissions: 4, ReconnectGrace: time.Second,
-		IngressLimits: packetqueue.Limits{Packets: 4, Bytes: 8192}, LaneLimits: packetqueue.Limits{Packets: 4, Bytes: 8192},
-		RetentionLimits: retention.Limits{Packets: 16, Bytes: 32 * 1024},
-		Deadlines:       relay.DeadlinePolicy{Control: time.Second, Transport: time.Second}, DeduplicationWindow: 16,
+		Token:                []byte("test-token"),
+		Targets:              targets,
+		AuthenticationSkew:   time.Minute,
+		HandshakeTimeout:     defaultHandshakeTimeout,
+		ReplayEntries:        16,
+		MaxSessions:          4,
+		MaxLanesPerSession:   4,
+		MaxPendingAdmissions: 4,
+		ReconnectGrace:       time.Second,
+		IngressLimits:        packetqueue.Limits{Packets: 4, Bytes: 8192},
+		LaneLimits:           packetqueue.Limits{Packets: 4, Bytes: 8192},
+		RetentionLimits:      retention.Limits{Packets: 16, Bytes: 32 * 1024},
+		Deadlines:            relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow:  16,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -184,11 +192,17 @@ func startDNSFallbackRelay(t *testing.T, ctx context.Context, scheme string, end
 		t.Fatal(err)
 	}
 	relayClient, err := client.Start(ctx, client.Config{
-		Lanes: []lanespec.Spec{spec}, Listen: netip.MustParseAddrPort("127.0.0.1:0"), Target: endpoint,
-		Token: []byte("test-token"), TLSConfig: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"},
-		HandshakeTimeout: defaultHandshakeTimeout, MaxLanes: 1,
-		IngressLimits: packetqueue.Limits{Packets: 4, Bytes: 8192}, LaneLimits: packetqueue.Limits{Packets: 4, Bytes: 8192},
-		Deadlines: relay.DeadlinePolicy{Control: time.Second, Transport: time.Second}, DeduplicationWindow: 16,
+		Lanes:               []lanespec.Spec{spec},
+		Listen:              netip.MustParseAddrPort("127.0.0.1:0"),
+		Target:              endpoint,
+		Token:               []byte("test-token"),
+		TLSConfig:           &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"},
+		HandshakeTimeout:    defaultHandshakeTimeout,
+		MaxLanes:            1,
+		IngressLimits:       packetqueue.Limits{Packets: 4, Bytes: 8192},
+		LaneLimits:          packetqueue.Limits{Packets: 4, Bytes: 8192},
+		Deadlines:           relay.DeadlinePolicy{Control: time.Second, Transport: time.Second},
+		DeduplicationWindow: 16,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -233,15 +247,23 @@ func serveTestDNS(t *testing.T, address string, respond bool, queries *atomic.In
 				return
 			}
 			response := dnsmessage.Message{
-				ID: request.ID, Response: true, Authoritative: true,
-				RecursionDesired: request.RecursionDesired, RecursionAvailable: true,
-				Questions: request.Questions,
+				ID:                 request.ID,
+				Response:           true,
+				Authoritative:      true,
+				RecursionDesired:   request.RecursionDesired,
+				RecursionAvailable: true,
+				Questions:          request.Questions,
 			}
 			for _, question := range request.Questions {
 				if question.Type == dnsmessage.TypeA {
 					response.Answers = append(response.Answers, dnsmessage.Resource{
-						Header: dnsmessage.ResourceHeader{Name: question.Name, Type: question.Type, Class: dnsmessage.ClassINET, TTL: 1},
-						Body:   &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
+						Header: dnsmessage.ResourceHeader{
+							Name:  question.Name,
+							Type:  question.Type,
+							Class: dnsmessage.ClassINET,
+							TTL:   1,
+						},
+						Body: &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
 					})
 				}
 			}

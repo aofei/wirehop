@@ -104,6 +104,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			})
 		}
 	})
+
 	t.Run("TimingBoundary", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
@@ -127,6 +128,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			t.Fatal("timing frame was followed by additional queued work")
 		}
 	})
+
 	t.Run("NoWaitAndSuccessfulCallback", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
@@ -141,6 +143,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			t.Fatalf("count=%d error=%v callback=%t", count, err, called)
 		}
 	})
+
 	t.Run("FailedWriteSuppressesCallbacks", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
@@ -159,12 +162,17 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			t.Fatalf("count=%d error=%v callbacks=%d", count, err, called)
 		}
 	})
+
 	t.Run("PartialCarrierWrite", func(t *testing.T) {
 		writer, reader := net.Pipe()
 		defer writer.Close()
 		defer reader.Close()
-		lane := &Lane{carrier: carrier.NewStreamConn(writer), clock: &testClock{now: 1000},
-			control: make(chan controlWrite, maximumConsecutiveControlFrames), writeTimeout: time.Second}
+		lane := &Lane{
+			carrier:      carrier.NewStreamConn(writer),
+			clock:        &testClock{now: 1000},
+			control:      make(chan controlWrite, maximumConsecutiveControlFrames),
+			writeTimeout: time.Second,
+		}
 		frame, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: protocol.LaneID(1), Generation: 1})
 		if err != nil {
 			t.Fatal(err)
@@ -199,6 +207,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			}
 		}
 	})
+
 	t.Run("Boundaries", func(t *testing.T) {
 		for _, boundary := range []protocol.FrameType{protocol.FramePing, protocol.FramePong, protocol.FrameMeasurement, protocol.FrameClockSync,
 			protocol.FrameSessionClose, protocol.FrameLaneAbandon, protocol.FrameError} {
@@ -226,6 +235,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			}
 		}
 	})
+
 	t.Run("QueueOrderAfterWrite", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
@@ -253,6 +263,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			}
 		}
 	})
+
 	t.Run("BuilderFailure", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())

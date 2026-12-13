@@ -41,9 +41,12 @@ func TestClientBootstrapSessionGone(t *testing.T) {
 			defer cancel()
 			reject := func(nonce protocol.Nonce) (protocol.ServerHello, error) {
 				response := protocol.ServerHello{
-					Result: protocol.ServerRejected, RequestNonce: nonce, ServerUnixSeconds: time.Now().Unix(),
-					ErrorCode: protocol.ErrorSessionNotFound, ErrorClass: protocol.ErrorSessionGone,
-					ErrorScope: protocol.ErrorScopeSession,
+					Result:            protocol.ServerRejected,
+					RequestNonce:      nonce,
+					ServerUnixSeconds: time.Now().Unix(),
+					ErrorCode:         protocol.ErrorSessionNotFound,
+					ErrorClass:        protocol.ErrorSessionGone,
+					ErrorScope:        protocol.ErrorScopeSession,
 				}
 				err := protocol.SignServerHello(&response, token)
 				return response, err
@@ -270,9 +273,9 @@ func testClientBypassesStalledAdmission(t *testing.T, scheme, failure string) {
 	clientConfig.Dialer = &net.Dialer{ControlContext: func(ctx context.Context, _, address string, _ syscall.RawConn) error {
 		if address == goodAddress {
 			select {
-			case <-started:
 			case <-ctx.Done():
 				return ctx.Err()
+			case <-started:
 			}
 			if goodAttempts.Add(1) == 1 && failure == "DNS" {
 				return &net.DNSError{Err: "no such host", Name: "relay.example.com", IsNotFound: true}
@@ -372,10 +375,10 @@ func TestClientConcurrentCandidatesRetainOneSession(t *testing.T) {
 			close(ready)
 		}
 		select {
-		case <-ready:
-			return []netip.Addr{address.Addr()}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-ready:
+			return []netip.Addr{address.Addr()}, nil
 		}
 	})
 	remote, err := server.New(config)

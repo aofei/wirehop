@@ -161,8 +161,11 @@ func newIngressProbeFixture(t *testing.T) *ingressProbeFixture {
 		ingress.Close()
 	})
 	return &ingressProbeFixture{
-		scheduler: scheduler, ingress: ingress, ctx: ctx,
-		beforeReport: make(chan func() error, 1), callbackErr: make(chan error, 1),
+		scheduler:    scheduler,
+		ingress:      ingress,
+		ctx:          ctx,
+		beforeReport: make(chan func() error, 1),
+		callbackErr:  make(chan error, 1),
 	}
 }
 
@@ -190,8 +193,10 @@ func (f *ingressProbeFixture) register(t *testing.T, id byte, limits packetqueue
 	f.stores[id-1] = store
 	registration := schedulerRegistration(id, id, store)
 	registration.InitialTiming = &clockmap.Sample{
-		LocalSendMicros: 1000, RemoteReceiveMicros: 1000,
-		RemoteSendMicros: 1000, LocalReceiveMicros: 1000 + uint64(id)*10_000,
+		LocalSendMicros:     1000,
+		RemoteReceiveMicros: 1000,
+		RemoteSendMicros:    1000,
+		LocalReceiveMicros:  1000 + uint64(id)*10_000,
 	}
 	if id == 1 {
 		registration.ValidatePingProgress = func(uint64) bool {
@@ -214,7 +219,11 @@ func (f *ingressProbeFixture) register(t *testing.T, id byte, limits packetqueue
 func (f *ingressProbeFixture) report(t *testing.T, packets uint64) {
 	t.Helper()
 	err := f.scheduler.ObserveDeliveryReport(f.ctx, protocol.LaneGeneration{LaneID: 1, Generation: 1},
-		protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: packets}, uint64(time.Now().UnixMicro()), make(chan error, 1))
+		protocol.DeliveryReport{
+			LaneID:     1,
+			Generation: 1,
+			DataFrames: packets,
+		}, uint64(time.Now().UnixMicro()), make(chan error, 1))
 	select {
 	case callbackErr := <-f.callbackErr:
 		t.Fatalf("report callback: %v", callbackErr)
@@ -236,6 +245,10 @@ func ingressProbeItem(kind wgpacket.Kind, size int, deadline time.Time) packetqu
 	if kind.Control() {
 		priority = packetqueue.PriorityControl
 	}
-	return packetqueue.Item[Packet]{Value: newPacket(datagram.Packet{Kind: kind, Payload: payload}),
-		Size: len(payload), Priority: priority, Deadline: deadline}
+	return packetqueue.Item[Packet]{
+		Value:    newPacket(datagram.Packet{Kind: kind, Payload: payload}),
+		Size:     len(payload),
+		Priority: priority,
+		Deadline: deadline,
+	}
 }

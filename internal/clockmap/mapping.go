@@ -9,6 +9,7 @@ import (
 var (
 	// ErrInvalidSample indicates an impossible four-timestamp clock sample.
 	ErrInvalidSample = errors.New("invalid clock sample")
+
 	// ErrTimestampOverflow indicates a timestamp outside safe signed arithmetic.
 	ErrTimestampOverflow = errors.New("timestamp overflow")
 )

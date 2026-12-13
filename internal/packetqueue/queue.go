@@ -12,14 +12,19 @@ import (
 var (
 	// ErrInvalidLimits indicates non-positive packet or byte limits.
 	ErrInvalidLimits = errors.New("invalid queue limits")
+
 	// ErrInvalidItem indicates a non-positive item size or missing deadline.
 	ErrInvalidItem = errors.New("invalid queue item")
+
 	// ErrFull indicates that accepting an item would exceed a queue limit.
 	ErrFull = errors.New("queue full")
+
 	// ErrExpired indicates an item already beyond its deadline.
 	ErrExpired = errors.New("item expired")
+
 	// ErrClosed indicates an operation on a closed queue.
 	ErrClosed = errors.New("queue closed")
+
 	// ErrEmpty indicates that a nonblocking dequeue found no unexpired item.
 	ErrEmpty = errors.New("queue empty")
 )
@@ -36,6 +41,7 @@ const maximumBatchReservationPackets = 16
 const (
 	// PriorityNormal carries ordinary WireGuard transport data.
 	PriorityNormal Priority = iota
+
 	// PriorityControl carries WireGuard handshake and cookie packets.
 	PriorityControl
 )
@@ -338,9 +344,9 @@ func (q *Queue[T]) PushBatch(items []Item[T]) (int, error) {
 	return written, nil
 }
 
-// pushReservedBatchLocked admits a bounded prefix of fresh normal items with one aggregate reservation.
-// The caller holds q.mu and has just admitted one item. A failed group attempt leaves scalar admission in charge of
-// partial prefixes, expiry reclamation, and control preemption.
+// pushReservedBatchLocked admits a bounded prefix of fresh normal items with one aggregate reservation. The caller
+// holds q.mu and has just admitted one item. A failed group attempt leaves scalar admission in charge of partial
+// prefixes, expiry reclamation, and control preemption.
 func (q *Queue[T]) pushReservedBatchLocked(items []Item[T], now time.Time) int {
 	remainingPackets, remainingBytes := q.budget.Remaining()
 	limit := min(len(items), maximumBatchReservationPackets, q.limits.Packets-q.packets, remainingPackets)

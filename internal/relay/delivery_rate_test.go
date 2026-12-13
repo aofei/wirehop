@@ -19,19 +19,31 @@ func TestTransmissionStoreDeliverySample(t *testing.T) {
 	now = time.UnixMicro(51_000)
 	sendDeliverySamplePacket(t, store, 2)
 	sample, stale, err := store.acknowledge(1, 101_000)
-	if err != nil || stale || sample != (deliverySample{applicationLimited: true, bytes: 4096, intervalMicros: 100_000}) {
+	if err != nil || stale || sample != (deliverySample{
+		bytes:              4096,
+		intervalMicros:     100_000,
+		applicationLimited: true,
+	}) {
 		t.Fatalf("first acknowledgement = %+v, stale %t, error %v", sample, stale, err)
 	}
 	now = time.UnixMicro(102_000)
 	sendDeliverySamplePacket(t, store, 3)
 	sample, stale, err = store.acknowledge(3, 152_000)
-	if err != nil || stale || sample != (deliverySample{applicationLimited: true, bytes: 2 * 4096, intervalMicros: 101_000}) {
+	if err != nil || stale || sample != (deliverySample{
+		bytes:              2 * 4096,
+		intervalMicros:     101_000,
+		applicationLimited: true,
+	}) {
 		t.Fatalf("send-limited sample = %+v, stale %t, error %v", sample, stale, err)
 	}
 	now = time.UnixMicro(2_000_000)
 	sendDeliverySamplePacket(t, store, 4)
 	sample, stale, err = store.acknowledge(4, 2_010_000)
-	if err != nil || stale || sample != (deliverySample{applicationLimited: true, bytes: 4096, intervalMicros: 10_000}) {
+	if err != nil || stale || sample != (deliverySample{
+		bytes:              4096,
+		intervalMicros:     10_000,
+		applicationLimited: true,
+	}) {
 		t.Fatalf("sample after idle = %+v, stale %t, error %v", sample, stale, err)
 	}
 }
@@ -67,7 +79,7 @@ func TestTransmissionStoreDeliverySamplePreservesProgress(t *testing.T) {
 			now = time.UnixMicro(112_000)
 			sendDeliverySamplePacket(t, store, 4)
 			sample, stale, err = store.acknowledge(4, 220_000)
-			want := deliverySample{applicationLimited: true, bytes: test.sampleSize, intervalMicros: 119_000}
+			want := deliverySample{bytes: test.sampleSize, intervalMicros: 119_000, applicationLimited: true}
 			if err != nil || stale || sample != want {
 				t.Fatalf("next valid report = %+v, stale %t, error %v, want %+v", sample, stale, err, want)
 			}
@@ -93,7 +105,7 @@ func TestTransmissionStoreDeliverySampleClockRange(t *testing.T) {
 			store := newDeliverySampleStore(t, &now)
 			sendDeliverySamplePacket(t, store, 1)
 			sample, stale, err := store.acknowledge(1, test.start+1000)
-			want := deliverySample{applicationLimited: true, bytes: 4096, intervalMicros: 1000}
+			want := deliverySample{bytes: 4096, intervalMicros: 1000, applicationLimited: true}
 			if err != nil || stale || sample != want {
 				t.Fatalf("clock sample = %+v, stale %t, error %v, want %+v", sample, stale, err, want)
 			}
@@ -129,7 +141,7 @@ func TestTransmissionStoreDeliverySampleMigratedPacket(t *testing.T) {
 			}
 			takeOneTransmission(t, destination)
 			sample, stale, err := destination.acknowledge(1, 12_000)
-			want := deliverySample{applicationLimited: test.wantLimited, bytes: 4096, intervalMicros: 1000}
+			want := deliverySample{bytes: 4096, intervalMicros: 1000, applicationLimited: test.wantLimited}
 			if err != nil || stale || sample != want {
 				t.Fatalf("migrated sample = %+v, stale %t, error %v, want %+v", sample, stale, err, want)
 			}

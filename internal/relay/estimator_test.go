@@ -21,8 +21,11 @@ func TestScheduledLaneReportIgnoresLaterQueuePressure(t *testing.T) {
 			now := time.UnixMicro(1000)
 			store := newDeliverySampleStore(t, &now)
 			lane := &scheduledLane{
-				registration: schedulerRegistration(1, 1, store),
-				deliveryRate: 1_000_000, rateObserved: true, rttMicros: 10_000, minimumRTTMicros: 10_000,
+				registration:     schedulerRegistration(1, 1, store),
+				rttMicros:        10_000,
+				minimumRTTMicros: 10_000,
+				deliveryRate:     1_000_000,
+				rateObserved:     true,
 			}
 			sendDeliverySamplePacket(t, store, 1)
 			now = now.Add(300 * time.Millisecond)
@@ -60,7 +63,7 @@ func TestScheduledLaneDeliveryRateAgesSamples(t *testing.T) {
 		{name: "LongRTTExpiredPeak", rtt: 1_000_000, elapsed: 4_000_000, want: 4096},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			lane := &scheduledLane{minimumRTTMicros: test.rtt, rttMicros: test.meanRTT}
+			lane := &scheduledLane{rttMicros: test.meanRTT, minimumRTTMicros: test.rtt}
 			lane.updateDeliveryRate(deliverySample{bytes: 100_000, intervalMicros: 10_000}, 1000)
 			lane.updateDeliveryRate(deliverySample{bytes: 4096, intervalMicros: 1_000_000}, 1000+test.elapsed)
 			if lane.deliveryRate != test.want {
@@ -75,13 +78,21 @@ func TestScheduledLaneApplicationLimitedSamplesPreserveHistory(t *testing.T) {
 	lane.updateDeliveryRate(deliverySample{bytes: 100_000, intervalMicros: 10_000}, 1000)
 	before := *lane
 	for index := range 20 {
-		lane.updateDeliveryRate(deliverySample{bytes: 4096, intervalMicros: 1_000_000, applicationLimited: true}, uint64(index+1)*1_000_000)
+		lane.updateDeliveryRate(deliverySample{
+			bytes:              4096,
+			intervalMicros:     1_000_000,
+			applicationLimited: true,
+		}, uint64(index+1)*1_000_000)
 	}
 	if lane.deliveryRate != before.deliveryRate || lane.rateHistory != before.rateHistory ||
 		lane.rateHistoryCount != before.rateHistoryCount || lane.rateHistoryNext != before.rateHistoryNext {
 		t.Fatal("application idleness changed the capacity estimate or evicted its history")
 	}
-	lane.updateDeliveryRate(deliverySample{bytes: 200_000, intervalMicros: 10_000, applicationLimited: true}, 21_000_000)
+	lane.updateDeliveryRate(deliverySample{
+		bytes:              200_000,
+		intervalMicros:     10_000,
+		applicationLimited: true,
+	}, 21_000_000)
 	if lane.deliveryRate != 20_000_000 {
 		t.Fatal("application-limited evidence of higher capacity was ignored")
 	}
@@ -141,9 +152,11 @@ func TestScheduledLanePartialBurstPreservesCapacity(t *testing.T) {
 			store.setDeliveryWindows(test.window, test.window, 0)
 			store.limits.Packets = test.packetCap
 			lane := &scheduledLane{
-				registration: schedulerRegistration(1, 1, store),
-				rttMicros:    400_000, minimumRTTMicros: 300_000,
-				timingReferenceRate: 1_000_000, timingReferenceRTT: 400_000,
+				registration:        schedulerRegistration(1, 1, store),
+				rttMicros:           400_000,
+				minimumRTTMicros:    300_000,
+				timingReferenceRate: 1_000_000,
+				timingReferenceRTT:  400_000,
 			}
 			lane.updateDeliveryRate(deliverySample{bytes: 100_000, intervalMicros: 100_000}, uint64(now.UnixMicro()))
 			refreshes := 0
@@ -210,9 +223,11 @@ func TestScheduledLaneTimingResumePreservesCapacity(t *testing.T) {
 			t.Cleanup(func() { releaseTransmissions(store.drain()) })
 			store.setDeliveryWindows(65_536, 65_536, 0)
 			lane := &scheduledLane{
-				registration: schedulerRegistration(1, 1, store),
-				rttMicros:    400_000, minimumRTTMicros: 300_000,
-				timingReferenceRate: 1_000_000, timingReferenceRTT: 400_000,
+				registration:        schedulerRegistration(1, 1, store),
+				rttMicros:           400_000,
+				minimumRTTMicros:    300_000,
+				timingReferenceRate: 1_000_000,
+				timingReferenceRTT:  400_000,
 			}
 			lane.updateDeliveryRate(deliverySample{bytes: 100_000, intervalMicros: 100_000}, uint64(now.UnixMicro()))
 			refreshes := 0
@@ -382,8 +397,9 @@ func TestScheduledLaneTimingPausePreservesCapacity(t *testing.T) {
 			store := newDeliverySampleStore(t, &now)
 			store.setDeliveryWindows(16_384, 16_384, 0)
 			lane := &scheduledLane{
-				registration: schedulerRegistration(1, 1, store),
-				rttMicros:    10_000, minimumRTTMicros: 10_000,
+				registration:     schedulerRegistration(1, 1, store),
+				rttMicros:        10_000,
+				minimumRTTMicros: 10_000,
 			}
 			if !tt.initial {
 				lane.updateDeliveryRate(deliverySample{bytes: 170_533, intervalMicros: 1_000_000}, 1_000_000)

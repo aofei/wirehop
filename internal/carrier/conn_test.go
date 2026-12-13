@@ -72,7 +72,9 @@ func TestStreamConn(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := protocol.Data{
-		PacketID: 1, DeadlineMicros: 1000, Payload: append([]byte{4, 0, 0, 0, 9}, make([]byte, 27)...),
+		PacketID:       1,
+		DeadlineMicros: 1000,
+		Payload:        append([]byte{4, 0, 0, 0, 9}, make([]byte, 27)...),
 	}
 	go func() { writeDone <- left.WriteDataBatch(context.Background(), []protocol.Data{data}) }()
 	frame, err := right.ReadFrame(context.Background())
@@ -253,7 +255,9 @@ func TestWriteDataBatchWithin(t *testing.T) {
 		rightStream.Close()
 	})
 	err := WriteDataBatchWithin(context.Background(), stream, []protocol.Data{{
-		PacketID: 1, DeadlineMicros: 1, Payload: append([]byte{4}, make([]byte, 31)...),
+		PacketID:       1,
+		DeadlineMicros: 1,
+		Payload:        append([]byte{4}, make([]byte, 31)...),
 	}}, time.Millisecond)
 	assertNetworkTimeout(t, err)
 }
@@ -272,9 +276,12 @@ func TestStreamConnAbort(t *testing.T) {
 		wrap func(net.Conn) net.Conn
 	}{
 		{name: "TCP", wrap: func(connection net.Conn) net.Conn { return connection }},
-		{name: "TLS", wrap: func(connection net.Conn) net.Conn {
-			return tls.Client(connection, &tls.Config{InsecureSkipVerify: true})
-		}},
+		{
+			name: "TLS",
+			wrap: func(connection net.Conn) net.Conn {
+				return tls.Client(connection, &tls.Config{InsecureSkipVerify: true})
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -393,7 +400,9 @@ func TestWebSocketConnBoundedWritesPreserveControlFrames(t *testing.T) {
 				defer connection.Close()
 				if tt.data {
 					err = WriteDataBatchWithin(ctx, connection, []protocol.Data{{
-						PacketID: 1, DeadlineMicros: 1, Payload: append([]byte{4}, make([]byte, 31)...),
+						PacketID:       1,
+						DeadlineMicros: 1,
+						Payload:        append([]byte{4}, make([]byte, 31)...),
 					}}, timeout)
 				} else {
 					err = WriteFramesWithin(ctx, connection, []protocol.Frame{{Type: protocol.FramePing}}, timeout)
@@ -481,8 +490,11 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 		defer connection.Close()
 		var data [2]protocol.Data
 		for index := range data {
-			data[index] = protocol.Data{PacketID: math.MaxUint64 - uint64(index), DeadlineMicros: math.MaxUint64 - math.MaxUint64%protocol.DeadlineResolutionMicros,
-				Payload: bytes.Repeat([]byte{byte(index + 1)}, protocol.MaxPacketSize)}
+			data[index] = protocol.Data{
+				PacketID:       math.MaxUint64 - uint64(index),
+				DeadlineMicros: math.MaxUint64 - math.MaxUint64%protocol.DeadlineResolutionMicros,
+				Payload:        bytes.Repeat([]byte{byte(index + 1)}, protocol.MaxPacketSize),
+			}
 		}
 		if WebSocketReadLimit != 131_108 {
 			t.Fatalf("message limit = %d, want 131108", WebSocketReadLimit)
@@ -526,7 +538,9 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 		}
 		defer connection.Close()
 		if err := connection.WriteDataBatch(ctx, []protocol.Data{{
-			PacketID: 1, DeadlineMicros: 100, Payload: make([]byte, protocol.MaxPacketSize),
+			PacketID:       1,
+			DeadlineMicros: 100,
+			Payload:        make([]byte, protocol.MaxPacketSize),
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -606,8 +620,9 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 		packets := make([]protocol.Data, 3)
 		for index := range packets {
 			packets[index] = protocol.Data{
-				PacketID: uint64(index + 1), DeadlineMicros: 100,
-				Payload: make([]byte, protocol.MaxPacketSize),
+				PacketID:       uint64(index + 1),
+				DeadlineMicros: 100,
+				Payload:        make([]byte, protocol.MaxPacketSize),
 			}
 		}
 		if err := connection.WriteDataBatch(ctx, packets); !errors.Is(err, ErrWebSocketMessageTooLarge) {
@@ -737,22 +752,44 @@ func TestWebSocketConnMessageBoundaries(t *testing.T) {
 		prefix      []protocol.Frame
 		want        error
 	}{
-		{name: "SplitFrame", messageType: websocket.MessageBinary, messages: [][]byte{encoded[:3], encoded[3:]},
-			want: protocol.ErrTrailingFrameData},
-		{name: "EmptyMessage", messageType: websocket.MessageBinary, messages: [][]byte{{}},
-			want: ErrInvalidWebSocketMessage},
-		{name: "TextMessage", messageType: websocket.MessageText, messages: [][]byte{encoded},
-			want: ErrInvalidWebSocketMessage},
-		{name: "TrailingPartialFrame", messageType: websocket.MessageBinary,
-			messages: [][]byte{append(append([]byte(nil), encoded...), 0x80)},
-			prefix:   frames,
-			want:     protocol.ErrTrailingFrameData},
-		{name: "NonminimalLength", messageType: websocket.MessageBinary,
-			messages: [][]byte{{0x05, 0x80, 0}}, want: protocol.ErrInvalidInteger},
-		{name: "ValidPrefixBeforeNonminimalLength", messageType: websocket.MessageBinary,
-			messages: [][]byte{append(append([]byte(nil), encoded...), 0x05, 0x80, 0)},
-			prefix:   frames,
-			want:     protocol.ErrInvalidInteger},
+		{
+			name:        "SplitFrame",
+			messageType: websocket.MessageBinary,
+			messages:    [][]byte{encoded[:3], encoded[3:]},
+			want:        protocol.ErrTrailingFrameData,
+		},
+		{
+			name:        "EmptyMessage",
+			messageType: websocket.MessageBinary,
+			messages:    [][]byte{{}},
+			want:        ErrInvalidWebSocketMessage,
+		},
+		{
+			name:        "TextMessage",
+			messageType: websocket.MessageText,
+			messages:    [][]byte{encoded},
+			want:        ErrInvalidWebSocketMessage,
+		},
+		{
+			name:        "TrailingPartialFrame",
+			messageType: websocket.MessageBinary,
+			messages:    [][]byte{append(append([]byte(nil), encoded...), 0x80)},
+			prefix:      frames,
+			want:        protocol.ErrTrailingFrameData,
+		},
+		{
+			name:        "NonminimalLength",
+			messageType: websocket.MessageBinary,
+			messages:    [][]byte{{0x05, 0x80, 0}},
+			want:        protocol.ErrInvalidInteger,
+		},
+		{
+			name:        "ValidPrefixBeforeNonminimalLength",
+			messageType: websocket.MessageBinary,
+			messages:    [][]byte{append(append([]byte(nil), encoded...), 0x05, 0x80, 0)},
+			prefix:      frames,
+			want:        protocol.ErrInvalidInteger,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -787,12 +824,12 @@ func TestWebSocketConnMessageBoundaries(t *testing.T) {
 				}
 			}
 			select {
+			case <-ctx.Done():
+				t.Fatalf("ReadFrame() did not reject the malformed message: %v", ctx.Err())
 			case err := <-result:
 				if !errors.Is(err, tt.want) {
 					t.Fatalf("ReadFrame() error = %v, want %v", err, tt.want)
 				}
-			case <-ctx.Done():
-				t.Fatalf("ReadFrame() did not reject the malformed message: %v", ctx.Err())
 			}
 		})
 	}

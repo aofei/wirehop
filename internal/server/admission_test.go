@@ -67,8 +67,12 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 					instance := newSessionTestServer(t, token, endpoint, time.Minute)
 					now := time.Now().Unix()
 					hello := protocol.ClientHello{
-						Mode: mode.mode, LaneID: 1, Generation: 1, PathGroupID: 1,
-						Nonce: protocol.Nonce{1}, UnixSeconds: now,
+						Mode:        mode.mode,
+						UnixSeconds: now,
+						Nonce:       protocol.Nonce{1},
+						LaneID:      1,
+						Generation:  1,
+						PathGroupID: 1,
 					}
 					key := token
 					class, scope := protocol.ErrorSessionRejected, protocol.ErrorScopeSession
@@ -138,8 +142,13 @@ func TestServerWebSocketRejectsInvalidAuthorization(t *testing.T) {
 	endpoint := target.MustParse("127.0.0.1:51820")
 	instance := newSessionTestServer(t, []byte("test-token"), endpoint, time.Minute)
 	hello := protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: endpoint, LaneID: 1, Generation: 1,
-		PathGroupID: 1, Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: time.Now().Unix(),
+		Nonce:       protocol.Nonce{1},
+		LaneID:      1,
+		Generation:  1,
+		PathGroupID: 1,
+		Target:      endpoint,
 	}
 	for _, tt := range []struct {
 		name   string
@@ -200,8 +209,13 @@ func TestServerCandidateRetention(t *testing.T) {
 							<-finished
 						}()
 						hello := protocol.ClientHello{
-							Mode: protocol.HelloCreate, Target: endpoint, LaneID: protocol.LaneID(1), Generation: 1,
-							PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
+							Mode:        protocol.HelloCreate,
+							UnixSeconds: time.Now().Unix(),
+							Nonce:       protocol.Nonce{1},
+							LaneID:      protocol.LaneID(1),
+							Generation:  1,
+							PathGroupID: protocol.PathGroupID(1),
+							Target:      endpoint,
 						}
 						if err := protocol.SignClientHello(&hello, []byte("test-token")); err != nil {
 							t.Fatal(err)
@@ -220,14 +234,20 @@ func TestServerCandidateRetention(t *testing.T) {
 						defer httpServer.Close()
 						defer cancel()
 						headers, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-							Mode: protocol.HelloCreate, Target: endpoint, LaneID: protocol.LaneID(1), Generation: 1,
-							PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
+							Mode:        protocol.HelloCreate,
+							UnixSeconds: time.Now().Unix(),
+							Nonce:       protocol.Nonce{1},
+							LaneID:      protocol.LaneID(1),
+							Generation:  1,
+							PathGroupID: protocol.PathGroupID(1),
+							Target:      endpoint,
 						}, []byte("test-token"))
 						if err != nil {
 							t.Fatal(err)
 						}
 						stream, _, err := carrier.DialWebSocket(parent, httpServer.URL+"/_wirehop", &websocket.DialOptions{
-							HTTPHeader: headers, Subprotocols: []string{wsheader.Subprotocol},
+							HTTPHeader:   headers,
+							Subprotocols: []string{wsheader.Subprotocol},
 						})
 						if err != nil {
 							t.Fatal(err)
@@ -332,8 +352,13 @@ func TestServerPreparationCancellation(t *testing.T) {
 					instance.serveConnection(parent, connection, func() { t.Error("unexpected admission") })
 				}()
 				hello := protocol.ClientHello{
-					Mode: protocol.HelloCreate, Target: endpoint, LaneID: protocol.LaneID(1), Generation: 1,
-					PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
+					Mode:        protocol.HelloCreate,
+					UnixSeconds: time.Now().Unix(),
+					Nonce:       protocol.Nonce{1},
+					LaneID:      protocol.LaneID(1),
+					Generation:  1,
+					PathGroupID: protocol.PathGroupID(1),
+					Target:      endpoint,
 				}
 				if err := protocol.SignClientHello(&hello, []byte("test-token")); err != nil {
 					t.Fatal(err)
@@ -363,8 +388,13 @@ func TestServerPreparationCancellation(t *testing.T) {
 					t.Fatal(err)
 				}
 				request.Header, err = wsheader.Headers("/_wirehop", protocol.ClientHello{
-					Mode: protocol.HelloCreate, Target: endpoint, LaneID: protocol.LaneID(1), Generation: 1,
-					PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
+					Mode:        protocol.HelloCreate,
+					UnixSeconds: time.Now().Unix(),
+					Nonce:       protocol.Nonce{1},
+					LaneID:      protocol.LaneID(1),
+					Generation:  1,
+					PathGroupID: protocol.PathGroupID(1),
+					Target:      endpoint,
 				}, []byte("test-token"))
 				if err != nil {
 					t.Fatal(err)
@@ -434,11 +464,17 @@ func TestCreationDeadlineRequiresAuthorization(t *testing.T) {
 					instance.config.Resolver = resolver
 					var deadline time.Time
 					started := time.Now()
+					requestedTarget := target.MustParse(test.target)
+					hello := protocol.ClientHello{
+						Mode:        protocol.HelloCreate,
+						UnixSeconds: time.Now().Unix(),
+						Nonce:       protocol.Nonce{1},
+						LaneID:      protocol.LaneID(1),
+						Generation:  1,
+						PathGroupID: protocol.PathGroupID(1),
+						Target:      requestedTarget,
+					}
 					if transport == "Raw" {
-						hello := protocol.ClientHello{
-							Mode: protocol.HelloCreate, Target: target.MustParse(test.target), LaneID: protocol.LaneID(1),
-							Generation: 1, PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
-						}
 						if err := protocol.SignClientHello(&hello, []byte(test.token)); err != nil {
 							t.Fatal(err)
 						}
@@ -449,10 +485,7 @@ func TestCreationDeadlineRequiresAuthorization(t *testing.T) {
 						instance.serveRawCreate(t.Context(), connection, hello, 0, func() { t.Error("unexpected admission") })
 						deadline = connection.deadline
 					} else {
-						headers, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-							Mode: protocol.HelloCreate, Target: target.MustParse(test.target), LaneID: protocol.LaneID(1),
-							Generation: 1, PathGroupID: protocol.PathGroupID(1), Nonce: protocol.Nonce{1}, UnixSeconds: time.Now().Unix(),
-						}, []byte(test.token))
+						headers, err := wsheader.Headers("/_wirehop", hello, []byte(test.token))
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -482,15 +515,25 @@ func TestServerWebSocketAdmissionRejectsMalformedHello(t *testing.T) {
 	now := time.Now().Unix()
 	endpoint := target.MustParse("wg.example.com:51820")
 	creation, err := wsheader.Headers("/_wirehop", protocol.ClientHello{
-		Mode: protocol.HelloCreate, Target: endpoint, LaneID: 1, Generation: 1, PathGroupID: 1,
-		Nonce: protocol.Nonce{1}, UnixSeconds: now,
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: now,
+		Nonce:       protocol.Nonce{1},
+		LaneID:      1,
+		Generation:  1,
+		PathGroupID: 1,
+		Target:      endpoint,
 	}, []byte("test-token"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	join := protocol.ClientHello{
-		Mode: protocol.HelloJoin, SessionID: protocol.SessionID{1}, LaneID: 1,
-		Generation: 1, PathGroupID: 1, Nonce: protocol.Nonce{1}, UnixSeconds: now,
+		Mode:        protocol.HelloJoin,
+		UnixSeconds: now,
+		Nonce:       protocol.Nonce{1},
+		LaneID:      1,
+		Generation:  1,
+		PathGroupID: 1,
+		SessionID:   protocol.SessionID{1},
 	}
 	joining, err := wsheader.Headers("/_wirehop", join, []byte{1})
 	if err != nil {

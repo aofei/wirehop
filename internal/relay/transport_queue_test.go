@@ -47,8 +47,9 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			packetqueue.Limits{Packets: 65536, Bytes: 32 << 20})
 		now := time.Unix(100, 0)
 		control := transportQueueControl{
-			lane:       protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
-			aboveSince: now.Add(-2 * time.Second), lastDequeue: now.Add(-time.Millisecond),
+			lane:        protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
+			aboveSince:  now.Add(-2 * time.Second),
+			lastDequeue: now.Add(-time.Millisecond),
 		}
 		if control.drop(now, uint64(now.Add(-25*time.Millisecond).UnixMicro()), backlog(2<<20), 1500, lane) ||
 			!control.aboveSince.IsZero() {
@@ -109,16 +110,52 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		interval time.Duration
 		backlog  int
 	}{
-		{name: "ShortPath", rtt: 10_000, rate: 1_250_000, frame: 1500, age: 50 * time.Millisecond,
-			interval: 140 * time.Millisecond, backlog: 64 * 1024},
-		{name: "HighRTT", rtt: 1_200_000, rate: 2_500_000, frame: 1500, age: 2 * time.Second,
-			interval: 4900 * time.Millisecond, backlog: 64 * 1024},
-		{name: "RecentDelayIncrease", rtt: 10_000, latest: 1_200_000, rate: 2_500_000, frame: 1500,
-			age: 50 * time.Millisecond, interval: 2400 * time.Millisecond, backlog: 64 * 1024},
-		{name: "Slow32Kbit", rtt: 10_000, rate: 4000, frame: 1500, age: time.Second,
-			interval: 1500 * time.Millisecond, backlog: 64 * 1024},
-		{name: "JumboSerialization", rtt: 10_000, rate: 4000, frame: 64_000, age: 40 * time.Second,
-			interval: 64 * time.Second, backlog: 128 * 1024},
+		{
+			name:     "ShortPath",
+			rtt:      10_000,
+			rate:     1_250_000,
+			frame:    1500,
+			age:      50 * time.Millisecond,
+			interval: 140 * time.Millisecond,
+			backlog:  64 * 1024,
+		},
+		{
+			name:     "HighRTT",
+			rtt:      1_200_000,
+			rate:     2_500_000,
+			frame:    1500,
+			age:      2 * time.Second,
+			interval: 4900 * time.Millisecond,
+			backlog:  64 * 1024,
+		},
+		{
+			name:     "RecentDelayIncrease",
+			rtt:      10_000,
+			latest:   1_200_000,
+			rate:     2_500_000,
+			frame:    1500,
+			age:      50 * time.Millisecond,
+			interval: 2400 * time.Millisecond,
+			backlog:  64 * 1024,
+		},
+		{
+			name:     "Slow32Kbit",
+			rtt:      10_000,
+			rate:     4000,
+			frame:    1500,
+			age:      time.Second,
+			interval: 1500 * time.Millisecond,
+			backlog:  64 * 1024,
+		},
+		{
+			name:     "JumboSerialization",
+			rtt:      10_000,
+			rate:     4000,
+			frame:    64_000,
+			age:      40 * time.Second,
+			interval: 64 * time.Second,
+			backlog:  128 * 1024,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := schedulerLane(t, 1, 1, tt.rtt, tt.rate)
@@ -222,12 +259,21 @@ func TestSchedulerScheduleTransportQueue(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { releaseTransmissions(store.drain()) }()
-			lane := &scheduledLane{registration: schedulerRegistration(1, 1, store), rttMicros: 10_000,
-				deliveryRate: 1_250_000, rateObserved: true}
-			scheduler := Scheduler{ingress: queue, packetID: 7, transportQueue: transportQueueControl{
-				lane:       protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
-				aboveSince: now.Add(-140 * time.Millisecond), lastDequeue: now.Add(-time.Millisecond),
-			}}
+			lane := &scheduledLane{
+				registration: schedulerRegistration(1, 1, store),
+				rttMicros:    10_000,
+				deliveryRate: 1_250_000,
+				rateObserved: true,
+			}
+			scheduler := Scheduler{
+				ingress:  queue,
+				packetID: 7,
+				transportQueue: transportQueueControl{
+					lane:        protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
+					aboveSince:  now.Add(-140 * time.Millisecond),
+					lastDequeue: now.Add(-time.Millisecond),
+				},
+			}
 			kind, size := wgpacket.TransportData, 1400
 			preferred := protocol.LaneID(1)
 			switch scenario {
@@ -292,17 +338,30 @@ func TestSchedulerUpdateMeasurementDrainResetsCongestion(t *testing.T) {
 	now := time.Now()
 	lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
 	lane.registration.Store.now = func() time.Time { return now }
-	drain := &measurementDrain{ctx: t.Context(), target: protocol.LaneGeneration{
-		LaneID: 1, Generation: lane.registration.Generation,
-	}, ready: make(chan struct{})}
+	drain := &measurementDrain{
+		ctx: t.Context(),
+		target: protocol.LaneGeneration{
+			LaneID:     1,
+			Generation: lane.registration.Generation,
+		},
+		ready: make(chan struct{}),
+	}
 	ingress, err := packetqueue.New[Packet](packetqueue.Limits{Packets: 8, Bytes: 8192})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ingress.Close()
-	scheduler := Scheduler{input: &Ingress{queue: ingress}, ingress: ingress, measurementDrain: drain, transportQueue: transportQueueControl{
-		aboveSince: now.Add(-time.Second), dropNext: now, dropping: true, count: 100,
-	}}
+	scheduler := Scheduler{
+		input:   &Ingress{queue: ingress},
+		ingress: ingress,
+		transportQueue: transportQueueControl{
+			aboveSince: now.Add(-time.Second),
+			dropNext:   now,
+			count:      100,
+			dropping:   true,
+		},
+		measurementDrain: drain,
+	}
 	scheduler.updateMeasurementDrain(map[protocol.LaneID]*scheduledLane{1: lane}, false)
 	if scheduler.measurementTimer != nil {
 		scheduler.measurementTimer.Stop()

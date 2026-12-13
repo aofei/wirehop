@@ -71,17 +71,23 @@ func BenchmarkSchedulerRouteReport(b *testing.B) {
 			for index := range tt.lanes {
 				store := newTestStore(b, packetqueue.Limits{Packets: 256, Bytes: 2 * 1024 * 1024}, time.Now)
 				laneID := protocol.LaneID(index + 1)
-				lanes[laneID] = &scheduledLane{registration: LaneRegistration{
-					LaneID: laneID, Generation: 1, Store: store,
-					SendDeliveryReport: func(_ protocol.DeliveryReport, _ time.Time, onSent func()) bool {
-						if tt.rejectAll || tt.rejectBest && int(laneID) == tt.lanes {
-							return false
-						}
-						callbacks[callbackCount] = onSent
-						callbackCount++
-						return true
+				lanes[laneID] = &scheduledLane{
+					registration: LaneRegistration{
+						LaneID:     laneID,
+						Generation: 1,
+						Store:      store,
+						SendDeliveryReport: func(_ protocol.DeliveryReport, _ time.Time, onSent func()) bool {
+							if tt.rejectAll || tt.rejectBest && int(laneID) == tt.lanes {
+								return false
+							}
+							callbacks[callbackCount] = onSent
+							callbackCount++
+							return true
+						},
 					},
-				}, rttMicros: uint64(tt.lanes-index) * 2000, deliveryRate: defaultInitialRateBytesPerSecond}
+					rttMicros:    uint64(tt.lanes-index) * 2000,
+					deliveryRate: defaultInitialRateBytesPerSecond,
+				}
 			}
 			scheduler := new(Scheduler)
 			report := protocol.DeliveryReport{LaneID: 1, Generation: 1}
@@ -132,7 +138,8 @@ func BenchmarkSchedulerFillTransportProbe(b *testing.B) {
 				b.Cleanup(func() { releaseTransmissions(store.drain()) })
 				if !tt.fresh {
 					if err := store.pushAt(retainedTransmission{
-						deadlineMicros: uint64(now.Add(time.Hour).UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]},
+						deadlineMicros: uint64(now.Add(time.Hour).UnixMicro()),
+						packet:         datagram.Packet{Payload: probePadding[:]},
 					}, now); err != nil {
 						b.Fatal(err)
 					}
@@ -140,9 +147,13 @@ func BenchmarkSchedulerFillTransportProbe(b *testing.B) {
 				laneID := protocol.LaneID(index + 1)
 				lanes[laneID] = &scheduledLane{
 					registration: LaneRegistration{
-						LaneID: laneID, Generation: 1, PathGroupID: protocol.PathGroupID(index%tt.groups + 1), Store: store,
+						LaneID:      laneID,
+						Generation:  1,
+						PathGroupID: protocol.PathGroupID(index%tt.groups + 1),
+						Store:       store,
 					},
-					rttMicros: uint64(10_000 + index*1000), deliveryRate: defaultInitialRateBytesPerSecond,
+					rttMicros:    uint64(10_000 + index*1000),
+					deliveryRate: defaultInitialRateBytesPerSecond,
 				}
 			}
 			var scheduler Scheduler
@@ -188,15 +199,28 @@ func BenchmarkSchedulerApplyEvent(b *testing.B) {
 			b.Cleanup(func() { releaseTransmissions(store.drain()) })
 			laneID := protocol.LaneID(1)
 			lanes := map[protocol.LaneID]*scheduledLane{
-				laneID: {registration: LaneRegistration{
-					LaneID: laneID, Generation: 1, Store: store, ValidatePingProgress: func(uint64) bool { return true },
-				}, deliveryRate: defaultInitialRateBytesPerSecond},
+				laneID: {
+					registration: LaneRegistration{
+						LaneID:               laneID,
+						Generation:           1,
+						Store:                store,
+						ValidatePingProgress: func(uint64) bool { return true },
+					},
+					deliveryRate: defaultInitialRateBytesPerSecond,
+				},
 			}
 			event := schedulerEvent{
-				kind: kind, laneID: laneID, generation: 1, result: make(chan error, 1),
-				report: protocol.DeliveryReport{LaneID: laneID, Generation: 1},
-				timing: clockmap.Sample{LocalSendMicros: 1, RemoteReceiveMicros: 2,
-					RemoteSendMicros: 2, LocalReceiveMicros: 3},
+				kind:       kind,
+				laneID:     laneID,
+				generation: 1,
+				report:     protocol.DeliveryReport{LaneID: laneID, Generation: 1},
+				timing: clockmap.Sample{
+					LocalSendMicros:     1,
+					RemoteReceiveMicros: 2,
+					RemoteSendMicros:    2,
+					LocalReceiveMicros:  3,
+				},
+				result: make(chan error, 1),
 			}
 			scheduler := new(Scheduler)
 			preferred := laneID
@@ -271,9 +295,12 @@ func BenchmarkSelectCandidates(b *testing.B) {
 		}
 		lanes[laneID] = &scheduledLane{
 			registration: LaneRegistration{
-				LaneID: laneID, PathGroupID: protocol.PathGroupID(byte(index/2 + 1)), Store: store,
+				LaneID:      laneID,
+				PathGroupID: protocol.PathGroupID(byte(index/2 + 1)),
+				Store:       store,
 			},
-			rttMicros: uint64(10_000 + index*250), deliveryRate: 10_000_000,
+			rttMicros:    uint64(10_000 + index*250),
+			deliveryRate: 10_000_000,
 		}
 	}
 	b.Run("TimelyTransport", func(b *testing.B) {
@@ -283,6 +310,7 @@ func BenchmarkSelectCandidates(b *testing.B) {
 			benchmarkCandidateSink = selected.lanes[0].score(1500)
 		}
 	})
+
 	b.Run("Control", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
@@ -438,8 +466,15 @@ func benchmarkTransportLanes(b *testing.B, count int, now time.Time) map[protoco
 		b.Cleanup(func() { releaseTransmissions(store.drain()) })
 		laneID := protocol.LaneID(index + 1)
 		lanes[laneID] = &scheduledLane{
-			registration: LaneRegistration{LaneID: laneID, Generation: 1, PathGroupID: protocol.PathGroupID(index + 1), Store: store},
-			rttMicros:    uint64(10_000 + index*1000), deliveryRate: 10_000_000, rateObserved: true,
+			registration: LaneRegistration{
+				LaneID:      laneID,
+				Generation:  1,
+				PathGroupID: protocol.PathGroupID(index + 1),
+				Store:       store,
+			},
+			rttMicros:    uint64(10_000 + index*1000),
+			deliveryRate: 10_000_000,
+			rateObserved: true,
 		}
 	}
 	return lanes
@@ -556,7 +591,9 @@ func BenchmarkTransmissionDequeFeedbackWindow(b *testing.B) {
 
 func BenchmarkReceiverDeliverOne(b *testing.B) {
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: benchmarkEndpoint{}, Clock: &testClock{now: 1}, DeduplicationSize: 1_048_576,
+		Endpoint:          benchmarkEndpoint{},
+		Clock:             &testClock{now: 1},
+		DeduplicationSize: 1_048_576,
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -587,7 +624,9 @@ func BenchmarkReceiverDeliverBatch(b *testing.B) {
 	} {
 		b.Run(tt.name, func(b *testing.B) {
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: benchmarkBatchEndpoint{}, Clock: &testClock{now: 1}, DeduplicationSize: 1_048_576,
+				Endpoint:          benchmarkBatchEndpoint{},
+				Clock:             &testClock{now: 1},
+				DeduplicationSize: 1_048_576,
 			})
 			if err != nil {
 				b.Fatal(err)
@@ -595,7 +634,11 @@ func BenchmarkReceiverDeliverBatch(b *testing.B) {
 			var batch [datagram.MaximumBatchSize]protocol.Data
 			payload := relayWireGuardPacket(wgpacket.TransportData)
 			for index := range tt.count {
-				batch[index] = protocol.Data{PacketID: uint64(index + 1), DeadlineMicros: 1_000_000, Payload: payload}
+				batch[index] = protocol.Data{
+					PacketID:       uint64(index + 1),
+					DeadlineMicros: 1_000_000,
+					Payload:        payload,
+				}
 			}
 			if tt.duplicate {
 				if err := receiver.deliverBatch(context.Background(), batch[:tt.count]); err != nil {
@@ -637,7 +680,9 @@ func BenchmarkReceiverDeliverBatchProtocolClock(b *testing.B) {
 		b.Run(tt.name, func(b *testing.B) {
 			clock := monotime.New()
 			receiver, err := NewReceiver(ReceiverConfig{
-				Endpoint: benchmarkBatchEndpoint{}, Clock: clock, DeduplicationSize: windowSize,
+				Endpoint:          benchmarkBatchEndpoint{},
+				Clock:             clock,
+				DeduplicationSize: windowSize,
 			})
 			if err != nil {
 				b.Fatal(err)
@@ -650,7 +695,9 @@ func BenchmarkReceiverDeliverBatchProtocolClock(b *testing.B) {
 			deadline := clock.NowMicros() + uint64(time.Second/time.Microsecond)
 			for index := range tt.count {
 				data[index] = protocol.Data{
-					PacketID: uint64(windowSize + index + 1), DeadlineMicros: deadline, Payload: payload,
+					PacketID:       uint64(windowSize + index + 1),
+					DeadlineMicros: deadline,
+					Payload:        payload,
 				}
 				if tt.reordered {
 					data[index].PacketID = uint64(windowSize + tt.count - index)
@@ -715,8 +762,12 @@ func BenchmarkLaneWriteControlBatch(b *testing.B) {
 		count int
 	}{{name: "Single", count: 1}, {name: "Eight", count: 8}} {
 		b.Run(tt.name, func(b *testing.B) {
-			lane := &Lane{carrier: carrier.NewStreamConn(benchmarkStreamSink{}), clock: &testClock{now: 1000},
-				control: make(chan controlWrite, maximumConsecutiveControlFrames), writeTimeout: time.Second}
+			lane := &Lane{
+				carrier:      carrier.NewStreamConn(benchmarkStreamSink{}),
+				clock:        &testClock{now: 1000},
+				control:      make(chan controlWrite, maximumConsecutiveControlFrames),
+				writeTimeout: time.Second,
+			}
 			frame := protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 1200)}
 			request := controlWrite{build: func(uint64) (protocol.Frame, error) { return frame, nil }}
 			ctx := context.Background()

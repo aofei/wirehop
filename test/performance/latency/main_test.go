@@ -29,16 +29,28 @@ func TestOptionsValidate(t *testing.T) {
 		{name: "ZeroInterval", change: func(c *options) { c.interval = 0 }, wantErr: true},
 		{name: "NegativeDrain", change: func(c *options) { c.drain = -1 }, wantErr: true},
 		{name: "NoDrain", change: func(c *options) { c.drain = 0 }},
-		{name: "MaximumCount", change: func(c *options) {
-			c.duration, c.interval = maximumProbes*time.Nanosecond, time.Nanosecond
-		}},
-		{name: "ExcessiveCount", change: func(c *options) {
-			c.duration, c.interval = (maximumProbes+1)*time.Nanosecond, time.Nanosecond
-		}, wantErr: true},
+		{
+			name: "MaximumCount",
+			change: func(c *options) {
+				c.duration, c.interval = maximumProbes*time.Nanosecond, time.Nanosecond
+			},
+		},
+		{
+			name: "ExcessiveCount",
+			change: func(c *options) {
+				c.duration, c.interval = (maximumProbes+1)*time.Nanosecond, time.Nanosecond
+			},
+			wantErr: true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			config := options{target: "127.0.0.1:9000", size: 64, duration: 20 * time.Second,
-				interval: 10 * time.Millisecond, drain: 2 * time.Second}
+			config := options{
+				target:   "127.0.0.1:9000",
+				size:     64,
+				duration: 20 * time.Second,
+				interval: 10 * time.Millisecond,
+				drain:    2 * time.Second,
+			}
 			if tt.change != nil {
 				tt.change(&config)
 			}
@@ -76,8 +88,12 @@ func TestServe(t *testing.T) {
 
 func TestProbe(t *testing.T) {
 	testCanceledDNS(t, func(ctx context.Context) error {
-		_, err := probe(ctx, options{target: "canceled-preparation.invalid:9000", size: 64,
-			duration: time.Second, interval: 10 * time.Millisecond})
+		_, err := probe(ctx, options{
+			target:   "canceled-preparation.invalid:9000",
+			size:     64,
+			duration: time.Second,
+			interval: 10 * time.Millisecond,
+		})
 		return err
 	}, true)
 	for _, tt := range []struct {
@@ -111,8 +127,13 @@ func TestProbe(t *testing.T) {
 					}
 				}
 			}()
-			measured, err := probe(t.Context(), options{target: connection.LocalAddr().String(), size: 64,
-				duration: 50 * time.Millisecond, interval: 5 * time.Millisecond, drain: time.Second})
+			measured, err := probe(t.Context(), options{
+				target:   connection.LocalAddr().String(),
+				size:     64,
+				duration: 50 * time.Millisecond,
+				interval: 5 * time.Millisecond,
+				drain:    time.Second,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,15 +159,18 @@ func testCanceledDNS(t *testing.T, run func(context.Context) error, wantCanceled
 			finished := make(chan struct{})
 			var once sync.Once
 			original := net.DefaultResolver
-			net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				once.Do(func() { close(started) })
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-release:
-					return nil, context.Canceled
-				}
-			}}
+			net.DefaultResolver = &net.Resolver{
+				PreferGo: true,
+				Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					once.Do(func() { close(started) })
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-release:
+						return nil, context.Canceled
+					}
+				},
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(func() {
 				cancel()
@@ -191,8 +215,12 @@ func testCanceledDNS(t *testing.T, run func(context.Context) error, wantCanceled
 }
 
 func TestReplyTrackerRecord(t *testing.T) {
-	tracker := replyTracker{size: 24, sentAt: make([]atomic.Int64, 5),
-		seen: make([]bool, 5), rtts: make([]time.Duration, 5)}
+	tracker := replyTracker{
+		size:   24,
+		sentAt: make([]atomic.Int64, 5),
+		seen:   make([]bool, 5),
+		rtts:   make([]time.Duration, 5),
+	}
 	for sequence := 1; sequence <= 3; sequence++ {
 		tracker.sentAt[sequence].Store(int64(sequence)*int64(10*time.Millisecond) + 1)
 	}
@@ -212,7 +240,12 @@ func TestReplyTrackerRecord(t *testing.T) {
 	if tracker.rtts[1] != 70*time.Millisecond || tracker.rtts[3] != 30*time.Millisecond {
 		t.Fatalf("local RTT samples = %v", tracker.rtts)
 	}
-	config := options{size: 24, duration: 40 * time.Millisecond, interval: 10 * time.Millisecond, drain: time.Second}
+	config := options{
+		size:     24,
+		duration: 40 * time.Millisecond,
+		interval: 10 * time.Millisecond,
+		drain:    time.Second,
+	}
 	measured := tracker.summarize(3, config, 42*time.Millisecond, 1030*time.Millisecond)
 	if measured.Sent != 3 || measured.Received != 2 || measured.Lost != 1 || measured.Duplicates != 1 || measured.Unexpected != 5 {
 		t.Fatalf("result accounting = %+v", measured)
@@ -227,8 +260,12 @@ func TestReplyTrackerRecord(t *testing.T) {
 
 func TestReplyTrackerSummarize(t *testing.T) {
 	t.Run("ReplyBeforeSendTimestamp", func(t *testing.T) {
-		tracker := replyTracker{size: 16, sentAt: make([]atomic.Int64, 2),
-			seen: make([]bool, 2), rtts: make([]time.Duration, 2)}
+		tracker := replyTracker{
+			size:   16,
+			sentAt: make([]atomic.Int64, 2),
+			seen:   make([]bool, 2),
+			rtts:   make([]time.Duration, 2),
+		}
 		tracker.sentAt[1].Store(int64(10*time.Millisecond) + 1)
 		tracker.record(testProbe(16, 1), 9*time.Millisecond)
 		if tracker.seen[1] || tracker.received != 0 || tracker.unexpected != 1 {
@@ -259,7 +296,11 @@ func TestReplyTrackerSummarize(t *testing.T) {
 	})
 
 	t.Run("NoReplies", func(t *testing.T) {
-		tracker := replyTracker{sentAt: make([]atomic.Int64, 2), seen: make([]bool, 2), rtts: make([]time.Duration, 2)}
+		tracker := replyTracker{
+			sentAt: make([]atomic.Int64, 2),
+			seen:   make([]bool, 2),
+			rtts:   make([]time.Duration, 2),
+		}
 		measured := tracker.summarize(1, options{}, 0, time.Second)
 		if measured.Sent != 1 || measured.Received != 0 || measured.Lost != 1 || measured.P99RTTMillis != 0 {
 			t.Fatalf("empty measurement = %+v", measured)
@@ -267,8 +308,12 @@ func TestReplyTrackerSummarize(t *testing.T) {
 	})
 
 	t.Run("UncommittedSend", func(t *testing.T) {
-		tracker := replyTracker{size: 16, sentAt: make([]atomic.Int64, 3),
-			seen: make([]bool, 3), rtts: make([]time.Duration, 3)}
+		tracker := replyTracker{
+			size:   16,
+			sentAt: make([]atomic.Int64, 3),
+			seen:   make([]bool, 3),
+			rtts:   make([]time.Duration, 3),
+		}
 		tracker.sentAt[2].Store(1)
 		tracker.record(testProbe(16, 2), time.Millisecond)
 		measured := tracker.summarize(1, options{}, 0, time.Second)
@@ -286,13 +331,17 @@ func TestPercentile(t *testing.T) {
 	}{
 		{name: "Single", samples: []time.Duration{time.Millisecond}, want: [3]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}},
 		{name: "Two", samples: []time.Duration{time.Millisecond, 2 * time.Millisecond}, want: [3]time.Duration{time.Millisecond, 2 * time.Millisecond, 2 * time.Millisecond}},
-		{name: "Hundred", samples: func() []time.Duration {
-			samples := make([]time.Duration, 100)
-			for index := range samples {
-				samples[index] = time.Duration(index+1) * time.Millisecond
-			}
-			return samples
-		}(), want: [3]time.Duration{50 * time.Millisecond, 95 * time.Millisecond, 99 * time.Millisecond}},
+		{
+			name: "Hundred",
+			samples: func() []time.Duration {
+				samples := make([]time.Duration, 100)
+				for index := range samples {
+					samples[index] = time.Duration(index+1) * time.Millisecond
+				}
+				return samples
+			}(),
+			want: [3]time.Duration{50 * time.Millisecond, 95 * time.Millisecond, 99 * time.Millisecond},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for index, percent := range []int{50, 95, 99} {

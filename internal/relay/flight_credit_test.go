@@ -24,6 +24,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 			}
 		}
 	})
+
 	t.Run("QueuedOwnershipAndACKWake", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
@@ -54,6 +55,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		assertFlightCreditSilent(t, store)
 		assertTransmissionStoreInvariants(t, store)
 	})
+
 	t.Run("ShrinkAndGrow", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
@@ -79,6 +81,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		assertFlightCreditTake(t, store, 5)
 		assertTransmissionStoreInvariants(t, store)
 	})
+
 	t.Run("SharedProbePrefix", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
@@ -97,6 +100,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		assertFlightCreditTake(t, store, 2)
 		assertTransmissionStoreInvariants(t, store)
 	})
+
 	t.Run("StartupPressureRequiresCommittedPadding", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
@@ -115,6 +119,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 			t.Fatal("an early startup probe was classified as application-limited")
 		}
 	})
+
 	t.Run("TLSRecordPrefixWithSharedProbeCredit", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
@@ -192,6 +197,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		assertFlightCreditReady(t, store)
 		assertFlightCreditTake(t, store, 2)
 	})
+
 	t.Run("OneOversizedFrameAtEmptyPrefix", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 3*protocol.MaxPacketSize)
@@ -207,6 +213,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		assertFlightCreditTake(t, store, 2)
 		assertTransmissionStoreInvariants(t, store)
 	})
+
 	t.Run("PauseRetainsCreditAndProvenance", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
@@ -234,6 +241,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 			t.Fatal("resumed ACK did not restore constrained sampling")
 		}
 	})
+
 	t.Run("ExpiredHeadRevealsSendableFrame", func(t *testing.T) {
 		for _, sweep := range []bool{false, true} {
 			now := time.UnixMicro(1000)
@@ -284,8 +292,9 @@ func newFlightCreditStore(t *testing.T, now *time.Time, hardBytes int) *Transmis
 func pushFlightCreditPacket(t *testing.T, store *TransmissionStore, id uint64, payloadBytes int, deadline time.Time) uint64 {
 	t.Helper()
 	transmission := retainedTransmission{
-		packetID: id, deadlineMicros: uint64(deadline.UnixMicro()),
-		packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: make([]byte, payloadBytes)},
+		packetID:       id,
+		deadlineMicros: uint64(deadline.UnixMicro()),
+		packet:         datagram.Packet{Kind: wgpacket.TransportData, Payload: make([]byte, payloadBytes)},
 	}
 	transmission.packet.Payload[0] = 4
 	if id == 0 {

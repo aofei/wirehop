@@ -20,6 +20,7 @@ import (
 const (
 	// MaximumBatchSize bounds opportunistic packet vectors throughout the relay data path.
 	MaximumBatchSize = 16
+
 	// pooledPacketClassCount is the number of retained packet-buffer size classes.
 	pooledPacketClassCount = 12
 )
@@ -30,10 +31,13 @@ var pooledPacketSizes = [pooledPacketClassCount]int{64, 96, 160, 256, 512, 1024,
 var (
 	// ErrNoLocalPeer indicates that no WireGuard process has sent a local datagram yet.
 	ErrNoLocalPeer = errors.New("no local UDP peer")
+
 	// ErrDatagramDropped indicates a per-datagram rejection or failure that does not invalidate the UDP endpoint.
 	ErrDatagramDropped = errors.New("UDP datagram dropped")
+
 	// readBufferPool includes one sentinel byte so unsupported oversized datagrams cannot appear valid after truncation.
 	readBufferPool = sync.Pool{New: func() any { return new([protocol.MaxPacketSize + 1]byte) }}
+
 	// packetBufferPools retain ordinary owned packet capacities by size class.
 	packetBufferPools = newPacketBufferPools()
 

@@ -16,30 +16,37 @@ func TestSchedulerFillTransportProbeGroups(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		preferred     protocol.LaneID
-		configure     func(first, second, third *scheduledLane)
 		blockedSecond bool
 		want          []protocol.LaneID
+		configure     func(first, second, third *scheduledLane)
 	}{
 		{name: "LowestRTT", want: []protocol.LaneID{2, 3}},
 		{name: "PrimaryPreferred", preferred: 1, want: []protocol.LaneID{3}},
 		{
-			name: "StableLaneID", want: []protocol.LaneID{1, 3},
+			name:      "StableLaneID",
+			want:      []protocol.LaneID{1, 3},
 			configure: func(first, _, _ *scheduledLane) { first.rttMicros = 10_000 },
 		},
 		{
-			name: "DegradedSibling", want: []protocol.LaneID{1, 3},
+			name:      "DegradedSibling",
+			want:      []protocol.LaneID{1, 3},
 			configure: func(_, second, _ *scheduledLane) { second.degraded = true },
 		},
 		{
-			name: "AbandoningSibling", want: []protocol.LaneID{1, 3},
+			name:      "AbandoningSibling",
+			want:      []protocol.LaneID{1, 3},
 			configure: func(_, second, _ *scheduledLane) { second.abandoning = true },
 		},
 		{
-			name: "DegradedPrimary", preferred: 1, want: []protocol.LaneID{2, 3},
+			name:      "DegradedPrimary",
+			preferred: 1,
+			want:      []protocol.LaneID{2, 3},
 			configure: func(first, _, _ *scheduledLane) { first.degraded = true },
 		},
 		{
-			name: "AbandoningPrimary", preferred: 1, want: []protocol.LaneID{2, 3},
+			name:      "AbandoningPrimary",
+			preferred: 1,
+			want:      []protocol.LaneID{2, 3},
 			configure: func(first, _, _ *scheduledLane) { first.abandoning = true },
 		},
 		{
@@ -47,15 +54,20 @@ func TestSchedulerFillTransportProbeGroups(t *testing.T) {
 			configure: func(_, _, third *scheduledLane) { third.degraded = true },
 		},
 		{
-			name: "ActivePeriodBeatsChangedRTT", want: []protocol.LaneID{1, 3},
+			name:      "ActivePeriodBeatsChangedRTT",
+			want:      []protocol.LaneID{1, 3},
 			configure: func(first, _, _ *scheduledLane) { first.probeUntil = now.Add(time.Second) },
 		},
 		{
-			name: "ActivePrimary", preferred: 1, want: []protocol.LaneID{1, 3},
+			name:      "ActivePrimary",
+			preferred: 1,
+			want:      []protocol.LaneID{1, 3},
 			configure: func(first, _, _ *scheduledLane) { first.probeUntil = now.Add(time.Second) },
 		},
 		{
-			name: "ActivePrimarySibling", preferred: 1, want: []protocol.LaneID{2, 3},
+			name:      "ActivePrimarySibling",
+			preferred: 1,
+			want:      []protocol.LaneID{2, 3},
 			configure: func(_, second, _ *scheduledLane) { second.probeUntil = now.Add(time.Second) },
 		},
 		{name: "BlockedRepresentative", blockedSecond: true, want: []protocol.LaneID{3}},
@@ -75,7 +87,8 @@ func TestSchedulerFillTransportProbeGroups(t *testing.T) {
 			}
 			if tt.blockedSecond {
 				if err := second.registration.Store.pushAt(retainedTransmission{
-					deadlineMicros: uint64(now.Add(time.Hour).UnixMicro()), packet: datagram.Packet{Payload: probePadding[:]},
+					deadlineMicros: uint64(now.Add(time.Hour).UnixMicro()),
+					packet:         datagram.Packet{Payload: probePadding[:]},
 				}, now); err != nil {
 					t.Fatal(err)
 				}
@@ -175,7 +188,9 @@ func TestSchedulerFillTransportProbeLateSibling(t *testing.T) {
 		registration := schedulerRegistration(byte(len(lanes)+1), group, store)
 		result := make(chan error, 1)
 		scheduler.applyEvent(lanes, &preferred, schedulerEvent{
-			kind: schedulerRegister, registration: registration, result: result,
+			kind:         schedulerRegister,
+			registration: registration,
+			result:       result,
 		}, now, false)
 		if err := <-result; err != nil {
 			t.Fatal(err)
@@ -250,7 +265,12 @@ func TestSchedulerInvalidateLaneStatePrimaryDeparture(t *testing.T) {
 				now = now.Add(400 * time.Millisecond)
 				scheduler.checkAbandonment(lanes, &preferred, now)
 			} else {
-				event := schedulerEvent{kind: schedulerRemove, laneID: 1, generation: 1, result: make(chan error, 1)}
+				event := schedulerEvent{
+					kind:       schedulerRemove,
+					laneID:     1,
+					generation: 1,
+					result:     make(chan error, 1),
+				}
 				switch mode {
 				case "Replace":
 					store := newTestStore(t, limits, func() time.Time { return now })

@@ -14,8 +14,10 @@ import (
 const (
 	// MaxHostnameSize is the longest supported DNS hostname without its terminating root label.
 	MaxHostnameSize = 253
+
 	// MaxTextSize is the longest canonical HOST:PORT representation.
 	MaxTextSize = MaxHostnameSize + 1 + 5
+
 	// MaxCandidates bounds handshake fan-out and retained DNS results for one target.
 	MaxCandidates = 16
 )
@@ -23,6 +25,7 @@ const (
 var (
 	// ErrInvalid indicates a malformed or unsafe WireGuard target.
 	ErrInvalid = errors.New("invalid UDP target")
+
 	// ErrNoAddresses indicates that a target resolved to no usable unicast addresses.
 	ErrNoAddresses = errors.New("target has no usable addresses")
 )

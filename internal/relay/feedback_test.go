@@ -25,8 +25,16 @@ type linkedCarrier struct {
 
 // newLinkedCarrierPair returns two connected carrier endpoints.
 func newLinkedCarrierPair(delay time.Duration) (*linkedCarrier, *linkedCarrier) {
-	first := &linkedCarrier{incoming: make(chan protocol.Frame, 4096), delay: delay, done: make(chan struct{})}
-	second := &linkedCarrier{incoming: make(chan protocol.Frame, 4096), delay: delay, done: make(chan struct{})}
+	first := &linkedCarrier{
+		incoming: make(chan protocol.Frame, 4096),
+		delay:    delay,
+		done:     make(chan struct{}),
+	}
+	second := &linkedCarrier{
+		incoming: make(chan protocol.Frame, 4096),
+		delay:    delay,
+		done:     make(chan struct{}),
+	}
 	first.peer = second
 	second.peer = first
 	return first, second
@@ -35,12 +43,12 @@ func newLinkedCarrierPair(delay time.Duration) (*linkedCarrier, *linkedCarrier) 
 // ReadFrame reads one frame written by the peer.
 func (c *linkedCarrier) ReadFrame(ctx context.Context) (protocol.Frame, error) {
 	select {
+	case <-ctx.Done():
+		return protocol.Frame{}, ctx.Err()
 	case frame := <-c.incoming:
 		return frame, nil
 	case <-c.done:
 		return protocol.Frame{}, net.ErrClosed
-	case <-ctx.Done():
-		return protocol.Frame{}, ctx.Err()
 	}
 }
 
@@ -50,25 +58,25 @@ func (c *linkedCarrier) WriteFrames(ctx context.Context, frames []protocol.Frame
 		timer := time.NewTimer(c.delay)
 		defer timer.Stop()
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-timer.C:
 		case <-c.done:
 			return net.ErrClosed
 		case <-c.peer.done:
 			return net.ErrClosed
-		case <-ctx.Done():
-			return ctx.Err()
 		}
 	}
 	for _, frame := range frames {
 		copied := protocol.Frame{Type: frame.Type, Payload: append([]byte(nil), frame.Payload...)}
 		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case c.peer.incoming <- copied:
 		case <-c.done:
 			return net.ErrClosed
 		case <-c.peer.done:
 			return net.ErrClosed
-		case <-ctx.Done():
-			return ctx.Err()
 		}
 	}
 	return nil
@@ -130,7 +138,8 @@ func TestLaneDeliveryThresholdReleasesHighBandwidthWindow(t *testing.T) {
 			Value: Packet{
 				Packet: datagram.Packet{Kind: wgpacket.TransportData, Payload: payload},
 			},
-			Size: len(payload), Deadline: time.UnixMicro(1_000_000),
+			Size:     len(payload),
+			Deadline: time.UnixMicro(1_000_000),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -191,15 +200,24 @@ func feedbackLane(t *testing.T, connection *linkedCarrier, endpoint *testEndpoin
 	scheduler *Scheduler) *Lane {
 	t.Helper()
 	receiver, err := NewReceiver(ReceiverConfig{
-		Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 2048,
+		Endpoint:          endpoint,
+		Clock:             &testClock{now: 1000},
+		DeduplicationSize: 2048,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lane, err := NewLane(LaneConfig{
-		Carrier: connection, Receiver: receiver, Store: store, Clock: &testClock{now: 1000},
-		Observer: scheduler, LaneID: protocol.LaneID(1), Generation: 1,
-		ReportInterval: time.Second, PingInterval: time.Hour, PingTimeout: 2 * time.Hour,
+		Carrier:        connection,
+		Receiver:       receiver,
+		Store:          store,
+		Clock:          &testClock{now: 1000},
+		Observer:       scheduler,
+		LaneID:         protocol.LaneID(1),
+		Generation:     1,
+		ReportInterval: time.Second,
+		PingInterval:   time.Hour,
+		PingTimeout:    2 * time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -212,8 +230,15 @@ func registerFeedbackLane(t *testing.T, ctx context.Context, scheduler *Schedule
 	store *TransmissionStore) {
 	t.Helper()
 	err := scheduler.Register(ctx, LaneRegistration{
-		LaneID: protocol.LaneID(1), Generation: 1, PathGroupID: protocol.PathGroupID(1), Store: store,
-		Abandon: func() {}, SendControl: lane.SendControl, ValidatePingProgress: lane.ValidatePingProgress, SendMeasurement: lane.SendMeasurement, SendDeliveryReport: lane.SendDeliveryReport,
+		LaneID:               protocol.LaneID(1),
+		Generation:           1,
+		PathGroupID:          protocol.PathGroupID(1),
+		Store:                store,
+		Abandon:              func() {},
+		SendControl:          lane.SendControl,
+		ValidatePingProgress: lane.ValidatePingProgress,
+		SendDeliveryReport:   lane.SendDeliveryReport,
+		SendMeasurement:      lane.SendMeasurement,
 	})
 	if err != nil {
 		t.Fatal(err)

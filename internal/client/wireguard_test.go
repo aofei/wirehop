@@ -132,7 +132,9 @@ func testRealWireGuardRelay(t *testing.T, schemes []laneurl.Scheme, ipv6Target b
 	start := func(listen netip.AddrPort) (netip.AddrPort, func()) {
 		if len(laneURLs) == 0 {
 			instance, err := forward.Start(t.Context(), forward.Config{
-				Listen: listen, Target: target.MustParse(remote.String()), Reserved: reserved,
+				Listen:   listen,
+				Target:   target.MustParse(remote.String()),
+				Reserved: reserved,
 			})
 			if err != nil {
 				t.Fatal(err)

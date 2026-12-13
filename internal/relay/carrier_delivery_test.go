@@ -30,10 +30,10 @@ type heldDeliveryEndpoint struct {
 func (e *heldDeliveryEndpoint) Write(ctx context.Context, payload []byte, deadline time.Time) error {
 	e.once.Do(func() { close(e.entered) })
 	select {
-	case <-e.release:
-		return e.testEndpoint.Write(ctx, payload, deadline)
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-e.release:
+		return e.testEndpoint.Write(ctx, payload, deadline)
 	}
 }
 
@@ -117,14 +117,20 @@ func TestLaneWriteDataBatchTLS(t *testing.T) {
 					t.Cleanup(func() { releaseTransmissions(store.drain()) })
 					clock := &testClock{now: uint64(now.UnixMicro())}
 					receiver, err := NewReceiver(ReceiverConfig{
-						Endpoint: newTestEndpoint(), Clock: clock, DeduplicationSize: 64,
+						Endpoint:          newTestEndpoint(),
+						Clock:             clock,
+						DeduplicationSize: 64,
 					})
 					if err != nil {
 						t.Fatal(err)
 					}
 					lane, err := newObservedLane(LaneConfig{
-						Carrier: carrier.NewStreamConn(writer), Receiver: receiver, Store: store, Clock: clock,
-						LaneID: protocol.LaneID(1), Generation: 1,
+						Carrier:    carrier.NewStreamConn(writer),
+						Receiver:   receiver,
+						Store:      store,
+						Clock:      clock,
+						LaneID:     protocol.LaneID(1),
+						Generation: 1,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -244,7 +250,9 @@ func TestLaneReadPreservesPayloadDuringCarrierTeardown(t *testing.T) {
 							prefixDatagrams = append(prefixDatagrams, index)
 						}
 						encoded, err = protocol.AppendDataFrame(encoded, protocol.Data{
-							PacketID: 1_000_000_000 + uint64(index), DeadlineMicros: 1_000_000, Payload: payload,
+							PacketID:       1_000_000_000 + uint64(index),
+							DeadlineMicros: 1_000_000,
+							Payload:        payload,
 						})
 						if err != nil {
 							t.Fatal(err)
@@ -255,13 +263,17 @@ func TestLaneReadPreservesPayloadDuringCarrierTeardown(t *testing.T) {
 					encoded = append(encoded, 0, 0)
 					connection := deliveryTestCarrier(t, ctx, scheme, encoded)
 					endpoint := &heldDeliveryEndpoint{
-						testEndpoint: newTestEndpoint(), entered: make(chan struct{}), release: make(chan struct{}),
+						testEndpoint: newTestEndpoint(),
+						entered:      make(chan struct{}),
+						release:      make(chan struct{}),
 					}
 					var release sync.Once
 					unblock := func() { release.Do(func() { close(endpoint.release) }) }
 					t.Cleanup(unblock)
 					receiver, err := NewReceiver(ReceiverConfig{
-						Endpoint: endpoint, Clock: &testClock{now: 1000}, DeduplicationSize: 64,
+						Endpoint:          endpoint,
+						Clock:             &testClock{now: 1000},
+						DeduplicationSize: 64,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -270,11 +282,11 @@ func TestLaneReadPreservesPayloadDuringCarrierTeardown(t *testing.T) {
 					result := make(chan error, 1)
 					go func() { result <- lane.read(ctx) }()
 					select {
+					case <-ctx.Done():
+						t.Fatal("carrier did not reach UDP delivery")
 					case <-endpoint.entered:
 					case err := <-result:
 						t.Fatalf("carrier failed before UDP delivery: %v", err)
-					case <-ctx.Done():
-						t.Fatal("carrier did not reach UDP delivery")
 					}
 					closeCarrier := connection.Close
 					if tt.abort {
@@ -285,12 +297,12 @@ func TestLaneReadPreservesPayloadDuringCarrierTeardown(t *testing.T) {
 					}
 					unblock()
 					select {
+					case <-ctx.Done():
+						t.Fatal("lane read remained blocked after carrier teardown")
 					case err := <-result:
 						if err == nil {
 							t.Fatal("lane read completed without the malformed tail or teardown error")
 						}
-					case <-ctx.Done():
-						t.Fatal("lane read remained blocked after carrier teardown")
 					}
 					count := len(endpoint.writes)
 					parsed := lane.progress.dataFrames

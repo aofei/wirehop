@@ -101,20 +101,33 @@ func TestVerifyResult(t *testing.T) {
 		{name: "MissingServer", remove: "server-flow.json", want: []string{"server-flow.json", "forward direction"}},
 		{name: "IncompleteServer", replace: map[string]string{"server-flow.json": `{"started_boottime":1700000000,"start":{"started_boottime":1700000000}}`}, want: []string{"server-flow.json: transfer did not complete"}},
 		{name: "IntervalsWithoutServerCompletion", missingEnd: true, want: []string{"server-flow.json: transfer did not complete"}},
-		{name: "MalformedClientAndChurn", replace: map[string]string{
-			"flow.json":                    "{invalid",
-			"client-tcp-sockets-after.txt": "0 0 local:3 remote:51822\n0 0 local:2 remote:51822\n",
-		}, want: []string{"flow.json", "carrier socket identities changed"}},
-		{name: "MissingProducerOriginAndChurn", replace: map[string]string{
-			"flow.json":                    `{"started_boottime":1700000000}`,
-			"client-tcp-sockets-after.txt": "0 0 local:3 remote:51822\n0 0 local:2 remote:51822\n",
-		}, want: []string{"producer measurement origin", "carrier socket identities changed"}},
+		{
+			name: "MalformedClientAndChurn",
+			replace: map[string]string{
+				"flow.json":                    "{invalid",
+				"client-tcp-sockets-after.txt": "0 0 local:3 remote:51822\n0 0 local:2 remote:51822\n",
+			},
+			want: []string{"flow.json", "carrier socket identities changed"},
+		},
+		{
+			name: "MissingProducerOriginAndChurn",
+			replace: map[string]string{
+				"flow.json":                    `{"started_boottime":1700000000}`,
+				"client-tcp-sockets-after.txt": "0 0 local:3 remote:51822\n0 0 local:2 remote:51822\n",
+			},
+			want: []string{"producer measurement origin", "carrier socket identities changed"},
+		},
 		{name: "HarnessFailure", replace: map[string]string{"harness-error.txt": "server observations did not complete"}, want: []string{"test harness: server observations"}},
 		{name: "Reverse", scenario: "tcp-multipath-rtt-step-reverse"},
 		{name: "ReverseMissingServer", scenario: "tcp-multipath-rtt-step-reverse", remove: "server-flow.json", want: []string{"server-flow.json"}},
-		{name: "ReverseServerError", scenario: "tcp-multipath-rtt-step-reverse", replace: map[string]string{
-			"server-flow.json": `{"started_boottime":1700000000,"error":"server interrupted","end":{"sum_sent":{"bytes":1}}}`,
-		}, want: []string{"server interrupted"}},
+		{
+			name:     "ReverseServerError",
+			scenario: "tcp-multipath-rtt-step-reverse",
+			replace: map[string]string{
+				"server-flow.json": `{"started_boottime":1700000000,"error":"server interrupted","end":{"sum_sent":{"bytes":1}}}`,
+			},
+			want: []string{"server interrupted"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()

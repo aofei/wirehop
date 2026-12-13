@@ -37,7 +37,11 @@ func TestWebSocketConnReadFramesBorrowsBufferedPrefix(t *testing.T) {
 				}
 				payload := bytes.Repeat([]byte{byte(index + 1)}, size)
 				payload[0] = 4
-				data := protocol.Data{PacketID: 1_000_000_000 + uint64(index), DeadlineMicros: 86_405_000_000, Payload: payload}
+				data := protocol.Data{
+					PacketID:       1_000_000_000 + uint64(index),
+					DeadlineMicros: 86_405_000_000,
+					Payload:        payload,
+				}
 				frame, err := protocol.MarshalData(data)
 				if err != nil {
 					t.Fatal(err)
@@ -289,14 +293,16 @@ func FuzzCarrierReadFrames(f *testing.F) {
 	}
 	for _, size := range []int{0, 32, 1452, 2047, 2048, streamReadBufferSize, 40_000, protocol.MaxFrameContentSize} {
 		encoded, err := protocol.MarshalFrame(protocol.Frame{
-			Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, size),
+			Type:    protocol.FrameData,
+			Payload: bytes.Repeat([]byte{0xa5}, size),
 		})
 		if err != nil {
 			f.Fatal(err)
 		}
 		for index := range 17 {
 			encoded, err = protocol.AppendFrame(encoded, protocol.Frame{
-				Type: protocol.FramePing, Payload: bytes.Repeat([]byte{byte(index + 1)}, 16),
+				Type:    protocol.FramePing,
+				Payload: bytes.Repeat([]byte{byte(index + 1)}, 16),
 			})
 			if err != nil {
 				f.Fatal(err)
@@ -317,7 +323,8 @@ func FuzzCarrierReadFrames(f *testing.F) {
 			// Decode an open WebSocket message. Real message boundaries have separate carrier tests.
 			&WebSocketConn{
 				messageReader: bufio.NewReaderSize(&fragmentedReadConn{
-					input: bytes.NewReader(encoded), limit: 1 + int(maximumRead),
+					input: bytes.NewReader(encoded),
+					limit: 1 + int(maximumRead),
 				}, streamReadBufferSize),
 				messageOpen: true,
 			},
