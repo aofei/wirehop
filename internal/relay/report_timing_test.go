@@ -242,7 +242,7 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 					request := <-state.lane.control
 					writers.Go(func() {
 						<-start
-						count, err := state.lane.writeControlBatch(t.Context(), request, maximumConsecutiveControlFrames)
+						count, _, err := state.lane.writeControlBatch(t.Context(), request, maximumConsecutiveControlFrames)
 						if count != 1 || (err != nil) != state.fails {
 							t.Errorf("control write = %d frames, %v, want failure %t", count, err, state.fails)
 						}

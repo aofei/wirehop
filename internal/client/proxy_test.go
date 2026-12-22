@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aofei/wirehop/internal/monotime"
+	"github.com/aofei/wirehop/internal/protocol"
 )
 
 func TestDialWebSocketProxyRejection(t *testing.T) {
@@ -26,13 +27,13 @@ func TestDialWebSocketProxyRejection(t *testing.T) {
 			for _, tt := range []struct {
 				name   string
 				status int
-				want   failureDisposition
+				want   protocol.ErrorDisposition
 			}{
-				{name: "AuthenticationRequired", status: http.StatusProxyAuthRequired, want: failureCloseLane},
-				{name: "Forbidden", status: http.StatusForbidden, want: failureCloseLane},
-				{name: "Unavailable", status: http.StatusServiceUnavailable, want: failureRetry},
-				{name: "RateLimited", status: http.StatusTooManyRequests, want: failureRetry},
-				{name: "RequestTimeout", status: http.StatusRequestTimeout, want: failureRetry},
+				{name: "AuthenticationRequired", status: http.StatusProxyAuthRequired, want: protocol.RejectLane},
+				{name: "Forbidden", status: http.StatusForbidden, want: protocol.RejectLane},
+				{name: "Unavailable", status: http.StatusServiceUnavailable, want: protocol.RetryLane},
+				{name: "RateLimited", status: http.StatusTooManyRequests, want: protocol.RetryLane},
+				{name: "RequestTimeout", status: http.StatusRequestTimeout, want: protocol.RetryLane},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

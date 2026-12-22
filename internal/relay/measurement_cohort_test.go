@@ -182,7 +182,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			client.write(t, 100).deliver(t, server, 200)
 			server.apply(t)
 			hint := server.write(t, 250)
-			if hint.value.Kind != protocol.RTTCalibrationRequest || len(server.writes) != 0 {
+			if hint.value.Kind != protocol.RTTCalibrationHint || len(server.writes) != 0 {
 				t.Fatal("session readiness preceded client enrollment of the server primary")
 			}
 			hint.deliver(t, client, 400)
@@ -279,7 +279,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 		})
 	})
 
-	t.Run("PeerRequestWithStaleClientTiming", func(t *testing.T) {
+	t.Run("PeerHintWithStaleClientTiming", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			client := newMeasurementFixture(t, true, 1)
 			server := newMeasurementFixture(t, false, 1)
@@ -427,14 +427,14 @@ func testMeasurementLateTarget(t *testing.T) {
 		server.scheduler.measurements.request(protocol.LaneGeneration{LaneID: 2, Generation: 1})
 		server.write(t, 100_000).deliver(t, client, 100_100)
 		if len(client.writes) != 0 || client.scheduler.measurementDeadline != deadline {
-			t.Fatal("late primary request expanded or extended a timed cohort")
+			t.Fatal("late primary hint expanded or extended a timed cohort")
 		}
 		probe.deliver(t, server, 500_200)
 		server.write(t, 500_250).deliver(t, client, 100_450)
 		client.apply(t)
 		result := client.write(t, 100_500)
 		if !result.value.Valid {
-			t.Fatal("late request invalidated the original carrier's proof")
+			t.Fatal("late hint invalidated the original carrier's proof")
 		}
 		result.sent()
 		client.apply(t)
@@ -442,7 +442,7 @@ func testMeasurementLateTarget(t *testing.T) {
 		server.apply(t)
 		for _, endpoint := range []*measurementFixture{client, server} {
 			if endpoint.paused() || endpoint.lanes[2].minimumRTTMicros != 10_000 {
-				t.Fatal("late request retained ownership or inherited another carrier's RTT")
+				t.Fatal("late hint retained ownership or inherited another carrier's RTT")
 			}
 		}
 	})
@@ -468,7 +468,7 @@ func testMeasurementConcurrentPrimaries(t *testing.T, drainDelay time.Duration) 
 		server.apply(t)
 		other := protocol.LaneGeneration{LaneID: 2, Generation: 1}
 		hint := server.write(t, nowMicros())
-		if hint.value.Kind != protocol.RTTCalibrationRequest || hint.source != other {
+		if hint.value.Kind != protocol.RTTCalibrationHint || hint.source != other {
 			t.Fatal("active opposite primary did not join the shared measurement")
 		}
 		time.Sleep(600 * time.Millisecond)

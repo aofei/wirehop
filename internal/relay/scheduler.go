@@ -145,7 +145,6 @@ type schedulerEvent struct {
 	drain               *measurementDrain
 	receiveMicros       uint64
 	reportComplete      func(bool)
-	frame               protocol.Frame
 	result              chan error
 }
 
@@ -408,12 +407,8 @@ func (s *Scheduler) ObserveAbandonLane(ctx context.Context, lane protocol.LaneGe
 }
 
 // CloseSession writes one graceful close over an active lane and waits for carrier write completion.
-func (s *Scheduler) CloseSession(ctx context.Context, reason protocol.CloseReason) error {
-	frame, err := protocol.MarshalCloseSession(reason)
-	if err != nil {
-		return err
-	}
-	return s.submit(ctx, schedulerEvent{kind: schedulerCloseSession, frame: frame})
+func (s *Scheduler) CloseSession(ctx context.Context) error {
+	return s.submit(ctx, schedulerEvent{kind: schedulerCloseSession})
 }
 
 // RouteLaneProgress queues cumulative feedback and its carrier-write completion callback.
@@ -755,7 +750,7 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		event.result <- nil
 	case schedulerCloseSession:
 		result := event.result
-		if !s.routeControl(lanes, event.frame, protocol.LaneID(0), func() { result <- nil }) {
+		if !s.routeControl(lanes, protocol.Frame{Type: protocol.FrameCloseSession}, 0, func() { result <- nil }) {
 			event.result <- ErrNoActiveLane
 		}
 	case schedulerDrainData:

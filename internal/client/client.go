@@ -47,9 +47,6 @@ var (
 	// ErrUnexpectedServerResponse indicates a valid but contextually impossible handshake response.
 	ErrUnexpectedServerResponse = errors.New("unexpected server response")
 
-	// ErrSessionGone indicates that the server no longer retains an admitted or provisional session.
-	ErrSessionGone = errors.New("relay session is gone")
-
 	// ErrSessionAttemptTimeout indicates that one lane's session creation attempt exhausted its operation budget.
 	ErrSessionAttemptTimeout = errors.New("relay session creation timed out")
 
@@ -58,16 +55,11 @@ var (
 )
 
 // RejectionError is an authenticated server rejection.
-type RejectionError struct {
-	Code       protocol.ErrorCode
-	Class      protocol.ErrorClass
-	Scope      protocol.ErrorScope
-	Diagnostic string
-}
+type RejectionError protocol.ErrorInfo
 
 // Error returns stable rejection metadata without exposing the peer's diagnostic text.
 func (e *RejectionError) Error() string {
-	return fmt.Sprintf("server rejected admission with code %d (class=%d, scope=%d)", e.Code, e.Class, e.Scope)
+	return fmt.Sprintf("server rejected admission with code %d (disposition=%d)", e.Code, e.Disposition)
 }
 
 // Config defines the carrier lanes and local WireGuard listener for one relay session.
@@ -230,7 +222,7 @@ func (c *Client) Close() error {
 		c.mu.RUnlock()
 		if scheduler != nil && !sessionID.IsZero() {
 			closeContext, cancel := context.WithTimeout(context.Background(), gracefulCloseTimeout)
-			scheduler.CloseSession(closeContext, protocol.CloseClientShutdown)
+			scheduler.CloseSession(closeContext)
 			cancel()
 		}
 	})
@@ -361,20 +353,6 @@ func (e *unattachedSessionGoneError) Error() string {
 func (e *unattachedSessionGoneError) Unwrap() error {
 	return e.cause
 }
-
-// failureDisposition determines the ownership scope of one lane failure.
-type failureDisposition uint8
-
-const (
-	// failureRetry retries the same stable lane identity with a new generation.
-	failureRetry failureDisposition = iota
-
-	// failureCloseLane permanently closes only the affected configured lane.
-	failureCloseLane
-
-	// failureCloseSession ends or recreates the complete relay session.
-	failureCloseSession
-)
 
 const (
 	// initialReconnectDelay is the first reconnect retry ceiling.
@@ -591,8 +569,8 @@ func (c *Client) retryCandidate(ctx context.Context, index int, failures chan<- 
 			candidate.err = context.Cause(ctx)
 			return candidate
 		}
-		if classifyLaneFailure(candidate.err) != failureRetry &&
-			!retryableSessionFailure(candidate.err) && !sessionGoneFailure(candidate.err) {
+		switch classifyLaneFailure(candidate.err) {
+		case protocol.RejectLane, protocol.RejectSession:
 			return candidate
 		}
 		select {
@@ -653,12 +631,8 @@ func laneFailureAttributes(err error) []any {
 			attributes = append(attributes, "resolve", resolveIP)
 		}
 	}
-	if rejection, ok := errors.AsType[*RejectionError](err); ok {
-		attributes = append(attributes,
-			"code", rejection.Code, "class", rejection.Class, "scope", rejection.Scope)
-	} else if remote, ok := errors.AsType[*relay.RemoteError](err); ok {
-		attributes = append(attributes,
-			"code", remote.Value.Code, "class", remote.Value.Class, "scope", remote.Value.Scope)
+	if info := peerErrorInfo(err); info != nil {
+		attributes = append(attributes, "code", info.Code, "disposition", info.Disposition)
 	} else if closeError, ok := errors.AsType[websocket.CloseError](err); ok {
 		attributes = append(attributes, "close_code", int(closeError.Code))
 	} else {
@@ -669,35 +643,30 @@ func laneFailureAttributes(err error) []any {
 
 // laneFailureEndsSession reports whether one ended supervisor invalidates the shared session.
 func laneFailureEndsSession(err error, remainingLanes int) bool {
-	return classifyLaneFailure(err) == failureCloseSession || remainingLanes == 0
+	if remainingLanes == 0 {
+		return true
+	}
+	if _, unattached := errors.AsType[*unattachedSessionGoneError](err); unattached {
+		return false
+	}
+	return classifyLaneFailure(err).EndsSession()
 }
 
 // sessionReplacementFailure reports whether a fresh session can safely replace the failed identity space.
 func sessionReplacementFailure(err error) bool {
-	return errors.Is(err, relay.ErrCounterExhausted) || sessionGoneFailure(err) || retryableSessionFailure(err)
+	disposition := classifyLaneFailure(err)
+	return disposition == protocol.RetrySession || disposition == protocol.SessionGone
 }
 
-// retryableSessionFailure reports a temporary typed failure that invalidates the complete session.
-func retryableSessionFailure(err error) bool {
+// peerErrorInfo extracts the peer's error information from a rejected hello or a terminal Error frame.
+func peerErrorInfo(err error) *protocol.ErrorInfo {
 	if rejection, ok := errors.AsType[*RejectionError](err); ok {
-		return rejection.Class == protocol.ErrorRetryable && rejection.Scope == protocol.ErrorScopeSession
+		return (*protocol.ErrorInfo)(rejection)
 	}
-	remote, ok := errors.AsType[*relay.RemoteError](err)
-	return ok && remote.Value.Class == protocol.ErrorRetryable &&
-		remote.Value.Scope == protocol.ErrorScopeSession
-}
-
-// sessionGoneFailure reports whether a local handshake or typed remote error says the retained session is absent.
-func sessionGoneFailure(err error) bool {
-	if errors.Is(err, ErrSessionGone) {
-		return true
+	if remote, ok := errors.AsType[*relay.RemoteError](err); ok {
+		return (*protocol.ErrorInfo)(remote)
 	}
-	if rejection, ok := errors.AsType[*RejectionError](err); ok {
-		return rejection.Class == protocol.ErrorSessionGone && rejection.Scope == protocol.ErrorScopeSession
-	}
-	remote, ok := errors.AsType[*relay.RemoteError](err)
-	return ok && remote.Value.Class == protocol.ErrorSessionGone &&
-		remote.Value.Scope == protocol.ErrorScopeSession
+	return nil
 }
 
 // clearSession clears the active session ID between session generations.
@@ -758,10 +727,11 @@ func (c *Client) superviseLane(ctx context.Context, configured clientLane, sessi
 				if ctx.Err() != nil {
 					return context.Cause(ctx)
 				}
-				if !attached && sessionGoneFailure(err) {
+				disposition := classifyLaneFailure(err)
+				if !attached && disposition == protocol.SessionGone {
 					return &unattachedSessionGoneError{cause: err}
 				}
-				if classifyLaneFailure(err) != failureRetry {
+				if disposition != protocol.RetryLane {
 					return err
 				}
 				reportFailure(err)
@@ -794,10 +764,14 @@ func (c *Client) superviseLane(ctx context.Context, configured clientLane, sessi
 			err = <-result
 		}
 		stable.Stop()
+		if err == nil {
+			// The terminal write completed before Close canceled the supervisors.
+			return nil
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if classifyLaneFailure(err) != failureRetry {
+		if classifyLaneFailure(err) != protocol.RetryLane {
 			return err
 		}
 		reportFailure(err)
@@ -1079,8 +1053,8 @@ func (a *admissionAttempt) validateResponse(response protocol.ServerHello) error
 	if err := protocol.VerifyServerHello(response, a.key); err != nil {
 		// A server that lost the session can only sign its absence with the long-term token.
 		if a.sessionGoneKey == nil || response.Result != protocol.ServerRejected ||
-			response.ErrorCode != protocol.ErrorSessionNotFound || response.ErrorClass != protocol.ErrorSessionGone ||
-			response.ErrorScope != protocol.ErrorScopeSession || protocol.VerifyServerHello(response, a.sessionGoneKey) != nil {
+			response.Rejection.Code != protocol.ErrorSessionNotFound || response.Rejection.Disposition != protocol.SessionGone ||
+			protocol.VerifyServerHello(response, a.sessionGoneKey) != nil {
 			return err
 		}
 	}
@@ -1089,16 +1063,8 @@ func (a *admissionAttempt) validateResponse(response protocol.ServerHello) error
 	}
 	if response.Result == protocol.ServerRejected {
 		a.authenticationClock.Observe(response.ServerUnixSeconds)
-		rejection := &RejectionError{
-			Code:       response.ErrorCode,
-			Class:      response.ErrorClass,
-			Scope:      response.ErrorScope,
-			Diagnostic: response.Diagnostic,
-		}
-		if response.ErrorClass == protocol.ErrorSessionGone {
-			return fmt.Errorf("%w: %w", ErrSessionGone, rejection)
-		}
-		return rejection
+		rejection := RejectionError(response.Rejection)
+		return &rejection
 	}
 	if response.PathGroupID != a.hello.PathGroupID {
 		return ErrUnexpectedServerResponse
@@ -1429,61 +1395,38 @@ func (c *Client) baseTLSConfig() *tls.Config {
 	return config
 }
 
-// classifyLaneFailure maps one error to retry, lane, or session scope.
-func classifyLaneFailure(err error) failureDisposition {
-	if _, ok := errors.AsType[*unattachedSessionGoneError](err); ok {
-		return failureCloseLane
+// classifyLaneFailure preserves the peer's disposition and maps local failures to the same recovery actions.
+func classifyLaneFailure(err error) protocol.ErrorDisposition {
+	if errors.Is(err, relay.ErrCounterExhausted) {
+		return protocol.RetrySession
 	}
-	if errors.Is(err, ErrSessionGone) || errors.Is(err, relay.ErrCounterExhausted) ||
-		errors.Is(err, relay.ErrEndpointFailure) {
-		return failureCloseSession
+	if errors.Is(err, relay.ErrEndpointFailure) {
+		return protocol.RejectSession
 	}
-	if rejection, ok := errors.AsType[*RejectionError](err); ok {
-		switch rejection.Class {
-		case protocol.ErrorRetryable:
-			if rejection.Scope == protocol.ErrorScopeSession {
-				return failureCloseSession
-			}
-			return failureRetry
-		case protocol.ErrorSessionGone, protocol.ErrorSessionRejected:
-			return failureCloseSession
-		default:
-			return failureCloseLane
-		}
-	}
-	if remote, ok := errors.AsType[*relay.RemoteError](err); ok {
-		if remote.Value.Class == protocol.ErrorRetryable {
-			if remote.Value.Scope == protocol.ErrorScopeSession {
-				return failureCloseSession
-			}
-			return failureRetry
-		}
-		if remote.Value.Scope == protocol.ErrorScopeSession {
-			return failureCloseSession
-		}
-		return failureCloseLane
+	if info := peerErrorInfo(err); info != nil {
+		return info.Disposition
 	}
 	if errors.Is(err, protocol.ErrAuthenticationFailed) || errors.Is(err, ErrUnexpectedServerResponse) ||
 		errors.Is(err, ErrLaneRejected) || errors.Is(err, os.ErrPermission) ||
 		relay.IsProtocolViolation(err) {
-		return failureCloseLane
+		return protocol.RejectLane
 	}
 	if errno, ok := netsetup.SocketErrno(err); ok && errno == syscall.EACCES {
-		return failureCloseLane
+		return protocol.RejectLane
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return failureCloseLane
+		return protocol.RejectLane
 	}
 	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {
-		return failureCloseLane
+		return protocol.RejectLane
 	}
 	if _, ok := errors.AsType[x509.HostnameError](err); ok {
-		return failureCloseLane
+		return protocol.RejectLane
 	}
 	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
-		return failureCloseLane
+		return protocol.RejectLane
 	}
-	return failureRetry
+	return protocol.RetryLane
 }
 
 // waitReconnect waits for one full-jitter reconnect delay or cancellation.

@@ -412,8 +412,8 @@ The client reconnects a retryable lane after any of these generation-ending cond
 - The scheduler abandons a generation whose retained work can no longer arrive usefully
 - The peer requests generation-specific lane abandonment
 
-Certificate, authentication, protocol, and policy rejections close only the affected lane unless a machine-readable
-error received on an admitted lane has session scope.
+Certificate and protocol failures normally close only the affected lane. A peer can end the session with an
+[error disposition](#error) that applies to all lanes.
 
 ## Client startup and availability policy
 
@@ -545,55 +545,31 @@ session's viability, the terminal rejection produces one degradation warning for
 
 ### Error classification
 
-Client failures are classified by their effect on startup, reconnection, and session lifetime:
+Invalid configuration stops startup before any network operation. DNS failures, connection refusal, resets, timeouts,
+and unsigned HTTP 408, 429, and 5xx responses are retryable. Socket permission denials, certificate verification
+failures, and protocol violations reject the affected lane.
 
-| Class | Examples | Behavior |
-| --- | --- | --- |
-| `configuration` | Malformed URL, unsupported scheme, missing token, invalid TLS option | Fail before network startup |
-| `retryable` | DNS failure including missing records, network failure, timeout, clock skew, HTTP 408, 429, or 5xx | Reconnect with backoff |
-| `lane_rejected` | Certificate validation failure, authentication rejection, incompatible protocol | Reject that lane |
-| `session_gone` | Provisional session closes during creation or join refers to an absent session | Retry creation or coordinate session replacement |
-| `session_rejected` | All viable endpoints reject the credentials, target, or protocol | Terminate the client |
+A rejected server hello and an in-session `ERROR` carry the same [error information](#error). The code identifies the
+cause. The disposition determines recovery, subject to the client's admission state. Diagnostic text never determines
+retry or exit behavior.
 
-The `configuration` category is local to startup validation and has no wire error-class value. The remaining four
-classes also describe local failures that lead to the same retry or rejection behavior.
+- During creation, `RETRY_LANE`, `RETRY_SESSION`, and `SESSION_GONE` retry that candidate with backoff. `REJECT_LANE`
+  and `REJECT_SESSION` stop its creation attempts. The client terminates only after every viable candidate fails
+  terminally. Once a candidate succeeds, the other configured lanes attempt to join the selected session.
+- During a join or after admission, `RETRY_LANE` advances the generation and reconnects with backoff. `REJECT_LANE`
+  disables that lane for the rest of the session. `RETRY_SESSION` starts coordinated replacement with backoff.
+  `REJECT_SESSION` terminates the client.
+- `SESSION_GONE` from a lane that has joined the current session starts coordinated replacement without waiting for
+  other supervisors. On a lane's first join it disables only that lane while another supervisor remains. If it is the
+  last one, the client replaces the session.
 
-Carrier socket permission denials reject only the affected lane. Connection refusal, reset, and timeout remain
-retryable.
+Session replacement evaluates all configured lanes again. If all viable lanes fail terminally, the client requires a
+restart after correcting its configuration or remote deployment.
 
-A rejection from one endpoint is lane-specific until the client has evaluated other viable candidates. This prevents a
-misdirected or incorrectly configured URL from turning its own authentication failure into a false session-wide failure.
-Before session establishment, the client treats a remote `session_rejected` response as evidence for that candidate and
-promotes it to a process-level terminal result only after every viable candidate has failed terminally. An in-session
-`session_rejected` control received on an admitted lane and scoped to the current session is terminal immediately.
-
-A `session_gone` rejection during session creation retries that candidate with backoff. No shared session has been
-selected yet, so that rejection does not invalidate another candidate or terminate startup.
-
-A `session_gone` response from a lane that was previously admitted to the current session invalidates the shared session
-and starts coordinated replacement immediately. Waiting for every other lane supervisor could block recovery
-indefinitely when another carrier path is unreachable and remains in retryable backoff. When a configured lane receives
-`session_gone` on its first join while another lane already preserves the session, the client disables only that lane. A
-never-admitted endpoint has not established authority over the existing session, but its failure still initiates
-replacement if it becomes the final configured lane.
-
-A terminal creation rejection stops that lane's creation attempts while other candidates continue. Once a session is
-selected, other lanes attempt authenticated joins using its credentials. A retryable join failure advances the
-generation and enters reconnect backoff. A terminal lane rejection during a join or on an established connection
-disables that lane for the session. Session replacement evaluates the configured lanes again. A client that terminated
-after all candidates were rejected requires a restart after its configuration or remote deployment is corrected.
-
-Admission rejections and in-session error frames carry machine-readable error classes. A WireHop admission rejection for
-a successfully parsed WebSocket request carries an authenticated binary rejection in the `WireHop-Rejection` response
-header. Its signed class and scope override the HTTP status for client lifecycle decisions. Missing, malformed, or
-unverifiable rejection metadata leaves the HTTP status in control. A verified rejection with the wrong request nonce
-rejects the lane as an unexpected response. Retry behavior never depends on free-form diagnostic text. The
-`lane_rejected` class always has lane scope. The `session_gone` and `session_rejected` classes always have session
-scope. A `retryable` error may use either scope according to the resource that failed. A lane-scoped retryable error
-reconnects only that stable lane identity. A session-scoped retryable error replaces the complete session after bounded
-backoff. An in-session `session_rejected` or session-scoped `retryable` error received on an admitted lane applies to
-the complete session rather than only its carrying lane. Raw servers return an HMAC-authenticated terminal rejection
-when the client hello uses an unsupported WireHop version.
+For WebSocket admission, a verified `WireHop-Rejection` header bound to the request takes precedence over the HTTP
+status. Missing, malformed, or unverifiable metadata leaves the HTTP status in control. A verified rejection with a
+different nonce rejects the lane as an unexpected response. Raw servers return a signed terminal rejection for an
+unsupported WireHop version.
 
 ### Reconnection policy
 
@@ -647,29 +623,32 @@ deduplication, and clock-mapping state while it is `disconnected`. A reconnectin
 authenticated join with its next generation. A successful join returns the server session to `attached` without
 replacing the target endpoint or resetting direction-local packet ID state.
 
-The first successful join preserves the old session and activates through the clock-sync gate. A `session_gone` response
-on a previously admitted lane invalidates that shared session. The client discards the old session identity and
-credentials and creates one replacement through the normal candidate-selection bootstrap. A configured lane that has
-never joined cannot invalidate a session still preserved by an admitted lane. The replacement reuses the configured
-stable lane and path group identifiers, but resets the connection generation, packet ID, deduplication, and
-clock-mapping namespaces.
+The first successful join preserves the old session and activates through the clock-sync gate. A `SESSION_GONE` response
+on a previously admitted lane invalidates that shared session. The same response on a first join cannot invalidate a
+session while another lane supervisor remains. The client discards an invalidated session's credentials and creates one
+replacement through the normal candidate-selection bootstrap. It reuses the configured lane and path group identifiers
+but resets the generation, packet ID, deduplication, and clock-mapping namespaces.
 
-A session-scoped retryable error or local exhaustion of a nonwrapping relay counter enters the same replacement path
-after bounded backoff. Initial and replacement creation use independent candidate retries with bounded connection and
-handshake deadlines. A permanent credential, certificate, protocol, or policy rejection still terminates the affected
-lane or complete client according to its authenticated scope.
+A `RETRY_SESSION` error or local exhaustion of a session counter enters the same replacement path after bounded backoff.
+Initial and replacement creation use independent candidate retries with bounded connection and handshake deadlines. A
+permanent credential, certificate, protocol, or policy rejection still terminates the affected lane or complete client
+according to the [error classification](#error-classification).
 
 The scheduler returns any currently held control packet and preempted transport packet to the bounded ingress queue only
 while each packet remains fresh and queue capacity is still available. Packets already admitted to an old lane
 transmission store are not carried into the replacement session. Removing an old generation may apply its normal
 one-time migration to another lane in the old session, but the replacement session never retransmits that packet.
 
-A `CLOSE_SESSION` frame received on an admitted lane, an unrecoverable session worker error, or reconnect grace expiry
-moves the session to `closed`. Explicit client shutdown gives the close control up to 200 milliseconds to complete a
-carrier write before closing its lanes. Connection loss alone is never interpreted as an explicit close.
+The server closes the session when it parses `CLOSE_SESSION` or a session-ending `ERROR` on a current generation, a
+session worker fails permanently, or reconnect grace expires. A concurrent write failure does not override a terminal
+frame the reader parses while the generation is still current.
 
 The server closes every remaining member lane, clears its stored session secret, and releases target resolver state, UDP
 sockets, and retained packet state.
+
+The client allows up to 200 milliseconds for the local `CLOSE_SESSION` write before closing its lanes. A successful
+write does not confirm that the server parsed the frame. If the final lane disconnects before the server processes the
+close, the usual reconnect grace rules apply.
 
 The default reconnect grace is 2 minutes, starting when the final active lane and accepted reservation disappear.
 Attached, detached, and in-progress sessions share the same global session limit. At capacity, authenticated creation
@@ -1193,9 +1172,9 @@ generate a high-entropy random value rather than a human password.
 
 All carriers use the same signed [server hello](#admission-messages). The long-term token authenticates creation
 responses. A retained session's secret authenticates its join responses. When a session is absent, the server uses the
-long-term token to sign the rejection. On a join, the client accepts this fallback only for `session_not_found` with
-class `session_gone` and session scope. The client checks that a successful response matches the request operation and
-path group. Join acceptance must also match the requested session ID.
+long-term token to sign the rejection. On a join, the client accepts this fallback only for `session_not_found` with the
+`SESSION_GONE` disposition. The client checks that a successful response matches the request operation and path group.
+Join acceptance must also match the requested session ID.
 
 Each configured lane maintains an authentication-only estimate of its server's Unix time. Before receiving an
 authenticated sample, it uses the local wall clock. A signed response supplies the server time and echoes the request
@@ -1211,10 +1190,10 @@ admission responses use that same nondecreasing value. A backward server wall-cl
 clock catches up. Clients can refresh their estimate through signed `clock_skew` responses, including further
 corrections during a prolonged freeze. The acceptance window is not widened. The creation replay cache serializes
 expiration against its latest observed admission time, so an earlier concurrent sample cannot reopen an expired window
-after its nonce was removed. A creation request whose window expires while waiting for the cache receives retryable,
-lane-scoped `clock_skew`. Join timestamp validation occurs under the same session lock as generation reservation and
-samples the authentication clock there. Creation nonce state and the high-water marks belong to the server instance and
-are not persisted across restart.
+after its nonce was removed. A creation request whose window expires while waiting for the cache receives `clock_skew`
+with `RETRY_LANE`. Join timestamp validation occurs under the same session lock as generation reservation and samples
+the authentication clock there. Creation nonce state and the high-water marks belong to the server instance and are not
+persisted across restart.
 
 Creation and join use different replay proofs. Creation retains each authenticated nonce through its inclusive
 timestamp-validity window because the request has no existing session generation to consume. Join atomically validates
@@ -1226,7 +1205,7 @@ Concurrent joins serialize at that reservation. A still-timely replay of a consu
 
 Clients generate a fresh random nonce for every creation and join attempt. A nonce also binds a signed response to the
 pending request. Generation-based join replay protection retains this response-binding requirement. Clients must not
-reuse nonces deliberately. Timestamp rejection remains retryable `clock_skew` before a join generation is consumed.
+reuse nonces deliberately. The server checks the timestamp before consuming a join generation.
 
 ### Authentication for TCP and TLS lanes
 
@@ -1291,7 +1270,7 @@ during the WebSocket handshake.
 
 After a successful Upgrade the server sends its signed acceptance in a dedicated binary message. On admission rejection
 it instead sends the signed rejection in one `WireHop-Rejection` response header before Upgrade. Its unpadded base64url
-encoding occupies at most 768 characters, derived from the 576-byte maximum server hello. Decoding rejects CR, LF,
+encoding occupies at most 767 characters, derived from the 575-byte maximum server hello. Decoding rejects CR, LF,
 padding, and nonzero unused trailing bits. An explicit CR/LF check is necessary because Go
 [Base64 strict decoding](https://pkg.go.dev/encoding/base64#Encoding.Strict) still ignores those characters.
 
@@ -1302,16 +1281,16 @@ server failures use 5xx.
 Failures before WireHop parses the admission fields and failures in WebSocket Upgrade validation can produce unsigned
 HTTP responses or close the connection. These failures do not carry authenticated WireHop rejection metadata.
 
-The client trusts this metadata only after verifying the HMAC and exact request nonce. A valid `clock_skew` rejection is
-lane-scoped and retryable. It refreshes the lane's authentication clock before the next attempt. Authentication failure
-and nonce replay remain terminal. Missing, malformed, incorrectly signed, or request-mismatched metadata cannot alter
-the authentication clock.
+The client trusts this metadata only after verifying the HMAC and exact request nonce. A valid `clock_skew` rejection
+carries `RETRY_LANE`. It refreshes the lane's authentication clock before the next attempt. Authentication failure and
+nonce replay remain terminal. Missing, malformed, incorrectly signed, or request-mismatched metadata cannot alter the
+authentication clock.
 
 The client classifies a rejected Upgrade from the HTTP status and response headers without waiting for a response body.
 It does not follow HTTP redirects during WebSocket admission. A lane URL is an exact admission endpoint, and forwarding
 the signed hello to a redirected URL would weaken that boundary. Unsigned HTTP 408, 429, and 5xx responses are
 retryable. Every other unsigned non-upgrade HTTP response permanently rejects only that lane candidate. In particular,
-HTTP 410 triggers session replacement only when its rejection metadata authenticates a `session_gone` result.
+HTTP 410 triggers session replacement only when its rejection metadata authenticates a `SESSION_GONE` result.
 
 An invalid HTTP 101 response, including a missing, repeated, or incorrect subprotocol selection, disables that lane
 candidate. After a valid Upgrade, the client allows one handshake timeout for the complete server hello. A local timeout
@@ -1587,76 +1566,57 @@ join use the same layouts on all carriers. Success returns the accepted path gro
 Creation also returns the new session credentials. The client must receive and authenticate a successful server hello
 before sending any in-session frame.
 
-An error response contains a stable machine-readable code, error class, scope, and printable-ASCII diagnostic. The scope
-identifies the session or lane generation when applicable. The error class distinguishes `retryable`, `lane_rejected`,
-`session_gone`, and `session_rejected` outcomes. Free-form diagnostics never determine retry or exit behavior.
-Successful admission responses carry no diagnostic.
+Both hellos share a 29-byte prefix, followed by a suffix of `N` bytes and a 32-byte HMAC-SHA256 tag. Each complete hello
+occupies `61 + N` bytes. Fixed-width integers in hellos use network byte order. `U(x)` is the byte length of the
+canonical `uvarint` encoding of `x`.
 
-When WireHop rejects a parsed WebSocket request, the HTTP response carries the server hello in the `WireHop-Rejection`
-header. The HTTP status summarizes the rejection for intermediaries. In-session error frames carry the full code, class,
-scope, lane ID, generation, and bounded diagnostic. The lane ID and generation fields remain present with zero values
-for session scope.
+| Offset | Size | Client hello | Server hello |
+| ---: | ---: | --- | --- |
+| 0 | 4 | Magic `WHOP` | Magic `WHOR` |
+| 4 | 2 | Protocol version `1` | Protocol version `1` |
+| 6 | 2 | Body length | Body length |
+| 8 | 1 | Mode (`1` create, `2` join) | Result (`1` created, `2` accepted, `3` rejected) |
+| 9 | 8 | Client Unix seconds | Server Unix seconds |
+| 17 | 12 | Request nonce | Echoed request nonce |
+| 29 | N | Mode-specific suffix | Result-specific suffix |
+| 29 + N | 32 | Authentication tag | Authentication tag |
 
-Each binary hello uses an eight-byte preface followed by a bounded authenticated body. The preface contains four magic
-bytes, a big-endian `u16` version, and a big-endian `u16` body length. The body length includes the HMAC tag and
-excludes the preface. Raw stream readers reject an unknown preface or an out-of-bounds body length before reading or
-allocating the body. WebSocket readers bound each encoded admission header before decoding it and limit the first server
-message to the maximum server hello size. Fixed-width timestamps use network byte order. Lane IDs, generations, and path
-group IDs use canonical `uvarint` encoding. Rejection error codes use one byte.
+The body length includes the tag and excludes the eight-byte preface. The HMAC covers every byte before the tag,
+including the preface. Only WebSocket client hellos prepend the
+[method and path binding](#authentication-for-websocket-lanes) to the HMAC input. Raw readers check the preface and body
+length before reading or allocating the body. WebSocket readers bound encoded headers before decoding and limit the
+first server message to the maximum server hello size.
 
-All carriers use the same client hello. `V` is the combined size of its three variable integers, and `N` is the length
-of the mode-specific suffix.
+Both Unix timestamps must be positive signed 64-bit values. The server must echo the client's nonzero nonce. An
+unsupported-version rejection may use a zero nonce because the request layout is unknown.
 
-| Offset | Size | Field |
-| ---: | ---: | --- |
-| 0 | 4 | Magic `WHOP` |
-| 4 | 2 | Protocol version `1` |
-| 6 | 2 | Authenticated body length |
-| 8 | 1 | Mode: `1` create or `2` join |
-| 9 | 8 | Unix timestamp in seconds |
-| 17 | 12 | Nonce |
-| 29 | V | Lane ID, generation, and path group ID as three `uvarint` values |
-| 29 + V | N | Canonical target text for create, or 16-byte session ID for join |
-| 29 + V + N | 32 | HMAC-SHA256 tag |
+#### Client hello suffix
 
-The target is canonical ASCII `HOST:PORT` text, limited to 259 bytes. Create omits the unused session ID. Join carries
-exactly its session ID and no target. A hello occupies `61 + V + N` bytes, with an absolute maximum of 350 bytes. An
-ordinary join with single-byte lane, generation, and group values occupies 80 bytes. The HMAC covers every byte before
-the tag, including the preface and body length. WebSocket admission prepends the method and path binding described in
-[Authentication for WebSocket lanes](#authentication-for-websocket-lanes) to the HMAC input.
+Both modes start with the lane ID, generation, and path group ID as three nonzero `uvarint` values. Let `V` be their
+combined length.
 
-The following prefix is common to all server hellos. `U(x)` denotes the shortest unsigned LEB128 size of `x`.
-
-| Offset | Size | Field |
-| ---: | ---: | --- |
-| 0 | 4 | Magic `WHOR` |
-| 4 | 2 | Protocol version `1` |
-| 6 | 2 | Authenticated body length |
-| 8 | 1 | Result: `1` created, `2` accepted, or `3` rejected |
-| 9 | 12 | Echoed request nonce |
-| 21 | 8 | Server Unix timestamp in seconds |
-| 29 | Variable | Result-specific suffix |
-| After suffix | 32 | HMAC-SHA256 tag |
-
-Each result has a distinct suffix.
-
-| Result | Suffix | Complete size |
+| Mode | Remaining fields | Complete hello size |
 | --- | --- | --- |
-| Created | Receive and send times (two `u64`), session ID (16 bytes), session secret (32 bytes), path group ID (`uvarint`) | `125 + U(group)` |
-| Accepted | Receive and send times (two `u64`), session ID (16 bytes), path group ID (`uvarint`) | `93 + U(group)` |
-| Rejected | Error class (`u8`), error scope (`u8`), error code (`u8`), remaining diagnostic | `64 + diagnostic length` |
+| Create | Canonical ASCII `HOST:PORT` target, at most 259 bytes | `61 + V + target length` |
+| Join | Nonzero session ID (16 bytes) | `77 + V` |
 
-An ordinary creation response occupies 126 bytes, and a join acceptance occupies 94 bytes. A rejection omits unused
-credentials, path group fields, and monotonic bootstrap timestamps. Its diagnostic is bounded to 512 bytes, giving the
-exact maximum server hello size of 576 bytes. Error codes are the defined one-byte enumeration, and unknown values are
-rejected.
+The maximum client hello size is 350 bytes. A join with three single-byte integers occupies 80 bytes.
 
-Both hellos require a positive signed 64-bit Unix timestamp in seconds. The client nonce, lane ID, generation, and path
-group ID must be nonzero. All session IDs and session secrets must be nonzero when present.
+#### Server hello suffix
 
-The server echoes the request nonce. An unsupported-version rejection may use a zero nonce because the server cannot
-trust an unknown request layout. Successful responses require a nonzero path group ID and a server receive time no later
-than the send time. Rejections use only the authenticated Unix time for admission-clock recovery.
+Both successes start with the server receive time `t2` and send time `t3` (two `u64` values in monotonic microseconds),
+then the nonzero session ID (16 bytes) and nonzero path group ID (`uvarint`). The receive time cannot exceed the send
+time. Only creation appends the nonzero session secret. A rejection contains only [ErrorInfo](#error) in its suffix.
+
+| Result | Suffix | Complete hello size |
+| --- | --- | --- |
+| Created | Success fields, session secret (32 bytes) | `125 + U(group)` |
+| Accepted | Success fields | `93 + U(group)` |
+| Rejected | `ErrorInfo` | `63 + diagnostic length` |
+
+A single-byte path group ID gives 126 bytes for creation and 94 for join acceptance. A rejection with a 512-byte
+diagnostic sets the maximum server hello size of 575 bytes. Rejections use only the authenticated Unix time for
+admission-clock recovery.
 
 ### Carrier mapping
 
@@ -1710,14 +1670,49 @@ conventional names.
 | 5 | `PONG` | 3 to 30 bytes | Both directions after admission |
 | 6 | `RTT_CALIBRATION` | 1 to 35 bytes | Direction and phase depend on the calibration operation |
 | 7 | `ABANDON_LANE` | 2 to 20 bytes | Both directions after admission |
-| 8 | `CLOSE_SESSION` | 1 byte | Client to server after admission |
-| 9 | `ERROR` | 5 to 535 bytes | Both directions after admission |
+| 8 | `CLOSE_SESSION` | 0 bytes | Client to server after admission |
+| 9 | `ERROR` | 2 to 514 bytes | Both directions after admission |
 
-Frame IDs identify message types and do not define sending order or scheduling priority. In the client-to-server
-direction, no other in-session frame may precede the generation's clock-sync frame. The server-to-client direction may
-carry in-session frames immediately after admission.
+### Ordering and termination
 
-Any recognized frame used outside its allowed phase or direction is a protocol violation.
+Frame IDs define neither sending order nor scheduling priority. Each generation has two independently ordered
+directions. There is no total order across lanes.
+
+1. A rejected hello ends admission. A successful hello permits the server to send frames immediately.
+2. The client sends exactly one `CLOCK_SYNC` as its first frame after authenticating success. The server validates the
+   clock sample before processing any later client frame on that generation.
+3. Data and control frames may then interleave subject to their direction and phase rules. A frame in the wrong
+   direction or phase is a protocol violation.
+4. `ABANDON_LANE` targets an explicit generation. It leaves an unrelated carrying lane and the session open.
+5. `CLOSE_SESSION` and `ERROR` are final on the sending generation. Earlier frames may share the same write. After
+   writing the terminal frame the sender stops without waiting for acknowledgment. The receiver stops processing that
+   generation. `CLOSE_SESSION` and session-ending dispositions also close the other lanes. Frames already in flight in
+   the opposite direction or on another lane can cross termination.
+
+### Identifier namespaces
+
+Identifiers are nonzero. A replacement session has fresh namespaces even when the client reuses its configured lane and
+path group numbers.
+
+| Identifier | Namespace | Assignment |
+| --- | --- | --- |
+| Request nonce | Admission attempt | Client generates 12 fresh random bytes for every attempt, including retries |
+| Session ID | Server | Server generates 16 random bytes at creation and retains the ID across joins |
+| Path group ID | Session | Client assigns one stable number per configured group |
+| Lane ID | Session | Client assigns one stable number per configured lane and binds it to a path group |
+
+The following unsigned 64-bit counters start at 1 and never wrap. A receiver can observe gaps except in Ping IDs.
+
+| Counter | Namespace | Advancement | On exhaustion |
+| --- | --- | --- | --- |
+| Generation | Lane in a session | Client increments per reconnect attempt | Replace session |
+| Packet ID | Session direction | Sender increments per new packet | Replace session |
+| Ping ID | Lane generation and direction | Sender increments per Ping | Reconnect lane |
+| Calibration operation ID | Session | Client increments per operation, shared across targets | Stop calibration |
+
+The server requires a strictly newer generation on each join. Packet copies retain their ID and can arrive out of order.
+Capacity probes consume no packet ID. A Pong echoes the Ping ID. The Data count and latest Ping ID in `LANE_PROGRESS`
+are cumulative observations, initially zero. Reports can skip intermediate values.
 
 ### Frame definitions
 
@@ -1730,9 +1725,8 @@ and Error consume their remaining content as specified below.
 The payload contains the client's request send time and response receive time in monotonic microseconds, in that order.
 The receive time must be at least the send time.
 
-The client must send exactly one `CLOCK_SYNC` as its first in-session frame on each accepted generation. The server
-combines those two fields with the receive and send times from its admission response on the same generation. Clock
-mapping and its uncertainty determine whether the sample is usable.
+The server combines these fields with the receive and send times from its admission response on the same generation.
+Clock mapping and its uncertainty determine whether the sample is usable.
 
 #### Data
 
@@ -1786,8 +1780,8 @@ generation. The report identifies the generation being acknowledged independentl
 
 The payload contains only the Ping ID.
 
-Ping IDs are nonzero, start at 1 for each connection generation, and never wrap. Exhausting the counter ends that
-generation. Each lane permits one outstanding Ping in each direction. The sender retains its send time locally.
+Each direction permits one outstanding Ping per generation. The sender retains its send time locally. The receiver
+rejects a first ID other than 1 and any subsequent gap, repetition, or decrease.
 
 #### Pong
 
@@ -1802,17 +1796,17 @@ Every RTT calibration frame starts with a kind that determines the remaining fie
 
 | Value | Kind | Direction | Remaining payload, in wire order |
 | ---: | --- | --- | --- |
-| 1 | Request | Server to client | None |
-| 2 | Begin | Client to server | Operation ID |
-| 3 | Ready | Server to client | Operation ID, `accepted` |
-| 4 | Probe | Client to server | Operation ID, probe send time `t1`, remaining hold in microseconds |
-| 5 | Reply | Server to client | Operation ID, receive time `t2`, reply send time `t3`, remaining hold in microseconds |
-| 6 | Result | Client to server | Operation ID, `valid`, reply receive time `t4` |
+| 1 | `HINT` | Server to client | None |
+| 2 | `BEGIN` | Client to server | Operation ID |
+| 3 | `READY` | Server to client | Operation ID, `accepted` |
+| 4 | `PROBE` | Client to server | Operation ID, probe send time `t1`, remaining hold in microseconds |
+| 5 | `REPLY` | Server to client | Operation ID, receive time `t2`, reply send time `t3`, remaining hold in microseconds |
+| 6 | `RESULT` | Client to server | Operation ID, `valid`, reply receive time `t4` |
 
-Request asks the client to consider RTT calibration without promising a pause. Only the client allocates operation IDs.
-IDs are nonzero session counters independent of Ping IDs. Request has no operation ID. Exhausting the operation counter
-disables further calibration without disrupting Data. Concurrent targets share the operation ID and session pause, while
-each exchange uses its actual carrier generation.
+A Hint invites the client to consider calibrating the carrying generation. It has no operation ID, promises no pause,
+and requires no response. The client may coalesce or ignore hints. A transaction starts with Begin and proceeds through
+Ready, Probe, Reply, and Result. Concurrent targets share the client-assigned operation ID and session pause. Each
+exchange uses its actual carrier generation.
 
 In Ready, `accepted = 1` confirms completed server preparation and prefix proof. A value of `0` rejects preparation
 without acquiring a pause for that request. In Result, `valid = 1` reports a client-validated and applied timing sample.
@@ -1824,11 +1818,11 @@ the calibration. Receive time `t2` cannot exceed reply send time `t3`. The maxim
 full-width operation ID and timestamps and a four-byte hold.
 
 Frames from retired connection generations are ignored. On a current generation, direction is checked before operation
-identity, so a wrong-direction message is a protocol violation even when its operation ID is stale. Request is a
-coalescing hint. Begin can start a new operation or enroll a target during an active operation's preparation. A repeated
-Begin for a target that has already begun is ignored. Outside the active operation the server ignores IDs below the
-highest Begin ID it has seen. If it declined that highest ID, it also declines the first Begin for that ID on each
-additional lane. This decision holds even if the cooldown ends between arrivals. Other repeated IDs are ignored.
+identity, so a wrong-direction message is a protocol violation even when its operation ID is stale. Begin can start a
+new operation or enroll a target during an active operation's preparation. A repeated Begin for a target that has
+already begun is ignored. Outside the active operation the server ignores IDs below the highest Begin ID it has seen. If
+it declined that highest ID, it also declines the first Begin for that ID on each additional lane. This decision holds
+even if the cooldown ends between arrivals. Other repeated IDs are ignored.
 
 For Ready, Probe, Reply, and Result, an operation ID that does not match the active operation is ignored, whether it is
 lower or higher. Messages for unenrolled or completed targets are also ignored after direction validation. For a live
@@ -1842,21 +1836,21 @@ abandonment of that exact generation over any active lane.
 
 #### Close session
 
-The payload contains one close reason (`u8`).
-
-| Value | Close reason |
-| ---: | --- |
-| 1 | `client_shutdown` |
-
-Only the client can send `CLOSE_SESSION` after admission. The carrying lane binds it to the session, so it carries no
-session ID. Unknown reasons are protocol violations.
+Only the client can send `CLOSE_SESSION`. It has an empty payload. The complete frame is `08 00` in hexadecimal. Any
+nonzero payload length is invalid. The carrying lane identifies the session.
 
 #### Error
 
-Payload, in wire order: code, class (`u8`), scope (`u8`), lane ID, generation, and the remaining diagnostic bytes. The
-diagnostic is limited to 512 printable-ASCII bytes.
+An admission rejection suffix and an in-session `ERROR` payload use the same `ErrorInfo` layout. The admission attempt
+or carrying generation identifies the affected lane and session. The sender cannot name a different generation.
 
-Error codes identify the cause independently of retry behavior and scope:
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 1 | Code (`u8`) |
+| 1 | 1 | Disposition (`u8`) |
+| 2 | 0 to 512 | Remaining bytes, each in the printable ASCII range `0x20` through `0x7e` |
+
+The code identifies the cause independently of the recovery decision.
 
 | Value | Error code |
 | ---: | --- |
@@ -1875,31 +1869,23 @@ Error codes identify the cause independently of retry behavior and scope:
 | 13 | `internal` |
 | 14 | `clock_skew` |
 
-Classes determine retry and rejection behavior:
+The disposition identifies the affected resource and the recovery action. The
+[client's admission state](#error-classification) determines whether a candidate can affect an existing session.
 
-| Value | Error class | Allowed scope |
+| Value | Disposition | Effect |
 | ---: | --- | --- |
-| 1 | `retryable` | Lane or session |
-| 2 | `lane_rejected` | Lane |
-| 3 | `session_gone` | Session |
-| 4 | `session_rejected` | Session |
+| 1 | `RETRY_LANE` | Retry the lane after backoff |
+| 2 | `REJECT_LANE` | Stop using that lane for the session |
+| 3 | `RETRY_SESSION` | Retry creation or replace the session after backoff |
+| 4 | `SESSION_GONE` | The session is absent. Retry creation or invalidate the retained session |
+| 5 | `REJECT_SESSION` | Reject the creation candidate or terminate the established session |
 
-Scopes identify the affected resource:
+Unknown codes and dispositions are invalid. `clock_skew` is valid only in an admission rejection with `RETRY_LANE`.
+Diagnostic text has no effect on recovery.
 
-| Value | Error scope |
-| ---: | --- |
-| 1 | `lane` |
-| 2 | `session` |
-
-Unknown enum values and invalid class/scope combinations are protocol violations. Lane scope requires a nonzero lane ID
-and generation, while session scope requires both fields to be zero. After admission, a lane-scoped Error must identify
-the carrying lane and its current generation. The `clock_skew` code is valid only in an admission rejection, not an
-in-session Error frame.
-
-When a lane detects a protocol violation in an in-session frame, it attempts to queue a lane-scoped protocol-violation
-error through the normal single writer. If the bounded control queue accepts it, the lane waits at most 200 milliseconds
-for the write-completion callback before closing. Transport failures and local UDP failures close through their own
-lifecycle paths and are not mislabeled as peer violations.
+On an in-session protocol violation the receiver attempts to queue `ERROR` with `protocol_violation` and `REJECT_LANE`
+through the normal single writer. If the bounded control queue accepts it, the lane waits at most 200 milliseconds for
+write completion before closing. Transport and local UDP failures follow their own lifecycle paths.
 
 ### Delivery feedback and packet identity
 
@@ -2039,15 +2025,15 @@ rule and fails the generation instead of silently discarding a response.
 
 Coordinated RTT calibration uses an independent, client-owned session transaction. At most one operation owns Data gates
 across all lanes. Repeated requests for the same generation coalesce. When preparation starts, each endpoint enrolls its
-current directional primary. The client includes its primary directly, and the server requests its primary without
-waiting for a separate timing-refresh decision. Every target sends its own Begin, Ready, Probe, Reply, and Result on its
-actual carrier, using the same operation ID and session pause. Each Ready acknowledges that carrier's membership and the
-shared session prefix proof. The server waits for Begin on every locally enrolled target before sending any Ready. The
-client waits for Ready on every enrolled target before sending any Probe. These barriers prevent a faster connection
-from completing the transaction before a slower connection announces its membership, even when the initial Begins arrive
-out of order. The cohort cannot grow after timing begins. An empty unrequested standby does not participate in the timed
-exchange. Every session lane's committed Data prefix must still drain to remove the session's own load from shared
-bottlenecks.
+current directional primary. The client includes its primary directly, and the server sends a Hint on its primary
+without waiting for a separate timing-refresh decision. Every target sends its own Begin, Ready, Probe, Reply, and
+Result on its actual carrier, using the same operation ID and session pause. Each Ready acknowledges that carrier's
+membership and the shared session prefix proof. The server waits for Begin on every locally enrolled target before
+sending any Ready. The client waits for Ready on every enrolled target before sending any Probe. These barriers prevent
+a faster connection from completing the transaction before a slower connection announces its membership, even when the
+initial Begins arrive out of order. The cohort cannot grow after timing begins. An empty unrequested standby does not
+participate in the timed exchange. Every session lane's committed Data prefix must still drain to remove the session's
+own load from shared bottlenecks.
 
 ##### Calibration exchange
 
@@ -2057,8 +2043,8 @@ The calibration exchange proceeds as follows.
    enrolled carrier. Begin requests preparation without asserting that the client's prefix has already drained
 2. Each endpoint pauses new ingress admission and drains accepted ingress, scheduler-held packets, and queued
    application Data. It then closes its Data gates and awaits cumulative lane progress reports covering every committed
-   prefix. The server also requests any different directional primary and waits for Begin on every enrolled carrier
-   before sending Ready on each target's actual carrier. Client preparation proceeds concurrently
+   prefix. The server also sends a Hint on any different directional primary and waits for Begin on every enrolled
+   carrier before sending Ready on each target's actual carrier. Client preparation proceeds concurrently
 3. Only after its local prefix proof and every target's Ready arrive does the client seal the cohort and queue each
    target's Probe. Each target's writer samples `t1` and sends Probe on that actual carrier
 4. The server samples `t2` when parsing Probe and `t3` when its writer builds the corresponding Reply. A positive Reply
@@ -2079,8 +2065,8 @@ A server that is busy, cooling down, or unable to queue a new drain sends a nega
 the rejected ID remains the latest. Each lane needs its own response so the client can release the pause without waiting
 for the transaction timeout. A negative Ready retires only its target. Remaining ready targets proceed regardless of
 response order without extending the captured deadline or bypassing the local prefix proof. If the server cannot queue
-its primary's initial Request, it removes that unannounced member so the other carriers can still prepare. The client
-can still enroll that carrier with its own Begin before timing starts.
+its primary's initial Hint, it removes that unannounced member so the other carriers can still prepare. The client can
+still enroll that carrier with its own Begin before timing starts.
 
 If the server cannot enqueue a Reply, it retires only that target. No Reply reached the carrier writer, so that target
 has not exposed a hold promise. Other targets retain their existing promises, and the client's independent Probe promise
@@ -2097,7 +2083,7 @@ sequenceDiagram
     and Server preparation
         S->>S: Pause admission, drain accepted work, enroll directional primary
         opt Another directional primary needs enrollment
-            S->>C: Request on that carrier
+            S->>C: Hint on that carrier
             C->>S: Begin(id) on that carrier
         end
         S->>S: Await every target Begin and parsed prefixes
@@ -2151,20 +2137,20 @@ phases cannot extend a pause. Deadline expiry resumes Data, and session shutdown
 completions cannot release a newer operation. Failure to measure is not a connection-liveness failure. Ordinary carrier
 errors still follow normal lane teardown.
 
-A server that wants a refresh sends a throttled Request without pausing Data. The client decides when to start. Every
-local attempt is followed by at least five seconds without another attempt and a quiet interval of at least 49 times its
+A server that wants a refresh sends a throttled Hint without pausing Data. The client decides when to start. Every local
+attempt is followed by at least five seconds without another attempt and a quiet interval of at least 49 times its
 actual supply pause duration, measured from pausing ingress admission until every current store and ingress reopen.
 Waiting for discovery does not incur pause cost. This bounds recurring pause cost to at most two percent in the runtime
 clock. End-to-end throughput loss can be higher. An inner transport can time out while feedback waits behind the pause
 and may need additional time to rebuild its congestion window after Data resumes. This is a local controller policy, not
 a wire requirement. Low RTT samples from ordinary traffic can still lower the minimum between calibrations.
 
-Requests for another carrier can join during preparation without acquiring another pause or consuming another operation
-ID. Including both directional primaries lets them calibrate independently before the shared cost governor starts its
-quiet interval, even when one controller has not yet requested a refresh. Requests after timing begins and during
-cooldown coalesce without a pending-target queue. Unrequested carriers receive no incidental calibration. Each target
-still requires its own valid timestamps, unchanged generation, and live prefix proof. Late requests and targets that
-cannot finish within the original pause must wait for fresh eligible evidence after cooldown.
+The client can act on a Hint to enroll another carrier during preparation without acquiring another pause or consuming
+another operation ID. Including both directional primaries lets them calibrate independently before the shared cost
+governor starts its quiet interval, even when one controller has not yet requested a refresh. Hints after timing begins
+and during cooldown coalesce without a pending-target queue. Unrequested carriers receive no incidental calibration.
+Each target still requires its own valid timestamps, unchanged generation, and live prefix proof. Late requests and
+targets that cannot finish within the original pause must wait for fresh eligible evidence after cooldown.
 
 ##### Draining accepted work
 
@@ -2237,10 +2223,10 @@ and operating RTT after applying the new propagation floor. Subsequent accepted 
 reference, and valid ordinary timing observations lower the RTT reference as the average converges. These improvements
 update references even when cooldown or horizon checks suppress a request. Another local attempt requires a rate
 decrease exceeding 25 percent from that reference or an RTT increase of at least the greater of 50 milliseconds and one
-quarter of the minimum. A rate increase or falling RTT alone does not request another proof. A server request can
-trigger client measurement without client capacity evidence. In-flight request suppression still applies, and later low
-samples do not cancel already queued requests because a peer demand can describe a different outbound condition. Failed
-or unusable exchanges preserve eligibility for a later retry. A successfully applied measurement replaces the minimum
+quarter of the minimum. A rate increase or falling RTT alone does not request another proof. A server Hint can trigger
+client measurement without client capacity evidence. In-flight request suppression still applies, and later low samples
+do not cancel already queued requests because a peer demand can describe a different outbound condition. Failed or
+unusable exchanges preserve eligibility for a later retry. A successfully applied measurement replaces the minimum
 without pulling the ordinary RTT average down merely because the session temporarily emptied its own queues.
 
 ## Protocol design tradeoffs
@@ -2527,13 +2513,13 @@ target preparation.
 
 The client writes one timestamped structured warning when a permanently failed lane is disabled while another supervisor
 keeps the client running. The warning identifies the lane occurrence, canonical URL, optional fixed resolution, and
-either the local error or stable remote code, class, and scope. Individual lane supervisors also report prolonged
+either the local error or stable remote code and disposition. Individual lane supervisors also report prolonged
 retryable instability, using a 30-second quiet window and at most one warning per minute. Briefly successful reconnects
 do not reset that window. Thirty seconds of sustained service produces one recovery message if a warning was emitted and
 resets the window for a subsequent outage. Local abandonment retains its specific error cause. TLS handshake failures
 report local transport categories without certificate names or other peer-controlled fields. The underlying error
 remains available for retry and certificate-failure classification. WebSocket close failures retain the close status
-without the peer's reason text. Remote admission and relay errors retain code, class, and scope even when formatted as a
+without the peer's reason text. Remote admission and relay errors retain code and disposition even when formatted as a
 terminal command error. Failed HTTP upgrades retain the status without echoing untrusted response headers. Malformed
 HTTP responses use local transport error categories, preserving the underlying error for retry and TLS failure
 classification without formatting the parser's raw response text.
@@ -2549,9 +2535,9 @@ recovered HTTP server failures. Authentication failures, malformed unauthenticat
 routine TLS scans, connection loss, ping timeout, retryable lane failure, peer shutdown, and process cancellation are
 silent. Successful clock-skew correction and session replacement without prolonged preparation are also silent. Terminal
 listener or process failures are returned to the command layer and printed once instead of also being logged as
-warnings. For an admitted lane, the server logs a peer-reported protocol violation by stable code, class, and scope.
-Other peer error frames remain silent on the server. Client and server logs never include peer-controlled diagnostics,
-tokens, session secrets, or packet payloads.
+warnings. For an admitted lane, the server logs a peer-reported protocol violation by stable code and disposition. Other
+peer error frames remain silent on the server. Client and server logs never include peer-controlled diagnostics, tokens,
+session secrets, or packet payloads.
 
 Temporary listener failures caused by resource pressure or an incoming connection's network error do not stop the
 server. Raw stream listeners retry with a delay starting at five milliseconds and capped at one second. Cancellation

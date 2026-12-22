@@ -92,6 +92,38 @@ func TestLanePingExposure(t *testing.T) {
 	})
 }
 
+func TestLanePingIDExhaustion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
+		lane.exposedPingID.Store(math.MaxUint64 - 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { result <- lane.ping(ctx) }()
+		request := <-lane.control
+		frame, err := request.build(123)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ping, err := protocol.ParseTimingPing(frame)
+		if err != nil || ping.ID != math.MaxUint64 {
+			t.Fatalf("last Ping = %+v, %v", ping, err)
+		}
+		request.sent()
+		if _, ok := lane.completePing(ping.ID); !ok {
+			t.Fatal("last Pong did not complete the request")
+		}
+		select {
+		case err := <-result:
+			if !errors.Is(err, ErrPingIDExhausted) {
+				t.Fatalf("ping() = %v, want %v", err, ErrPingIDExhausted)
+			}
+		case <-lane.control:
+			t.Fatal("queued a Ping after ID exhaustion")
+		}
+	})
+}
+
 func TestLaneEffectiveReportInterval(t *testing.T) {
 	lane := &Lane{reportInterval: 25 * time.Millisecond}
 	for _, tt := range []struct {

@@ -69,10 +69,7 @@ func TestSchedulerObserveAbandonLane(t *testing.T) {
 }
 
 func TestSchedulerCloseSession(t *testing.T) {
-	frame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	for _, tt := range []struct {
 		name       string
 		registered bool
@@ -99,8 +96,8 @@ func TestSchedulerCloseSession(t *testing.T) {
 			var preferred protocol.LaneID
 			new(Scheduler).applyEvent(lanes, &preferred,
 				schedulerEvent{
-					kind:   schedulerCloseSession,
-					frame:  frame,
+					kind: schedulerCloseSession,
+
 					result: result,
 				}, time.Now(), false)
 			if err := <-result; !errors.Is(err, ErrNoActiveLane) {
@@ -132,8 +129,8 @@ func TestSchedulerCloseSession(t *testing.T) {
 			results[index] = make(chan error, 1)
 			new(Scheduler).applyEvent(lanes, &preferred,
 				schedulerEvent{
-					kind:   schedulerCloseSession,
-					frame:  frame,
+					kind: schedulerCloseSession,
+
 					result: results[index],
 				}, time.Now(), false)
 			select {
@@ -171,8 +168,8 @@ func TestSchedulerCloseSession(t *testing.T) {
 		var preferred protocol.LaneID
 		new(Scheduler).applyEvent(map[protocol.LaneID]*scheduledLane{lane.registration.LaneID: lane}, &preferred,
 			schedulerEvent{
-				kind:   schedulerCloseSession,
-				frame:  frame,
+				kind: schedulerCloseSession,
+
 				result: result,
 			}, time.Now(), false)
 		if err := <-result; err != nil {
@@ -194,9 +191,8 @@ func TestSchedulerCloseSession(t *testing.T) {
 			lane := schedulerLane(t, 1, 1, 1, 1_000_000)
 			var complete func()
 			lane.registration.SendControl = func(frame protocol.Frame, callback func()) bool {
-				reason, err := protocol.ParseCloseSession(frame)
-				if err != nil || reason != protocol.CloseClientShutdown {
-					t.Fatalf("ParseCloseSession() = %v, %v", reason, err)
+				if frame.Type != protocol.FrameCloseSession || len(frame.Payload) != 0 {
+					t.Fatalf("unexpected close frame: %+v", frame)
 				}
 				complete = callback
 				return true
@@ -204,7 +200,7 @@ func TestSchedulerCloseSession(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			result := make(chan error, 1)
-			go func() { result <- scheduler.CloseSession(ctx, protocol.CloseClientShutdown) }()
+			go func() { result <- scheduler.CloseSession(ctx) }()
 			synctest.Wait()
 			var preferred protocol.LaneID
 			scheduler.applyEvent(map[protocol.LaneID]*scheduledLane{lane.registration.LaneID: lane},
@@ -218,7 +214,7 @@ func TestSchedulerCloseSession(t *testing.T) {
 			for range cap(scheduler.events) {
 				scheduler.events <- schedulerEvent{}
 			}
-			if err := scheduler.CloseSession(ctx, protocol.CloseClientShutdown); !errors.Is(err, context.Canceled) {
+			if err := scheduler.CloseSession(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("CloseSession() with full event queue = %v, want canceled", err)
 			}
 		})

@@ -18,32 +18,33 @@ func TestRejectionRoundTrip(t *testing.T) {
 		diagnostic  string
 		encodedSize int
 	}{
-		{name: "Ordinary", diagnostic: "request timestamp rejected", encodedSize: 120},
-		{name: "MaximumDiagnostic", diagnostic: strings.Repeat("x", protocol.MaxDiagnosticSize), encodedSize: 768},
+		{name: "Ordinary", diagnostic: "request timestamp rejected", encodedSize: 119},
+		{name: "MaximumDiagnostic", diagnostic: strings.Repeat("x", protocol.MaxDiagnosticSize), encodedSize: 767},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			rejection := protocol.ServerHello{
+			reply := protocol.ServerHello{
 				Result:            protocol.ServerRejected,
-				RequestNonce:      protocol.Nonce{1},
 				ServerUnixSeconds: 1_700_000_000,
-				ErrorCode:         protocol.ErrorClockSkew,
-				ErrorClass:        protocol.ErrorRetryable,
-				ErrorScope:        protocol.ErrorScopeLane,
-				Diagnostic:        tt.diagnostic,
+				RequestNonce:      protocol.Nonce{1},
+				Rejection: protocol.ErrorInfo{
+					Code:        protocol.ErrorClockSkew,
+					Disposition: protocol.RetryLane,
+					Diagnostic:  tt.diagnostic,
+				},
 			}
-			if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
+			if err := protocol.SignServerHello(&reply, []byte("test key")); err != nil {
 				t.Fatal(err)
 			}
 			headers := make(http.Header)
-			if err := SetRejection(headers, rejection); err != nil {
+			if err := SetRejection(headers, reply); err != nil {
 				t.Fatal(err)
 			}
 			if size := len(headers.Get(headerRejection)); size != tt.encodedSize {
 				t.Fatalf("encoded header size = %d, want %d", size, tt.encodedSize)
 			}
 			parsed, err := ParseRejection(headers)
-			if err != nil || parsed != rejection {
-				t.Fatalf("ParseRejection() = %#v, %v, want %#v", parsed, err, rejection)
+			if err != nil || parsed != reply {
+				t.Fatalf("ParseRejection() = %#v, %v, want %#v", parsed, err, reply)
 			}
 			if err := protocol.VerifyServerHello(parsed, []byte("test key")); err != nil {
 				t.Fatal(err)
@@ -53,19 +54,20 @@ func TestRejectionRoundTrip(t *testing.T) {
 }
 
 func TestRejectionErrors(t *testing.T) {
-	rejection := protocol.ServerHello{
+	reply := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      protocol.Nonce{1},
 		ServerUnixSeconds: 1_700_000_000,
-		ErrorCode:         protocol.ErrorAuthentication,
-		ErrorClass:        protocol.ErrorSessionRejected,
-		ErrorScope:        protocol.ErrorScopeSession,
+		RequestNonce:      protocol.Nonce{1},
+		Rejection: protocol.ErrorInfo{
+			Code:        protocol.ErrorAuthentication,
+			Disposition: protocol.RejectSession,
+		},
 	}
-	if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
+	if err := protocol.SignServerHello(&reply, []byte("test key")); err != nil {
 		t.Fatal(err)
 	}
 	headers := make(http.Header)
-	if err := SetRejection(headers, rejection); err != nil {
+	if err := SetRejection(headers, reply); err != nil {
 		t.Fatal(err)
 	}
 	headers.Add(headerRejection, headers.Get(headerRejection))
@@ -73,11 +75,11 @@ func TestRejectionErrors(t *testing.T) {
 		t.Fatalf("ParseRejection() duplicate error = %v, want %v", err, ErrInvalid)
 	}
 	headers = make(http.Header)
-	rejection.Diagnostic = "x"
-	if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
+	reply.Rejection.Diagnostic = "x"
+	if err := protocol.SignServerHello(&reply, []byte("test key")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetRejection(headers, rejection); err != nil {
+	if err := SetRejection(headers, reply); err != nil {
 		t.Fatal(err)
 	}
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -92,7 +94,7 @@ func TestRejectionErrors(t *testing.T) {
 	if _, err := ParseRejection(headers); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("ParseRejection() noncanonical error = %v, want %v", err, ErrInvalid)
 	}
-	for _, value := range []string{"***", strings.Repeat("A", 769)} {
+	for _, value := range []string{"***", strings.Repeat("A", 768)} {
 		headers = make(http.Header)
 		headers.Set(headerRejection, value)
 		if _, err := ParseRejection(headers); !errors.Is(err, ErrInvalid) {
@@ -102,19 +104,20 @@ func TestRejectionErrors(t *testing.T) {
 }
 
 func TestParseRejectionLineBreaks(t *testing.T) {
-	rejection := protocol.ServerHello{
+	reply := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      protocol.Nonce{1},
 		ServerUnixSeconds: 1_700_000_000,
-		ErrorCode:         protocol.ErrorAuthentication,
-		ErrorClass:        protocol.ErrorSessionRejected,
-		ErrorScope:        protocol.ErrorScopeSession,
+		RequestNonce:      protocol.Nonce{1},
+		Rejection: protocol.ErrorInfo{
+			Code:        protocol.ErrorAuthentication,
+			Disposition: protocol.RejectSession,
+		},
 	}
-	if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
+	if err := protocol.SignServerHello(&reply, []byte("test key")); err != nil {
 		t.Fatal(err)
 	}
 	headers := make(http.Header)
-	if err := SetRejection(headers, rejection); err != nil {
+	if err := SetRejection(headers, reply); err != nil {
 		t.Fatal(err)
 	}
 	canonical := headers.Get(headerRejection)
@@ -141,24 +144,25 @@ func TestParseRejectionLineBreaks(t *testing.T) {
 
 func FuzzParseRejection(f *testing.F) {
 	var validSeeds []string
-	for _, value := range []string{"", "***", strings.Repeat("A", 769)} {
+	for _, value := range []string{"", "***", strings.Repeat("A", 768)} {
 		f.Add(value)
 	}
 	for _, diagnostic := range []string{"", strings.Repeat("x", protocol.MaxDiagnosticSize)} {
-		rejection := protocol.ServerHello{
+		reply := protocol.ServerHello{
 			Result:            protocol.ServerRejected,
-			RequestNonce:      protocol.Nonce{1},
 			ServerUnixSeconds: 1_700_000_000,
-			ErrorCode:         protocol.ErrorAuthentication,
-			ErrorClass:        protocol.ErrorSessionRejected,
-			ErrorScope:        protocol.ErrorScopeSession,
-			Diagnostic:        diagnostic,
+			RequestNonce:      protocol.Nonce{1},
+			Rejection: protocol.ErrorInfo{
+				Code:        protocol.ErrorAuthentication,
+				Disposition: protocol.RejectSession,
+				Diagnostic:  diagnostic,
+			},
 		}
-		if err := protocol.SignServerHello(&rejection, []byte("test key")); err != nil {
+		if err := protocol.SignServerHello(&reply, []byte("test key")); err != nil {
 			f.Fatal(err)
 		}
 		headers := make(http.Header)
-		if err := SetRejection(headers, rejection); err != nil {
+		if err := SetRejection(headers, reply); err != nil {
 			f.Fatal(err)
 		}
 		value := headers.Get(headerRejection)

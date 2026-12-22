@@ -87,17 +87,17 @@ func TestWebSocketAdmissionAfterUpgrade(t *testing.T) {
 		extraHeader string
 		message     string
 		wantErr     error
-		disposition failureDisposition
+		disposition protocol.ErrorDisposition
 		wait        time.Duration
 	}{
 		{
 			name: "DuplicateSubprotocol", extraHeader: "Sec-WebSocket-Protocol: other.v1\r\n",
-			wantErr: ErrUnexpectedServerResponse, disposition: failureCloseLane,
+			wantErr: ErrUnexpectedServerResponse, disposition: protocol.RejectLane,
 		},
-		{name: "MissingMessage", wantErr: context.DeadlineExceeded, disposition: failureRetry, wait: time.Second},
+		{name: "MissingMessage", wantErr: context.DeadlineExceeded, disposition: protocol.RetryLane, wait: time.Second},
 		{
 			name: "MissingContinuation", message: "\x02\x04WHOR",
-			wantErr: context.DeadlineExceeded, disposition: failureRetry, wait: time.Second,
+			wantErr: context.DeadlineExceeded, disposition: protocol.RetryLane, wait: time.Second,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -183,13 +183,13 @@ func TestAdmissionAttemptAccept(t *testing.T) {
 			}
 			response := protocol.ServerHello{
 				Result:            protocol.ServerSessionCreated,
-				RequestNonce:      attempt.hello.Nonce,
 				ServerUnixSeconds: 5000,
-				SessionID:         protocol.SessionID{2},
-				SessionSecret:     protocol.SessionSecret{3},
-				PathGroupID:       attempt.hello.PathGroupID,
+				RequestNonce:      attempt.hello.Nonce,
 				ReceiveMicros:     timing.RemoteReceiveMicros,
 				SendMicros:        timing.RemoteSendMicros,
+				SessionID:         protocol.SessionID{2},
+				PathGroupID:       attempt.hello.PathGroupID,
+				SessionSecret:     protocol.SessionSecret{3},
 			}
 			if err := protocol.SignServerHello(&response, attempt.key); err != nil {
 				t.Fatal(err)
@@ -199,7 +199,7 @@ func TestAdmissionAttemptAccept(t *testing.T) {
 				if got := clock.Unix(); got != 1000 {
 					t.Fatalf("unusable sample updated the authentication clock to %d", got)
 				}
-				if !errors.Is(err, relay.ErrStaleClockSample) || classifyLaneFailure(err) != failureRetry {
+				if !errors.Is(err, relay.ErrStaleClockSample) || classifyLaneFailure(err) != protocol.RetryLane {
 					t.Fatalf("uncertain admission = %v, want recoverable timing failure", err)
 				}
 			} else if err != nil || lane.timing != timing || lane.mapping.UncertaintyMicros != 5_000_000 {

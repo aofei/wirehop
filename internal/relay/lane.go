@@ -31,6 +31,9 @@ var (
 	// ErrPingTimeout indicates that a written timing request remained pending while the lane stopped receiving frames.
 	ErrPingTimeout = errors.New("lane ping timed out without receive progress")
 
+	// ErrPingIDExhausted requires a new lane generation before sending another Ping.
+	ErrPingIDExhausted = errors.New("lane ping ID exhausted")
+
 	// ErrUnexpectedPong indicates a response that does not match the sole outstanding timing request.
 	ErrUnexpectedPong = errors.New("unexpected lane pong")
 
@@ -50,13 +53,11 @@ type carrierAborter interface {
 }
 
 // RemoteError preserves one machine-readable in-session error received from the peer.
-type RemoteError struct {
-	Value protocol.ErrorFrame
-}
+type RemoteError protocol.ErrorInfo
 
 // Error returns stable remote metadata without exposing the peer's diagnostic text.
 func (e *RemoteError) Error() string {
-	return fmt.Sprintf("remote relay error %d (class=%d, scope=%d)", e.Value.Code, e.Value.Class, e.Value.Scope)
+	return fmt.Sprintf("remote relay error %d (disposition=%d)", e.Code, e.Disposition)
 }
 
 const (
@@ -114,12 +115,12 @@ type LaneConfig struct {
 	Clock    Clock
 	Observer LaneObserver
 
-	// CloseSession handles client shutdown frames. A nil callback rejects them in this lane direction.
-	CloseSession func(protocol.CloseReason)
+	// CloseSession ends a server session on client shutdown or a session-wide Error. Clients leave it nil to
+	// reject incoming CloseSession frames and handle errors through the supervisor.
+	CloseSession func()
 
-	SessionFailure func()
-	LaneID         protocol.LaneID
-	Generation     uint64
+	LaneID     protocol.LaneID
+	Generation uint64
 
 	// InitialTiming supplies the client's first ClockSync frame and initial feedback interval.
 	InitialTiming *clockmap.Sample
@@ -141,8 +142,7 @@ type Lane struct {
 	store             *TransmissionStore
 	clock             Clock
 	observer          LaneObserver
-	closeSession      func(protocol.CloseReason)
-	sessionFailure    func()
+	closeSession      func()
 	laneID            protocol.LaneID
 	generation        uint64
 	admissionTiming   AdmissionTiming
@@ -231,7 +231,6 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		clock:            config.Clock,
 		observer:         config.Observer,
 		closeSession:     config.CloseSession,
-		sessionFailure:   config.SessionFailure,
 		laneID:           config.LaneID,
 		generation:       config.Generation,
 		admissionTiming:  config.AdmissionTiming,
@@ -262,7 +261,9 @@ func NewLane(config LaneConfig) (*Lane, error) {
 	return lane, nil
 }
 
-// Run serves the lane until cancellation, carrier failure, or a protocol error.
+// Run serves one generation. A successful local terminal write returns nil. A peer violation still returns the
+// original read error after the best-effort Error response. A terminal frame parsed on a live generation takes
+// precedence over a concurrent write failure and any cancellation by the session close callback.
 func (l *Lane) Run(ctx context.Context) error {
 	parent := ctx
 	ctx, cancel := context.WithCancel(parent)
@@ -279,14 +280,24 @@ func (l *Lane) Run(ctx context.Context) error {
 		})
 	}
 	start(l.write, true)
-	start(l.read, false)
+	// A failed write can start teardown while the reader still holds a complete batch. Only the reader records
+	// the peer's decision, and Run consumes it after all workers exit. A retired generation has no such authority.
+	var terminal error
+	start(func(ctx context.Context) error {
+		err := l.read(ctx)
+		remote, _ := err.(*RemoteError)
+		if (err == ErrRemoteClosed || remote != nil) && parent.Err() == nil {
+			terminal = err
+			if l.closeSession != nil && (err == ErrRemoteClosed || remote.Disposition.EndsSession()) {
+				l.closeSession()
+			}
+		}
+		return err
+	}, false)
 	start(l.report, false)
 	start(l.ping, false)
 	first := <-results
 	err := first.err
-	if err == nil {
-		err = ErrRemoteClosed
-	}
 	if IsProtocolViolation(err) {
 		l.reportProtocolViolation(parent, err)
 	}
@@ -306,21 +317,21 @@ func (l *Lane) Run(ctx context.Context) error {
 		l.carrier.Close()
 	}
 	workers.Wait()
+	if terminal != nil {
+		return terminal
+	}
 	if parent.Err() != nil {
 		return context.Cause(parent)
 	}
 	return err
 }
 
-// reportProtocolViolation sends one bounded lane-scoped error before carrier teardown.
+// reportProtocolViolation attempts to send a bounded RejectLane error before carrier teardown.
 func (l *Lane) reportProtocolViolation(parent context.Context, violation error) {
-	frame, err := protocol.MarshalErrorFrame(protocol.ErrorFrame{
-		Code:       protocol.ErrorProtocolViolation,
-		Class:      protocol.ErrorLaneRejected,
-		Scope:      protocol.ErrorScopeLane,
-		LaneID:     l.laneID,
-		Generation: l.generation,
-		Diagnostic: violation.Error(),
+	frame, err := protocol.MarshalErrorFrame(protocol.ErrorInfo{
+		Code:        protocol.ErrorProtocolViolation,
+		Disposition: protocol.RejectLane,
+		Diagnostic:  violation.Error(),
 	})
 	if err != nil {
 		return
@@ -344,7 +355,6 @@ func (l *Lane) ping(ctx context.Context) error {
 	nextPingAt := time.Now().Add(phase)
 	timer := time.NewTimer(phase)
 	defer timer.Stop()
-	identifier := uint64(0)
 	interval := l.pingInterval
 	maximumInterval := max(l.pingInterval, maximumIdlePingInterval)
 	for {
@@ -377,15 +387,15 @@ func (l *Lane) ping(ctx context.Context) error {
 			continue
 		}
 
-		identifier++
-		if identifier == 0 {
-			return ErrCounterExhausted
+		// With no Ping pending, only requests exposed by the writer have consumed an ID.
+		last := l.exposedPingID.Load()
+		if last == ^uint64(0) {
+			return ErrPingIDExhausted
 		}
-		id := identifier
+		id := last + 1
 		request := controlWrite{
 			build: func(sendMicros uint64) (protocol.Frame, error) {
 				l.recordPingSend(id, sendMicros)
-				l.exposedPingID.Store(id)
 				return protocol.MarshalTimingPing(protocol.TimingPing{ID: id})
 			},
 			sent: func() { l.recordPingWritten(id, time.Now()) },
@@ -400,7 +410,6 @@ func (l *Lane) ping(ctx context.Context) error {
 		case l.control <- request:
 		default:
 			l.cancelPing(id)
-			identifier--
 			interval = l.pingInterval
 		}
 		nextPingAt = now.Add(interval)
@@ -456,6 +465,7 @@ func (l *Lane) recordPingSend(identifier, sendMicros uint64) {
 	if l.pendingPingID == identifier {
 		l.pendingPingMicros = sendMicros
 		l.pendingPingBuilt = true
+		l.exposedPingID.Store(identifier)
 	}
 	l.pingMu.Unlock()
 }
@@ -567,8 +577,8 @@ func (l *Lane) write(ctx context.Context) error {
 				return ErrLaneAbandoned
 			}
 		}
-		count, err := l.writeControlBatch(carrierContext, request, maximumConsecutiveControlFrames-controlFrames)
-		if err != nil {
+		count, terminal, err := l.writeControlBatch(carrierContext, request, maximumConsecutiveControlFrames-controlFrames)
+		if err != nil || terminal {
 			return err
 		}
 		controlFrames += count
@@ -646,8 +656,9 @@ func (l *Lane) writeDataBatch(ctx context.Context) error {
 }
 
 // writeControlBatch collects lane progress reports up to the fairness limit. Any other control ends the batch.
-// Success callbacks run in queue order after the complete carrier write succeeds.
-func (l *Lane) writeControlBatch(ctx context.Context, first controlWrite, limit int) (int, error) {
+// Success callbacks run in queue order after the complete carrier write succeeds. The second result tells the writer
+// to stop before dequeuing any more work, even if the shutdown callback has not yet canceled the lane.
+func (l *Lane) writeControlBatch(ctx context.Context, first controlWrite, limit int) (int, bool, error) {
 	frames := l.controlBatch[:]
 	defer clear(frames)
 	var callbacks [maximumConsecutiveControlFrames]func()
@@ -656,7 +667,7 @@ func (l *Lane) writeControlBatch(ctx context.Context, first controlWrite, limit 
 	for {
 		frame, err := request.build(l.clock.NowMicros())
 		if err != nil {
-			return count, err
+			return count, false, err
 		}
 		if frame.Type == 0 {
 			break
@@ -674,17 +685,18 @@ func (l *Lane) writeControlBatch(ctx context.Context, first controlWrite, limit 
 		}
 	}
 	if count == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err := l.writeFrames(ctx, frames[:count]); err != nil {
-		return count, err
+		return count, false, err
 	}
 	for _, callback := range callbacks[:count] {
 		if callback != nil {
 			callback()
 		}
 	}
-	return count, nil
+	last := frames[count-1].Type
+	return count, last == protocol.FrameCloseSession || last == protocol.FrameError, nil
 }
 
 // writeFrames writes one control batch within the carrier stall budget.
@@ -875,28 +887,16 @@ func (l *Lane) readControl(ctx context.Context, frame protocol.Frame, clockSyncP
 		}
 		return l.observer.ObserveAbandonLane(ctx, generation)
 	case protocol.FrameCloseSession:
-		reason, err := protocol.ParseCloseSession(frame)
-		if err != nil {
-			return err
-		}
 		if l.closeSession == nil {
 			return ErrUnexpectedFrame
 		}
-		l.closeSession(reason)
 		return ErrRemoteClosed
 	case protocol.FrameError:
 		value, err := protocol.ParseErrorFrame(frame)
 		if err != nil {
 			return err
 		}
-		if value.Scope == protocol.ErrorScopeLane &&
-			(value.LaneID != l.laneID || value.Generation != l.generation) {
-			return ErrUnexpectedFrame
-		}
-		if value.Scope == protocol.ErrorScopeSession && l.sessionFailure != nil {
-			l.sessionFailure()
-		}
-		return &RemoteError{Value: value}
+		return (*RemoteError)(&value)
 	default:
 		return fmt.Errorf("%w: type %d", ErrUnexpectedFrame, frame.Type)
 	}
@@ -999,11 +999,11 @@ func (p *deliveryProgress) addData(frames, bytes uint64) error {
 	return nil
 }
 
-// addPing records a strictly increasing parsed timing request and requests immediate feedback.
+// addPing requires the next consecutive Ping ID and requests immediate feedback.
 func (p *deliveryProgress) addPing(identifier uint64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if identifier <= p.pingID {
+	if identifier == 0 || identifier != p.pingID+1 {
 		return protocol.ErrInvalidControlFrame
 	}
 	if p.revision == ^uint64(0) {
@@ -1146,7 +1146,7 @@ func (l *Lane) SendLaneProgress(report protocol.LaneProgress, parsedAt time.Time
 	}
 }
 
-// SendRTTCalibration queues a transaction phase without blocking the carrier writer during drain preparation.
+// SendRTTCalibration queues a hint or transaction phase without blocking the carrier writer during drain preparation.
 func (l *Lane) SendRTTCalibration(request RTTCalibrationWrite) bool {
 	select {
 	case l.control <- controlWrite{

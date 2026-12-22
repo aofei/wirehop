@@ -59,7 +59,7 @@ type measurementCoordinator struct {
 	lastPeerID    uint64
 	declined      map[protocol.LaneID]bool // Targets already declined for lastPeerID.
 	nextAt        time.Time
-	nextRequestAt time.Time
+	nextHintAt    time.Time
 	closed        bool
 }
 
@@ -105,12 +105,12 @@ func (m *measurementCoordinator) request(target protocol.LaneGeneration) {
 		return
 	}
 	if !peer.RTTCalibrationInitiator {
-		if time.Now().Before(m.nextRequestAt) {
+		if time.Now().Before(m.nextHintAt) {
 			return
 		}
-		m.nextRequestAt = time.Now().Add(measurementRetryInterval)
+		m.nextHintAt = time.Now().Add(measurementRetryInterval)
 		peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
-			return protocol.RTTCalibration{Kind: protocol.RTTCalibrationRequest}, true
+			return protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}, true
 		}})
 		return
 	}
@@ -187,7 +187,7 @@ func (m *measurementCoordinator) includePrimary(target protocol.LaneGeneration) 
 		return
 	}
 	if !peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
-		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationRequest}, true
+		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}, true
 	}}) {
 		// An independent client Begin may still enroll this unannounced carrier before timing starts.
 		delete(m.attempts, peer.LaneID)
@@ -353,11 +353,11 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 	if !ok || peer.Generation != source.Generation || m.closed {
 		return nil
 	}
-	fromServer := value.Kind == protocol.RTTCalibrationRequest || value.Kind == protocol.RTTCalibrationReady || value.Kind == protocol.RTTCalibrationReply
+	fromServer := value.Kind == protocol.RTTCalibrationHint || value.Kind == protocol.RTTCalibrationReady || value.Kind == protocol.RTTCalibrationReply
 	if peer.RTTCalibrationInitiator != fromServer {
 		return ErrUnexpectedFrame
 	}
-	if value.Kind == protocol.RTTCalibrationRequest {
+	if value.Kind == protocol.RTTCalibrationHint {
 		if !time.Now().Before(m.nextAt) {
 			if m.active == nil {
 				m.startClientLocked(peer, false)

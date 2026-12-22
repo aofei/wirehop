@@ -42,28 +42,23 @@ func TestControlFrameWireLayout(t *testing.T) {
 			value:   LaneGeneration{LaneID: testLaneID(1), Generation: 128},
 			encoded: "3700018001",
 		},
-		{name: "CloseSession", value: CloseClientShutdown, encoded: "180001"},
 		{
 			name: "LaneError",
-			value: ErrorFrame{
-				Code:       ErrorProtocolViolation,
-				Class:      ErrorLaneRejected,
-				Scope:      ErrorScopeLane,
-				LaneID:     testLaneID(1),
-				Generation: 128,
-				Diagnostic: "ok",
+			value: ErrorInfo{
+				Code:        ErrorProtocolViolation,
+				Disposition: RejectLane,
+				Diagnostic:  "ok",
 			},
-			encoded: "89000a02010180016f6b",
+			encoded: "49000a026f6b",
 		},
 		{
 			name: "SessionError",
-			value: ErrorFrame{
-				Code:       ErrorAuthentication,
-				Class:      ErrorSessionRejected,
-				Scope:      ErrorScopeSession,
-				Diagnostic: "bad",
+			value: ErrorInfo{
+				Code:        ErrorAuthentication,
+				Disposition: RejectSession,
+				Diagnostic:  "bad",
 			},
-			encoded: "89000304020000626164",
+			encoded: "59000305626164",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,10 +89,7 @@ func TestControlFrameWireLayout(t *testing.T) {
 			case LaneGeneration:
 				encoded, err = MarshalAbandonLane(value)
 				parsed, parseErr = ParseAbandonLane(frames[0])
-			case CloseReason:
-				encoded, err = MarshalCloseSession(value)
-				parsed, parseErr = ParseCloseSession(frames[0])
-			case ErrorFrame:
+			case ErrorInfo:
 				encoded, err = MarshalErrorFrame(value)
 				parsed, parseErr = ParseErrorFrame(frames[0])
 			default:
@@ -166,15 +158,7 @@ func TestLaneProgress(t *testing.T) {
 	}
 }
 
-func TestSessionControlFrames(t *testing.T) {
-	closeFrame, err := MarshalCloseSession(CloseClientShutdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := ParseCloseSession(closeFrame); err != nil || got != CloseClientShutdown {
-		t.Fatalf("ParseCloseSession() = %d, %v", got, err)
-	}
-
+func TestAbandonLane(t *testing.T) {
 	lane := LaneGeneration{LaneID: testLaneID(1), Generation: 2}
 	abandonFrame, err := MarshalAbandonLane(lane)
 	if err != nil {
@@ -185,34 +169,48 @@ func TestSessionControlFrames(t *testing.T) {
 	}
 }
 
-func TestErrorFrame(t *testing.T) {
-	for _, want := range []ErrorFrame{
-		{
-			Code:       ErrorStaleGeneration,
-			Class:      ErrorLaneRejected,
-			Scope:      ErrorScopeLane,
-			LaneID:     testLaneID(1),
-			Generation: 2,
-			Diagnostic: "stale generation",
-		},
-		{
-			Code:       ErrorAuthentication,
-			Class:      ErrorSessionRejected,
-			Scope:      ErrorScopeSession,
-			Diagnostic: "authentication failed",
-		},
+func TestErrorInfoWireLayout(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		code        ErrorCode
+		disposition ErrorDisposition
+		want        []byte
+	}{
+		{name: "RetryLane", code: ErrorUnavailable, disposition: RetryLane, want: []byte{11, 1}},
+		{name: "RejectLane", code: ErrorStaleGeneration, disposition: RejectLane, want: []byte{7, 2}},
+		{name: "RetrySession", code: ErrorUnavailable, disposition: RetrySession, want: []byte{11, 3}},
+		{name: "SessionGone", code: ErrorSessionNotFound, disposition: SessionGone, want: []byte{6, 4}},
+		{name: "RejectSession", code: ErrorAuthentication, disposition: RejectSession, want: []byte{3, 5}},
 	} {
-		frame, err := MarshalErrorFrame(want)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := ParseErrorFrame(frame)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != want {
-			t.Fatalf("ParseErrorFrame() = %#v, want %#v", got, want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			for _, diagnostic := range []string{"", " ~"} {
+				info := ErrorInfo{Code: tt.code, Disposition: tt.disposition, Diagnostic: diagnostic}
+				want := append(bytes.Clone(tt.want), diagnostic...)
+				frame, err := MarshalErrorFrame(info)
+				if err != nil || !bytes.Equal(frame.Payload, want) {
+					t.Fatalf("Error payload = %x, %v, want %x", frame.Payload, err, want)
+				}
+				if got, err := ParseErrorFrame(frame); err != nil || got != info {
+					t.Fatalf("ParseErrorFrame() = %+v, %v, want %+v", got, err, info)
+				}
+				hello := ServerHello{
+					Result:            ServerRejected,
+					ServerUnixSeconds: 1,
+					RequestNonce:      testNonce(1),
+					Rejection:         info,
+				}
+				encoded, err := MarshalServerHello(hello)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if suffix := encoded[29 : len(encoded)-len(hello.AuthTag)]; !bytes.Equal(suffix, want) {
+					t.Fatalf("rejection suffix = %x, want %x", suffix, want)
+				}
+				if got, err := ParseServerHello(encoded); err != nil || got != hello {
+					t.Fatalf("ParseServerHello() = %+v, %v, want %+v", got, err, hello)
+				}
+			}
+		})
 	}
 }
 
@@ -244,67 +242,22 @@ func TestControlFrameErrors(t *testing.T) {
 	if _, err := MarshalLaneProgress(LaneProgress{}); err == nil {
 		t.Fatal("MarshalLaneProgress() succeeded without lane generation")
 	}
-	if _, err := MarshalCloseSession(0); err == nil {
-		t.Fatal("MarshalCloseSession() succeeded with unknown reason")
-	}
-	if _, err := MarshalCloseSession(2); err == nil {
-		t.Fatal("MarshalCloseSession() succeeded with an unsupported reason")
-	}
-	if _, err := ParseCloseSession(Frame{Type: FrameCloseSession, Payload: []byte{2}}); err == nil {
-		t.Fatal("ParseCloseSession() succeeded with an unsupported reason")
-	}
-	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code:   ErrorAuthentication,
-		Class:  ErrorSessionRejected,
-		Scope:  ErrorScopeSession,
-		LaneID: testLaneID(1),
-	}); err == nil {
-		t.Fatal("MarshalErrorFrame() accepted lane identity in session scope")
-	}
-	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code:       ErrorAuthentication,
-		Class:      ErrorSessionRejected,
-		Scope:      ErrorScopeLane,
-		LaneID:     testLaneID(1),
-		Generation: 1,
-	}); err == nil {
-		t.Fatal("MarshalErrorFrame() accepted a session rejection with lane scope")
-	}
-	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code:       ErrorAuthentication,
-		Class:      ErrorSessionRejected,
-		Scope:      ErrorScopeSession,
-		Diagnostic: "line one\nline two",
+	if _, err := MarshalErrorFrame(ErrorInfo{
+		Code:        ErrorAuthentication,
+		Disposition: RejectSession,
+		Diagnostic:  "line one\nline two",
 	}); !errors.Is(err, ErrInvalidControlFrame) {
 		t.Fatalf("MarshalErrorFrame() error = %v for control-byte diagnostic", err)
 	}
-	if _, err := MarshalErrorFrame(ErrorFrame{
-		Code:       ErrorClockSkew,
-		Class:      ErrorRetryable,
-		Scope:      ErrorScopeLane,
-		LaneID:     testLaneID(1),
-		Generation: 1,
+	if _, err := MarshalErrorFrame(ErrorInfo{
+		Code:        ErrorClockSkew,
+		Disposition: RetryLane,
 	}); !errors.Is(err, ErrInvalidControlFrame) {
 		t.Fatalf("MarshalErrorFrame() error = %v for admission-only clock skew", err)
 	}
-	frame, err := MarshalErrorFrame(ErrorFrame{
-		Code:       ErrorAuthentication,
-		Class:      ErrorSessionRejected,
-		Scope:      ErrorScopeSession,
-		Diagnostic: "authentication failed",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clockSkewFrame := frame
-	clockSkewFrame.Payload = append([]byte(nil), frame.Payload...)
-	clockSkewFrame.Payload[0] = byte(ErrorClockSkew)
-	if _, err := ParseErrorFrame(clockSkewFrame); !errors.Is(err, ErrInvalidControlFrame) {
-		t.Fatalf("ParseErrorFrame() error = %v for admission-only clock skew", err)
-	}
-	frame.Payload[5] = '\n'
+	frame := Frame{Type: FrameError, Payload: []byte{byte(ErrorClockSkew), byte(RetryLane)}}
 	if _, err := ParseErrorFrame(frame); !errors.Is(err, ErrInvalidControlFrame) {
-		t.Fatalf("ParseErrorFrame() error = %v for control-byte diagnostic", err)
+		t.Fatalf("ParseErrorFrame() error = %v for admission-only clock skew", err)
 	}
 }
 
@@ -320,11 +273,9 @@ func FuzzParseControlFrame(f *testing.F) {
 	add(MarshalTimingPing(TimingPing{ID: 1}))
 	add(MarshalTimingPong(TimingPong{ID: 1, ReceiveMicros: 3, SendMicros: 4}))
 	add(MarshalAbandonLane(LaneGeneration{LaneID: testLaneID(1), Generation: 1}))
-	add(MarshalCloseSession(CloseClientShutdown))
-	add(MarshalErrorFrame(ErrorFrame{
-		Code:  ErrorAuthentication,
-		Class: ErrorSessionRejected,
-		Scope: ErrorScopeSession,
+	add(MarshalErrorFrame(ErrorInfo{
+		Code:        ErrorAuthentication,
+		Disposition: RejectSession,
 	}))
 	f.Fuzz(func(t *testing.T, frameType uint8, payload []byte) {
 		frame := Frame{Type: FrameType(frameType), Payload: payload}
@@ -362,14 +313,8 @@ func FuzzParseControlFrame(f *testing.F) {
 				valid = true
 				encoded, err = MarshalAbandonLane(value)
 			}
-		case FrameCloseSession:
-			var value CloseReason
-			if value, err = ParseCloseSession(frame); err == nil {
-				valid = true
-				encoded, err = MarshalCloseSession(value)
-			}
 		case FrameError:
-			var value ErrorFrame
+			var value ErrorInfo
 			if value, err = ParseErrorFrame(frame); err == nil {
 				valid = true
 				encoded, err = MarshalErrorFrame(value)
@@ -465,36 +410,38 @@ func TestControlIntegerBoundaries(t *testing.T) {
 }
 
 func TestErrorFrameCanonicalFields(t *testing.T) {
-	frame, err := MarshalErrorFrame(ErrorFrame{
-		Code:       ErrorProtocolViolation,
-		Class:      ErrorLaneRejected,
-		Scope:      ErrorScopeLane,
-		LaneID:     testLaneID(1),
-		Generation: math.MaxUint64,
-		Diagnostic: string(bytes.Repeat([]byte{'a'}, MaxDiagnosticSize)),
-	})
-	if err != nil {
-		t.Fatal(err)
+	info := ErrorInfo{
+		Code:        ErrorProtocolViolation,
+		Disposition: RejectLane,
+		Diagnostic:  string(bytes.Repeat([]byte{'a'}, MaxDiagnosticSize)),
 	}
-	if len(frame.Payload) != 526 {
-		t.Fatalf("maximum error size = %d", len(frame.Payload))
+	frame, err := MarshalErrorFrame(info)
+	if err != nil || len(frame.Payload) != 514 {
+		t.Fatalf("maximum error: %d bytes, error %v", len(frame.Payload), err)
 	}
-	if _, err := ParseErrorFrame(frame); err != nil {
-		t.Fatal(err)
+	if got, err := ParseErrorFrame(frame); err != nil || got != info {
+		t.Fatalf("maximum error: %+v, %v", got, err)
 	}
-	for cut := 0; cut < 14; cut++ {
-		if _, err := ParseErrorFrame(Frame{Type: FrameError, Payload: frame.Payload[:cut]}); err == nil {
-			t.Fatalf("accepted truncated error prefix at %d", cut)
-		}
+	info.Diagnostic += "a"
+	if _, err := MarshalErrorFrame(info); !errors.Is(err, ErrInvalidControlFrame) {
+		t.Fatalf("oversized diagnostic: %v", err)
 	}
 	for _, payload := range [][]byte{
-		append([]byte{0x8b, 0}, frame.Payload[1:]...),
-		append([]byte{0x80, 0x80, 4}, frame.Payload[1:]...),
-		append(bytes.Clone(frame.Payload[:4]), append([]byte{0x81, 0}, frame.Payload[14:]...)...),
+		nil, {10}, {0, 2}, {15, 2}, {0x8a, 0, 2}, {10, 0}, {10, 6}, {10, 2, 0x1f}, {10, 2, 0x7f},
 		append(bytes.Clone(frame.Payload), 'a'),
 	} {
-		if _, err := ParseErrorFrame(Frame{Type: FrameError, Payload: payload}); err == nil {
-			t.Fatal("accepted malformed error frame")
+		if _, err := ParseErrorFrame(Frame{Type: FrameError, Payload: payload}); !errors.Is(err, ErrInvalidControlFrame) {
+			t.Fatalf("invalid Error payload %x: %v", payload, err)
 		}
+	}
+}
+
+func TestCloseSessionWireLayout(t *testing.T) {
+	encoded, err := MarshalFrame(Frame{Type: FrameCloseSession})
+	if err != nil || !bytes.Equal(encoded, []byte{0x08, 0}) {
+		t.Fatalf("CloseSession = %x, %v", encoded, err)
+	}
+	if _, err := MarshalFrame(Frame{Type: FrameCloseSession, Payload: []byte{1}}); !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("nonempty CloseSession: %v", err)
 	}
 }

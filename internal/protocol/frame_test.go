@@ -480,8 +480,8 @@ func TestFrameCanonicalLength(t *testing.T) {
 		{name: "OversizedPong", header: []byte{0xf5, 0x01}, want: ErrFrameTooLarge},
 		{name: "OversizedRTTCalibration", header: []byte{0x46, 0x02}, want: ErrFrameTooLarge},
 		{name: "OversizedAbandonLane", header: []byte{0x57, 0x01}, want: ErrFrameTooLarge},
-		{name: "OversizedCloseSession", header: []byte{0x28, 0}, want: ErrFrameTooLarge},
-		{name: "OversizedError", header: []byte{0x89, 0x21}, want: ErrFrameTooLarge},
+		{name: "OversizedCloseSession", header: []byte{0x18, 0}, want: ErrFrameTooLarge},
+		{name: "OversizedError", header: []byte{0x39, 0x20}, want: ErrFrameTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := ReadFrame(bytes.NewReader(tt.header)); !errors.Is(err, tt.want) {
@@ -505,7 +505,7 @@ func TestFrameCanonicalLength(t *testing.T) {
 
 func TestFrameHeaderValues(t *testing.T) {
 	// V1 payload limits in frame ID order, including the unused zero ID.
-	limits := [...]int{0, 20, 65_551, 50, 10, 30, 35, 20, 1, 535}
+	limits := [...]int{0, 20, 65_551, 50, 10, 30, 35, 20, 0, 514}
 	// Exercise every value representable by the two-byte base and its optional extension.
 	var encoded [3]byte
 	for frameType := FrameType(0); frameType < 16; frameType++ {

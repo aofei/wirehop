@@ -56,13 +56,10 @@ func TestSchedulerRunBatchBoundaries(t *testing.T) {
 							} else if action == "ElapsedBudget" {
 								now = now.Add(maximumScheduleBatchDuration)
 							}
-							frame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
-							if err != nil {
-								t.Fatal(err)
-							}
+
 							scheduler.events <- schedulerEvent{
-								kind:   schedulerCloseSession,
-								frame:  frame,
+								kind: schedulerCloseSession,
+
 								result: make(chan error, 1),
 							}
 						}

@@ -1,14 +1,9 @@
 package protocol
 
-import (
-	"encoding/binary"
-	"errors"
-)
+import "errors"
 
-var (
-	// ErrInvalidControlFrame indicates malformed control-frame fields or length.
-	ErrInvalidControlFrame = errors.New("invalid control frame")
-)
+// ErrInvalidControlFrame indicates malformed control-frame fields or length.
+var ErrInvalidControlFrame = errors.New("invalid control frame")
 
 // ClockSync carries the client's timestamps for the lane's admission exchange.
 type ClockSync struct {
@@ -168,100 +163,23 @@ func ParseAbandonLane(frame Frame) (LaneGeneration, error) {
 	return lane, nil
 }
 
-// CloseReason identifies why the client sends CloseSession.
-type CloseReason uint8
-
-const (
-	// CloseClientShutdown identifies an intentional client process shutdown.
-	CloseClientShutdown CloseReason = 1
-)
-
-// Valid reports whether the close reason is defined by this protocol version.
-func (r CloseReason) Valid() bool {
-	return r == CloseClientShutdown
-}
-
-// MarshalCloseSession returns an explicit CloseSession frame.
-func MarshalCloseSession(reason CloseReason) (Frame, error) {
-	if !reason.Valid() {
+// MarshalErrorFrame returns an in-session error. Clock skew can only reject an admission request.
+func MarshalErrorFrame(value ErrorInfo) (Frame, error) {
+	if !value.valid() || value.Code == ErrorClockSkew {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	return Frame{Type: FrameCloseSession, Payload: []byte{byte(reason)}}, nil
+	payload := make([]byte, 0, errorInfoHeaderSize+len(value.Diagnostic))
+	return Frame{Type: FrameError, Payload: value.appendTo(payload)}, nil
 }
 
-// ParseCloseSession parses an explicit CloseSession frame.
-func ParseCloseSession(frame Frame) (CloseReason, error) {
-	if frame.Type != FrameCloseSession || len(frame.Payload) != 1 {
-		return 0, ErrInvalidControlFrame
+// ParseErrorFrame parses one in-session error on the carrying generation.
+func ParseErrorFrame(frame Frame) (ErrorInfo, error) {
+	if frame.Type != FrameError || len(frame.Payload) < errorInfoHeaderSize || len(frame.Payload) > maxErrorInfoSize {
+		return ErrorInfo{}, ErrInvalidControlFrame
 	}
-	reason := CloseReason(frame.Payload[0])
-	if !reason.Valid() {
-		return 0, ErrInvalidControlFrame
-	}
-	return reason, nil
-}
-
-// ErrorFrame carries a stable in-session error and bounded diagnostic.
-type ErrorFrame struct {
-	Code       ErrorCode
-	Class      ErrorClass
-	Scope      ErrorScope
-	LaneID     LaneID
-	Generation uint64
-	Diagnostic string
-}
-
-// MarshalErrorFrame returns an in-session error frame.
-func MarshalErrorFrame(value ErrorFrame) (Frame, error) {
-	if !value.Code.Valid() || value.Code == ErrorClockSkew || !validErrorDisposition(value.Class, value.Scope) ||
-		!validDiagnostic(value.Diagnostic) {
-		return Frame{}, ErrInvalidControlFrame
-	}
-	if value.Scope == ErrorScopeLane && (value.LaneID.IsZero() || value.Generation == 0) {
-		return Frame{}, ErrInvalidControlFrame
-	}
-	if value.Scope == ErrorScopeSession && (!value.LaneID.IsZero() || value.Generation != 0) {
-		return Frame{}, ErrInvalidControlFrame
-	}
-	size := uvarintSize(uint64(value.Code)) + 2 + uvarintSize(uint64(value.LaneID)) + uvarintSize(value.Generation) + len(value.Diagnostic)
-	payload := make([]byte, 0, size)
-	payload = binary.AppendUvarint(payload, uint64(value.Code))
-	payload = append(payload, byte(value.Class), byte(value.Scope))
-	payload = binary.AppendUvarint(payload, uint64(value.LaneID))
-	payload = binary.AppendUvarint(payload, value.Generation)
-	payload = append(payload, value.Diagnostic...)
-	return Frame{Type: FrameError, Payload: payload}, nil
-}
-
-// ParseErrorFrame parses an in-session error frame.
-func ParseErrorFrame(frame Frame) (ErrorFrame, error) {
-	if frame.Type != FrameError {
-		return ErrorFrame{}, ErrInvalidControlFrame
-	}
-	code, width, err := parseUvarint(frame.Payload)
-	if err != nil || code > uint64(ErrorClockSkew) || len(frame.Payload)-width < 2 {
-		return ErrorFrame{}, ErrInvalidControlFrame
-	}
-	payload := frame.Payload[width:]
-	value := ErrorFrame{
-		Code:  ErrorCode(code),
-		Class: ErrorClass(payload[0]),
-		Scope: ErrorScope(payload[1]),
-	}
-	diagnostic, err := parseIntegers(payload[2:], (*uint64)(&value.LaneID), &value.Generation)
-	if err != nil || len(diagnostic) > MaxDiagnosticSize {
-		return ErrorFrame{}, ErrInvalidControlFrame
-	}
-	value.Diagnostic = string(diagnostic)
-	if !value.Code.Valid() || value.Code == ErrorClockSkew || !validErrorDisposition(value.Class, value.Scope) ||
-		!validDiagnostic(value.Diagnostic) {
-		return ErrorFrame{}, ErrInvalidControlFrame
-	}
-	if value.Scope == ErrorScopeLane && (value.LaneID.IsZero() || value.Generation == 0) {
-		return ErrorFrame{}, ErrInvalidControlFrame
-	}
-	if value.Scope == ErrorScopeSession && (!value.LaneID.IsZero() || value.Generation != 0) {
-		return ErrorFrame{}, ErrInvalidControlFrame
+	value := decodeErrorInfo(frame.Payload)
+	if !value.valid() || value.Code == ErrorClockSkew {
+		return ErrorInfo{}, ErrInvalidControlFrame
 	}
 	return value, nil
 }

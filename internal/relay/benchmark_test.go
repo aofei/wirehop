@@ -776,7 +776,7 @@ func BenchmarkLaneWriteControlBatch(b *testing.B) {
 			}
 			request := controlWrite{build: func(uint64) (protocol.Frame, error) { return frame, nil }}
 			ctx := context.Background()
-			if _, err := lane.writeControlBatch(ctx, request, maximumConsecutiveControlFrames); err != nil {
+			if _, _, err := lane.writeControlBatch(ctx, request, maximumConsecutiveControlFrames); err != nil {
 				b.Fatal(err)
 			}
 			b.ReportAllocs()
@@ -784,7 +784,7 @@ func BenchmarkLaneWriteControlBatch(b *testing.B) {
 				for range tt.count - 1 {
 					lane.control <- request
 				}
-				count, err := lane.writeControlBatch(ctx, request, maximumConsecutiveControlFrames)
+				count, _, err := lane.writeControlBatch(ctx, request, maximumConsecutiveControlFrames)
 				if err != nil || count != tt.count {
 					b.Fatalf("count %d, error %v", count, err)
 				}

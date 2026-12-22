@@ -15,26 +15,20 @@ const (
 	// helloHeaderSize bounds the magic, version, and authenticated body length.
 	helloHeaderSize = 8
 
-	// clientHelloUnsignedFixedSize precedes lane selectors and the mode-specific session or target.
-	clientHelloUnsignedFixedSize = helloHeaderSize + 21
+	// helloPrefixSize includes the preface, mode or result, Unix timestamp and request nonce.
+	helloPrefixSize = helloHeaderSize + 1 + 8 + NonceSize
 
 	// clientHelloMinimumSize includes three single-byte integers and an authentication tag.
-	clientHelloMinimumSize = clientHelloUnsignedFixedSize + 3 + sha256.Size
+	clientHelloMinimumSize = helloPrefixSize + 3 + sha256.Size
 
 	// MaxClientHelloSize bounds all client fields and the longest canonical target.
-	MaxClientHelloSize = clientHelloUnsignedFixedSize + 3*binary.MaxVarintLen64 + target.MaxTextSize + sha256.Size
+	MaxClientHelloSize = helloPrefixSize + 3*binary.MaxVarintLen64 + target.MaxTextSize + sha256.Size
 
-	// serverHelloUnsignedFixedSize precedes the result-specific admission fields.
-	serverHelloUnsignedFixedSize = helloHeaderSize + 21
-
-	// serverHelloMinimumSize includes a rejected result's disposition, code, and authentication tag.
-	serverHelloMinimumSize = serverHelloUnsignedFixedSize + 3 + sha256.Size
-
-	// MaxDiagnosticSize bounds a diagnostic in a rejection or in-session error.
-	MaxDiagnosticSize = 512
+	// serverHelloMinimumSize includes a rejection with an empty diagnostic and its authentication tag.
+	serverHelloMinimumSize = helloPrefixSize + errorInfoHeaderSize + sha256.Size
 
 	// MaxServerHelloSize bounds every server admission response.
-	MaxServerHelloSize = serverHelloMinimumSize + MaxDiagnosticSize
+	MaxServerHelloSize = helloPrefixSize + maxErrorInfoSize + sha256.Size
 )
 
 var (
@@ -55,9 +49,6 @@ var (
 
 	// ErrAuthenticationFailed indicates a mismatched handshake authentication tag.
 	ErrAuthenticationFailed = errors.New("authentication failed")
-
-	// ErrDiagnosticTooLarge indicates a handshake diagnostic above its protocol limit.
-	ErrDiagnosticTooLarge = errors.New("diagnostic too large")
 )
 
 var (
@@ -71,7 +62,7 @@ var (
 // AuthTag is an HMAC-SHA256 authentication tag.
 type AuthTag [sha256.Size]byte
 
-// helloTag uses the tag space reserved after the canonical hello prefix.
+// helloTag uses the tag space reserved at the end of the hello.
 func helloTag(unsigned, key []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(unsigned)
@@ -83,10 +74,10 @@ type HelloMode uint8
 
 const (
 	// HelloCreate creates a new authenticated session and its first lane.
-	HelloCreate HelloMode = iota + 1
+	HelloCreate HelloMode = 1
 
 	// HelloJoin joins a new connection generation to an existing session.
-	HelloJoin
+	HelloJoin HelloMode = 2
 )
 
 // Valid reports whether the hello mode is defined by this protocol version.
@@ -149,13 +140,10 @@ func ParseClientHello(encoded []byte) (ClientHello, error) {
 	if err := validateHelloEncoding(encoded, clientMagic, clientHelloMinimumSize, MaxClientHelloSize, ErrInvalidClientHello); err != nil {
 		return ClientHello{}, err
 	}
-	hello := ClientHello{
-		Mode:        HelloMode(encoded[8]),
-		UnixSeconds: int64(binary.BigEndian.Uint64(encoded[9:17])),
-	}
-	copy(hello.Nonce[:], encoded[17:29])
-	unsignedEnd := len(encoded) - sha256.Size
-	remaining, err := parseIntegers(encoded[clientHelloUnsignedFixedSize:unsignedEnd],
+	var hello ClientHello
+	mode, suffix := splitHello(encoded, &hello.UnixSeconds, &hello.Nonce, &hello.AuthTag)
+	hello.Mode = HelloMode(mode)
+	remaining, err := parseIntegers(suffix,
 		(*uint64)(&hello.LaneID), &hello.Generation, (*uint64)(&hello.PathGroupID))
 	if err != nil {
 		return ClientHello{}, ErrInvalidClientHello
@@ -178,7 +166,6 @@ func ParseClientHello(encoded []byte) (ClientHello, error) {
 	default:
 		return ClientHello{}, ErrInvalidClientHello
 	}
-	copy(hello.AuthTag[:], encoded[unsignedEnd:])
 	if err := validateClientHello(hello); err != nil {
 		return ClientHello{}, err
 	}
@@ -203,7 +190,7 @@ func WriteClientHello(writer io.Writer, hello ClientHello) error {
 	return writeFull(writer, encoded, "write client hello")
 }
 
-// marshalClientHelloUnsigned returns the authenticated canonical hello prefix.
+// marshalClientHelloUnsigned returns the client hello without its authentication tag.
 func marshalClientHelloUnsigned(hello ClientHello) ([]byte, error) {
 	if err := validateClientHello(hello); err != nil {
 		return nil, err
@@ -214,12 +201,8 @@ func marshalClientHelloUnsigned(hello ClientHello) ([]byte, error) {
 		targetText = hello.Target.String()
 		suffixSize = len(targetText)
 	}
-	capacity := clientHelloUnsignedFixedSize + uvarintSize(uint64(hello.LaneID)) + uvarintSize(hello.Generation) +
-		uvarintSize(uint64(hello.PathGroupID)) + suffixSize + sha256.Size
-	encoded := make([]byte, clientHelloUnsignedFixedSize, capacity)
-	encoded[8] = byte(hello.Mode)
-	binary.BigEndian.PutUint64(encoded[9:17], uint64(hello.UnixSeconds))
-	copy(encoded[17:29], hello.Nonce[:])
+	suffixSize += uvarintSize(uint64(hello.LaneID)) + uvarintSize(hello.Generation) + uvarintSize(uint64(hello.PathGroupID))
+	encoded := makeHelloPrefix(clientMagic, byte(hello.Mode), hello.UnixSeconds, hello.Nonce, suffixSize)
 	encoded = binary.AppendUvarint(encoded, uint64(hello.LaneID))
 	encoded = binary.AppendUvarint(encoded, hello.Generation)
 	encoded = binary.AppendUvarint(encoded, uint64(hello.PathGroupID))
@@ -228,7 +211,6 @@ func marshalClientHelloUnsigned(hello ClientHello) ([]byte, error) {
 	} else {
 		encoded = append(encoded, targetText...)
 	}
-	encodeHelloHeader(encoded, clientMagic)
 	return encoded, nil
 }
 
@@ -256,13 +238,13 @@ type ServerHelloResult uint8
 
 const (
 	// ServerSessionCreated accepts a newly created session.
-	ServerSessionCreated ServerHelloResult = iota + 1
+	ServerSessionCreated ServerHelloResult = 1
 
 	// ServerLaneAccepted accepts a joined lane connection generation.
-	ServerLaneAccepted
+	ServerLaneAccepted ServerHelloResult = 2
 
 	// ServerRejected rejects the client hello with a stable protocol error.
-	ServerRejected
+	ServerRejected ServerHelloResult = 3
 )
 
 // Valid reports whether the server hello result is defined by this protocol version.
@@ -273,17 +255,14 @@ func (r ServerHelloResult) Valid() bool {
 // ServerHello authenticates a creation, join, or rejection on any carrier.
 type ServerHello struct {
 	Result            ServerHelloResult
-	RequestNonce      Nonce
 	ServerUnixSeconds int64
-	SessionID         SessionID
-	SessionSecret     SessionSecret
-	PathGroupID       PathGroupID
+	RequestNonce      Nonce
 	ReceiveMicros     uint64
 	SendMicros        uint64
-	ErrorCode         ErrorCode
-	ErrorClass        ErrorClass
-	ErrorScope        ErrorScope
-	Diagnostic        string
+	SessionID         SessionID
+	PathGroupID       PathGroupID
+	SessionSecret     SessionSecret
+	Rejection         ErrorInfo
 	AuthTag           AuthTag
 }
 
@@ -329,41 +308,35 @@ func ParseServerHello(encoded []byte) (ServerHello, error) {
 	if err := validateHelloEncoding(encoded, serverMagic, serverHelloMinimumSize, MaxServerHelloSize, ErrInvalidServerHello); err != nil {
 		return ServerHello{}, err
 	}
-	hello := ServerHello{
-		Result:            ServerHelloResult(encoded[8]),
-		ServerUnixSeconds: int64(binary.BigEndian.Uint64(encoded[21:29])),
-	}
-	copy(hello.RequestNonce[:], encoded[9:21])
-	unsignedEnd := len(encoded) - sha256.Size
-	remaining := encoded[serverHelloUnsignedFixedSize:unsignedEnd]
+	var hello ServerHello
+	result, remaining := splitHello(encoded, &hello.ServerUnixSeconds, &hello.RequestNonce, &hello.AuthTag)
+	hello.Result = ServerHelloResult(result)
 	switch hello.Result {
 	case ServerSessionCreated, ServerLaneAccepted:
-		size := 16 + len(hello.SessionID)
-		if hello.Result == ServerSessionCreated {
-			size += len(hello.SessionSecret)
-		}
-		if len(remaining) < size {
+		const fixed = 16 + SessionIDSize
+		if len(remaining) < fixed {
 			return ServerHello{}, ErrInvalidServerHello
 		}
 		hello.ReceiveMicros = binary.BigEndian.Uint64(remaining[:8])
 		hello.SendMicros = binary.BigEndian.Uint64(remaining[8:16])
-		copy(hello.SessionID[:], remaining[16:16+len(hello.SessionID)])
-		if hello.Result == ServerSessionCreated {
-			copy(hello.SessionSecret[:], remaining[16+len(hello.SessionID):size])
+		copy(hello.SessionID[:], remaining[16:fixed])
+		tail, err := parseIntegers(remaining[fixed:], (*uint64)(&hello.PathGroupID))
+		if err != nil {
+			return ServerHello{}, ErrInvalidServerHello
 		}
-		tail, err := parseIntegers(remaining[size:], (*uint64)(&hello.PathGroupID))
-		if err != nil || len(tail) != 0 {
+		if hello.Result == ServerSessionCreated {
+			if len(tail) != SessionSecretSize {
+				return ServerHello{}, ErrInvalidServerHello
+			}
+			copy(hello.SessionSecret[:], tail)
+		} else if len(tail) != 0 {
 			return ServerHello{}, ErrInvalidServerHello
 		}
 	case ServerRejected:
-		hello.ErrorClass = ErrorClass(remaining[0])
-		hello.ErrorScope = ErrorScope(remaining[1])
-		hello.ErrorCode = ErrorCode(remaining[2])
-		hello.Diagnostic = string(remaining[3:])
+		hello.Rejection = decodeErrorInfo(remaining)
 	default:
 		return ServerHello{}, ErrInvalidServerHello
 	}
-	copy(hello.AuthTag[:], encoded[unsignedEnd:])
 	if err := validateServerHello(hello); err != nil {
 		return ServerHello{}, err
 	}
@@ -388,88 +361,56 @@ func WriteServerHello(writer io.Writer, hello ServerHello) error {
 	return writeFull(writer, encoded, "write server hello")
 }
 
-// marshalServerHelloUnsigned returns the authenticated canonical server hello prefix and diagnostic.
+// marshalServerHelloUnsigned returns the server hello without its authentication tag.
 func marshalServerHelloUnsigned(hello ServerHello) ([]byte, error) {
-	if len(hello.Diagnostic) > MaxDiagnosticSize {
-		return nil, ErrDiagnosticTooLarge
-	}
 	if err := validateServerHello(hello); err != nil {
 		return nil, err
 	}
-	suffixSize := 3 + len(hello.Diagnostic)
-	if hello.Result != ServerRejected {
-		suffixSize = 16 + len(hello.SessionID) + uvarintSize(uint64(hello.PathGroupID))
+	if hello.Result == ServerRejected {
+		size := errorInfoHeaderSize + len(hello.Rejection.Diagnostic)
+		encoded := makeHelloPrefix(serverMagic, byte(hello.Result), hello.ServerUnixSeconds, hello.RequestNonce, size)
+		return hello.Rejection.appendTo(encoded), nil
 	}
+	size := 16 + SessionIDSize + uvarintSize(uint64(hello.PathGroupID))
 	if hello.Result == ServerSessionCreated {
-		suffixSize += len(hello.SessionSecret)
+		size += SessionSecretSize
 	}
-	encoded := make([]byte, serverHelloUnsignedFixedSize, serverHelloUnsignedFixedSize+suffixSize+sha256.Size)
-	encoded[8] = byte(hello.Result)
-	copy(encoded[9:21], hello.RequestNonce[:])
-	binary.BigEndian.PutUint64(encoded[21:29], uint64(hello.ServerUnixSeconds))
-	switch hello.Result {
-	case ServerSessionCreated, ServerLaneAccepted:
-		encoded = binary.BigEndian.AppendUint64(encoded, hello.ReceiveMicros)
-		encoded = binary.BigEndian.AppendUint64(encoded, hello.SendMicros)
-		encoded = append(encoded, hello.SessionID[:]...)
-		if hello.Result == ServerSessionCreated {
-			encoded = append(encoded, hello.SessionSecret[:]...)
-		}
-		encoded = binary.AppendUvarint(encoded, uint64(hello.PathGroupID))
-	case ServerRejected:
-		encoded = append(encoded, byte(hello.ErrorClass), byte(hello.ErrorScope), byte(hello.ErrorCode))
-		encoded = append(encoded, hello.Diagnostic...)
+	encoded := makeHelloPrefix(serverMagic, byte(hello.Result), hello.ServerUnixSeconds, hello.RequestNonce, size)
+	encoded = binary.BigEndian.AppendUint64(encoded, hello.ReceiveMicros)
+	encoded = binary.BigEndian.AppendUint64(encoded, hello.SendMicros)
+	encoded = append(encoded, hello.SessionID[:]...)
+	encoded = binary.AppendUvarint(encoded, uint64(hello.PathGroupID))
+	if hello.Result == ServerSessionCreated {
+		encoded = append(encoded, hello.SessionSecret[:]...)
 	}
-	encodeHelloHeader(encoded, serverMagic)
 	return encoded, nil
 }
 
 // validateServerHello validates field relationships independent from authentication.
 func validateServerHello(hello ServerHello) error {
-	if !hello.Result.Valid() || hello.ServerUnixSeconds <= 0 || hello.ReceiveMicros > hello.SendMicros ||
-		!validDiagnostic(hello.Diagnostic) {
+	if !hello.Result.Valid() || hello.ServerUnixSeconds <= 0 {
 		return ErrInvalidServerHello
 	}
 	if hello.RequestNonce == (Nonce{}) &&
-		(hello.Result != ServerRejected || hello.ErrorCode != ErrorUnsupportedVersion) {
+		(hello.Result != ServerRejected || hello.Rejection.Code != ErrorUnsupportedVersion) {
 		return ErrInvalidServerHello
 	}
-	switch hello.Result {
-	case ServerSessionCreated:
-		if hello.SessionID.IsZero() || hello.SessionSecret == (SessionSecret{}) || hello.PathGroupID.IsZero() ||
-			hello.ErrorCode != 0 || hello.ErrorClass != 0 || hello.ErrorScope != 0 || hello.Diagnostic != "" {
+	if hello.Result == ServerRejected {
+		if !hello.Rejection.valid() || !hello.SessionID.IsZero() || hello.SessionSecret != (SessionSecret{}) ||
+			!hello.PathGroupID.IsZero() || hello.ReceiveMicros != 0 || hello.SendMicros != 0 {
 			return ErrInvalidServerHello
 		}
-	case ServerLaneAccepted:
-		if hello.SessionID.IsZero() || hello.SessionSecret != (SessionSecret{}) || hello.PathGroupID.IsZero() ||
-			hello.ErrorCode != 0 || hello.ErrorClass != 0 || hello.ErrorScope != 0 || hello.Diagnostic != "" {
+		if hello.Rejection.Code == ErrorClockSkew && hello.Rejection.Disposition != RetryLane {
 			return ErrInvalidServerHello
 		}
-	case ServerRejected:
-		if !hello.ErrorCode.Valid() || !validErrorDisposition(hello.ErrorClass, hello.ErrorScope) ||
-			!hello.SessionID.IsZero() || hello.SessionSecret != (SessionSecret{}) || !hello.PathGroupID.IsZero() ||
-			hello.ReceiveMicros != 0 || hello.SendMicros != 0 {
-			return ErrInvalidServerHello
-		}
-		if hello.ErrorCode == ErrorClockSkew &&
-			(hello.ErrorClass != ErrorRetryable || hello.ErrorScope != ErrorScopeLane) {
-			return ErrInvalidServerHello
-		}
+		return nil
+	}
+	hasSecret := hello.SessionSecret != (SessionSecret{})
+	if hello.ReceiveMicros > hello.SendMicros || hello.SessionID.IsZero() || hello.PathGroupID.IsZero() ||
+		hasSecret != (hello.Result == ServerSessionCreated) || hello.Rejection != (ErrorInfo{}) {
+		return ErrInvalidServerHello
 	}
 	return nil
-}
-
-// validDiagnostic reports whether a bounded diagnostic is safe for terminal and structured-log output.
-func validDiagnostic(diagnostic string) bool {
-	if len(diagnostic) > MaxDiagnosticSize {
-		return false
-	}
-	for index := range len(diagnostic) {
-		if diagnostic[index] < 0x20 || diagnostic[index] > 0x7e {
-			return false
-		}
-	}
-	return true
 }
 
 // writeFull writes all bytes or returns a short-write error.
@@ -487,11 +428,26 @@ func writeFull(writer io.Writer, encoded []byte, operation string) error {
 	return nil
 }
 
-// encodeHelloHeader binds the magic, version, and complete body length into the authenticated encoding.
-func encodeHelloHeader(unsigned []byte, magic [4]byte) {
-	copy(unsigned[:4], magic[:])
-	binary.BigEndian.PutUint16(unsigned[4:6], Version)
-	binary.BigEndian.PutUint16(unsigned[6:8], uint16(len(unsigned)+sha256.Size-helloHeaderSize))
+// makeHelloPrefix writes the shared fixed fields and reserves space for the suffix and final authentication tag.
+func makeHelloPrefix(magic [4]byte, kind byte, unixSeconds int64, nonce Nonce, suffixSize int) []byte {
+	size := helloPrefixSize + suffixSize + sha256.Size
+	encoded := make([]byte, helloPrefixSize, size)
+	copy(encoded[:4], magic[:])
+	binary.BigEndian.PutUint16(encoded[4:6], Version)
+	binary.BigEndian.PutUint16(encoded[6:8], uint16(size-helloHeaderSize))
+	encoded[8] = kind
+	binary.BigEndian.PutUint64(encoded[9:17], uint64(unixSeconds))
+	copy(encoded[17:], nonce[:])
+	return encoded
+}
+
+// splitHello extracts the fixed fields from a length-checked hello and returns its mode or result and suffix.
+func splitHello(encoded []byte, unixSeconds *int64, nonce *Nonce, tag *AuthTag) (byte, []byte) {
+	*unixSeconds = int64(binary.BigEndian.Uint64(encoded[9:17]))
+	*nonce = Nonce(encoded[17:helloPrefixSize])
+	tagStart := len(encoded) - sha256.Size
+	*tag = AuthTag(encoded[tagStart:])
+	return encoded[8], encoded[helloPrefixSize:tagStart]
 }
 
 // validateHelloEncoding checks the preface and bounded exact length before field decoding.

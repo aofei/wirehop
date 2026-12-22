@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"math"
@@ -34,14 +35,15 @@ func (c *notifyingClock) NowMicros() uint64 {
 }
 
 func TestLaneFailureEndsSession(t *testing.T) {
+	gone := &RejectionError{Code: protocol.ErrorSessionNotFound, Disposition: protocol.SessionGone}
 	for _, test := range []struct {
 		name      string
 		err       error
 		remaining int
 		want      bool
 	}{
-		{name: "SessionGoneWithPeer", err: ErrSessionGone, remaining: 1, want: true},
-		{name: "SessionGoneLastLane", err: ErrSessionGone, want: true},
+		{name: "SessionGoneWithPeer", err: gone, remaining: 1, want: true},
+		{name: "SessionGoneLastLane", err: gone, want: true},
 		{name: "LaneFailureWithPeer", err: ErrUnexpectedServerResponse, remaining: 1},
 		{name: "CounterExhausted", err: relay.ErrCounterExhausted, remaining: 1, want: true},
 		{name: "LastRejectedLane", err: ErrLaneRejected, want: true},
@@ -52,72 +54,50 @@ func TestLaneFailureEndsSession(t *testing.T) {
 			}
 		})
 	}
-	wrapped := errors.Join(errors.New("join failed"), ErrSessionGone)
+	wrapped := errors.Join(errors.New("join failed"), gone)
 	if !laneFailureEndsSession(wrapped, 1) {
 		t.Fatal("wrapped session-gone error did not end the session")
 	}
-	remoteGone := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code:  protocol.ErrorSessionNotFound,
-		Class: protocol.ErrorSessionGone,
-		Scope: protocol.ErrorScopeSession,
-	}}
-	if !sessionGoneFailure(remoteGone) || !laneFailureEndsSession(remoteGone, 1) {
+	remoteGone := &relay.RemoteError{
+		Code:        protocol.ErrorSessionNotFound,
+		Disposition: protocol.SessionGone,
+	}
+	if !laneFailureEndsSession(remoteGone, 1) {
 		t.Fatal("typed remote session-gone error did not end the session")
 	}
 	unattached := &unattachedSessionGoneError{cause: remoteGone}
 	if laneFailureEndsSession(unattached, 1) || !laneFailureEndsSession(unattached, 0) {
-		t.Fatal("unattached session-gone error did not remain lane-scoped while another lane survived")
+		t.Fatal("first-join session absence should end the session only on the last lane")
 	}
 	if !sessionReplacementFailure(relay.ErrCounterExhausted) ||
 		!sessionReplacementFailure(unattached) || sessionReplacementFailure(protocol.ErrAuthenticationFailed) {
 		t.Fatal("session replacement failures were classified incorrectly")
 	}
-	remoteLane := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code:       protocol.ErrorProtocolViolation,
-		Class:      protocol.ErrorLaneRejected,
-		Scope:      protocol.ErrorScopeLane,
-		LaneID:     protocol.LaneID(1),
-		Generation: 1,
-	}}
-	if classifyLaneFailure(remoteLane) != failureCloseLane {
-		t.Fatal("typed lane-scoped rejection did not close only its lane")
-	}
-	remoteSessionRetry := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code:  protocol.ErrorUnavailable,
-		Class: protocol.ErrorRetryable,
-		Scope: protocol.ErrorScopeSession,
-	}}
-	if classifyLaneFailure(remoteSessionRetry) != failureCloseSession ||
-		!laneFailureEndsSession(remoteSessionRetry, 1) || !sessionReplacementFailure(remoteSessionRetry) {
-		t.Fatal("retryable session-scoped error did not replace the complete session")
-	}
-	remoteLaneRetry := &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code:       protocol.ErrorUnavailable,
-		Class:      protocol.ErrorRetryable,
-		Scope:      protocol.ErrorScopeLane,
-		LaneID:     protocol.LaneID(1),
-		Generation: 1,
-	}}
-	if classifyLaneFailure(remoteLaneRetry) != failureRetry || sessionReplacementFailure(remoteLaneRetry) {
-		t.Fatal("retryable lane-scoped error escaped its lane")
-	}
-	rejectedSessionRetry := &RejectionError{
-		Code:  protocol.ErrorUnavailable,
-		Class: protocol.ErrorRetryable,
-		Scope: protocol.ErrorScopeSession,
-	}
-	if classifyLaneFailure(rejectedSessionRetry) != failureCloseSession ||
-		!sessionReplacementFailure(rejectedSessionRetry) {
-		t.Fatal("retryable session-scoped admission error did not request session replacement")
-	}
-	if classifyLaneFailure(protocol.ErrUnsupportedVersion) != failureCloseLane ||
-		classifyLaneFailure(protocol.ErrInvalidInteger) != failureCloseLane ||
-		classifyLaneFailure(tls.RecordHeaderError{}) != failureCloseLane ||
-		classifyLaneFailure(os.ErrPermission) != failureCloseLane ||
-		classifyLaneFailure(relay.ErrUnexpectedFrame) != failureCloseLane ||
-		classifyLaneFailure(relay.ErrPingTimeout) != failureRetry ||
-		classifyLaneFailure(relay.ErrEndpointFailure) != failureCloseSession {
-		t.Fatal("protocol and transport failures received incorrect retry dispositions")
+}
+
+func TestClassifyLaneFailureLocal(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want protocol.ErrorDisposition
+	}{
+		{name: "UnsupportedVersion", err: protocol.ErrUnsupportedVersion, want: protocol.RejectLane},
+		{name: "InvalidInteger", err: protocol.ErrInvalidInteger, want: protocol.RejectLane},
+		{name: "UnexpectedFrame", err: relay.ErrUnexpectedFrame, want: protocol.RejectLane},
+		{name: "InvalidTLSRecord", err: tls.RecordHeaderError{}, want: protocol.RejectLane},
+		{name: "WrongHostname", err: x509.HostnameError{}, want: protocol.RejectLane},
+		{name: "UnknownAuthority", err: x509.UnknownAuthorityError{}, want: protocol.RejectLane},
+		{name: "Permission", err: os.ErrPermission, want: protocol.RejectLane},
+		{name: "PingTimeout", err: relay.ErrPingTimeout, want: protocol.RetryLane},
+		{name: "PingIDExhausted", err: relay.ErrPingIDExhausted, want: protocol.RetryLane},
+		{name: "CounterExhausted", err: relay.ErrCounterExhausted, want: protocol.RetrySession},
+		{name: "EndpointFailure", err: relay.ErrEndpointFailure, want: protocol.RejectSession},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := classifyLaneFailure(tt.err); got != tt.want {
+				t.Fatalf("classifyLaneFailure(%T) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 	for _, test := range []struct {
 		name string
@@ -128,8 +108,39 @@ func TestLaneFailureEndsSession(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := &net.OpError{Op: "dial", Net: "tcp", Err: test.err}
-			if classifyLaneFailure(err) != failureRetry {
+			if classifyLaneFailure(err) != protocol.RetryLane {
 				t.Fatalf("classifyLaneFailure(%v) did not allow retry", err)
+			}
+		})
+	}
+}
+
+func TestPeerErrorDisposition(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		disposition protocol.ErrorDisposition
+		endSession  bool
+		replace     bool
+	}{
+		{name: "RetryLane", disposition: protocol.RetryLane},
+		{name: "RejectLane", disposition: protocol.RejectLane},
+		{name: "RetrySession", disposition: protocol.RetrySession, endSession: true, replace: true},
+		{name: "SessionGone", disposition: protocol.SessionGone, endSession: true, replace: true},
+		{name: "RejectSession", disposition: protocol.RejectSession, endSession: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Keep the cause fixed to verify that only the disposition controls recovery.
+			info := protocol.ErrorInfo{Code: protocol.ErrorUnavailable, Disposition: tt.disposition}
+			for _, err := range []error{(*RejectionError)(&info), (*relay.RemoteError)(&info)} {
+				if got := classifyLaneFailure(err); got != tt.disposition {
+					t.Errorf("classifyLaneFailure(%T) = %v, want %v", err, got, tt.disposition)
+				}
+				if got := laneFailureEndsSession(err, 1); got != tt.endSession {
+					t.Errorf("laneFailureEndsSession(%T) = %t, want %t", err, got, tt.endSession)
+				}
+				if got := sessionReplacementFailure(err); got != tt.replace {
+					t.Errorf("sessionReplacementFailure(%T) = %t, want %t", err, got, tt.replace)
+				}
 			}
 		})
 	}
@@ -145,18 +156,15 @@ func TestLogDisabledLaneRedactsRemoteDiagnostic(t *testing.T) {
 		config: Config{Logger: slog.New(slog.NewTextHandler(&output, nil))},
 		lanes:  []clientLane{{spec: spec}},
 	}
-	instance.logDisabledLane(0, &relay.RemoteError{Value: protocol.ErrorFrame{
-		Code:       protocol.ErrorProtocolViolation,
-		Class:      protocol.ErrorLaneRejected,
-		Scope:      protocol.ErrorScopeLane,
-		LaneID:     protocol.LaneID(1),
-		Generation: 1,
-		Diagnostic: "private diagnostic",
-	}})
+	instance.logDisabledLane(0, &relay.RemoteError{
+		Code:        protocol.ErrorProtocolViolation,
+		Disposition: protocol.RejectLane,
+		Diagnostic:  "private diagnostic",
+	})
 	logged := output.String()
 	for _, value := range []string{
 		`level=WARN msg="relay lane disabled"`, "lane=1", "url=wss://relay.example:443/_wirehop",
-		"code=10", "class=2", "scope=1",
+		"code=10", "disposition=2",
 	} {
 		if !strings.Contains(logged, value) {
 			t.Fatalf("log output %q does not contain %q", logged, value)
@@ -410,31 +418,27 @@ func TestClientRetryCandidate(t *testing.T) {
 		first error
 		retry bool
 	}{
-		{name: "SessionGone", first: ErrSessionGone, retry: true},
 		{
-			name: "AuthenticatedSessionGone",
+			name: "SessionGone",
 			first: &RejectionError{
-				Code:  protocol.ErrorSessionNotFound,
-				Class: protocol.ErrorSessionGone,
-				Scope: protocol.ErrorScopeSession,
+				Code:        protocol.ErrorSessionNotFound,
+				Disposition: protocol.SessionGone,
 			},
 			retry: true,
 		},
 		{
 			name: "RetryableSession",
 			first: &RejectionError{
-				Code:  protocol.ErrorUnavailable,
-				Class: protocol.ErrorRetryable,
-				Scope: protocol.ErrorScopeSession,
+				Code:        protocol.ErrorUnavailable,
+				Disposition: protocol.RetrySession,
 			},
 			retry: true,
 		},
 		{
 			name: "RejectedSession",
 			first: &RejectionError{
-				Code:  protocol.ErrorTargetDenied,
-				Class: protocol.ErrorSessionRejected,
-				Scope: protocol.ErrorScopeSession,
+				Code:        protocol.ErrorTargetDenied,
+				Disposition: protocol.RejectSession,
 			},
 		},
 	} {

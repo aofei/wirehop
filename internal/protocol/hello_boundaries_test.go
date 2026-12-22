@@ -101,18 +101,19 @@ func TestReadHelloBounds(t *testing.T) {
 func TestServerHelloMaximumDiagnostic(t *testing.T) {
 	hello := ServerHello{
 		Result:            ServerRejected,
-		RequestNonce:      testNonce(1),
 		ServerUnixSeconds: 1,
-		ErrorCode:         ErrorInternal,
-		ErrorClass:        ErrorRetryable,
-		ErrorScope:        ErrorScopeLane,
-		Diagnostic:        strings.Repeat("x", MaxDiagnosticSize),
+		RequestNonce:      testNonce(1),
+		Rejection: ErrorInfo{
+			Code:        ErrorInternal,
+			Disposition: RetryLane,
+			Diagnostic:  strings.Repeat("x", MaxDiagnosticSize),
+		},
 	}
 	if err := SignServerHello(&hello, []byte("test key")); err != nil {
 		t.Fatal(err)
 	}
 	encoded, err := MarshalServerHello(hello)
-	if err != nil || len(encoded) != 576 {
+	if err != nil || len(encoded) != 575 {
 		t.Fatalf("maximum rejection: %d bytes, error %v", len(encoded), err)
 	}
 	stream := bytes.NewReader(append(encoded, 0x42))
@@ -166,45 +167,47 @@ func TestHelloWireLayout(t *testing.T) {
 			name: "Created",
 			server: &ServerHello{
 				Result:            ServerSessionCreated,
-				RequestNonce:      testNonce(3),
 				ServerUnixSeconds: 1,
-				SessionID:         testSessionID(7),
-				SessionSecret:     testSessionSecret(8),
-				PathGroupID:       6,
+				RequestNonce:      testNonce(3),
 				ReceiveMicros:     9,
 				SendMicros:        10,
+				SessionID:         testSessionID(7),
+				PathGroupID:       6,
+				SessionSecret:     testSessionSecret(8),
 			},
-			encoded: "57484f52000100760103000000000000000000000000000000000000010000000000000009000000000000000a" +
-				"07000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000006" +
-				"f21c932bc65048511cef08e3de9089d417c7940ad7965fdf650481c93a4f6f52",
+			encoded: "57484f52000100760100000000000000010300000000000000000000000000000000000009000000000000000a" +
+				"07000000000000000000000000000000060800000000000000000000000000000000000000000000000000000000000000" +
+				"fde0576f49da5c7efeb4d1c178e7425eef8bbe1a29fbf01df68f07c2a71d49c3",
 		},
 		{
 			name: "Accepted",
 			server: &ServerHello{
 				Result:            ServerLaneAccepted,
-				RequestNonce:      testNonce(3),
 				ServerUnixSeconds: 1,
-				SessionID:         testSessionID(7),
-				PathGroupID:       6,
+				RequestNonce:      testNonce(3),
 				ReceiveMicros:     9,
 				SendMicros:        10,
+				SessionID:         testSessionID(7),
+				PathGroupID:       6,
 			},
-			encoded: "57484f52000100560203000000000000000000000000000000000000010000000000000009000000000000000a" +
-				"070000000000000000000000000000000693ead232e5aacc7a26a4f5e0372ae52eee05a0c0c4b5f77cef544f87984d035b",
+			encoded: "57484f52000100560200000000000000010300000000000000000000000000000000000009000000000000000a" +
+				"0700000000000000000000000000000006" +
+				"d829d56e641438ebf61cf83b5ba8b7ab674224a57fc619cec6bcb9d6eb28c517",
 		},
 		{
 			name: "Rejected",
 			server: &ServerHello{
 				Result:            ServerRejected,
-				RequestNonce:      testNonce(3),
 				ServerUnixSeconds: 1,
-				ErrorCode:         ErrorAuthentication,
-				ErrorClass:        ErrorLaneRejected,
-				ErrorScope:        ErrorScopeLane,
-				Diagnostic:        "bad",
+				RequestNonce:      testNonce(3),
+				Rejection: ErrorInfo{
+					Code:        ErrorAuthentication,
+					Disposition: RejectLane,
+					Diagnostic:  "bad",
+				},
 			},
-			encoded: "57484f520001003b030300000000000000000000000000000000000001020103626164" +
-				"2799b1d486ad253561110d1be81374372136aede6161e3e369f99b88ed6a7c41",
+			encoded: "57484f520001003a0300000000000000010300000000000000000000000302626164" +
+				"a3b92e4767276c2e58fcdfaeb9d90e94f9dbe1ce711dc1f76c313606d6756055",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -310,6 +313,52 @@ func TestHelloWireLayout(t *testing.T) {
 	}
 }
 
+func TestServerHelloSuccessSuffix(t *testing.T) {
+	hello := ServerHello{
+		Result:            ServerLaneAccepted,
+		ServerUnixSeconds: 1,
+		RequestNonce:      testNonce(1),
+		ReceiveMicros:     2,
+		SendMicros:        3,
+		SessionID:         testSessionID(4),
+		PathGroupID:       math.MaxUint64,
+	}
+	accepted, err := MarshalServerHello(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1}
+	if len(accepted) != 103 || !bytes.Equal(accepted[61:71], group) {
+		t.Fatalf("acceptance with full-width path group = %x", accepted)
+	}
+	if got, err := ParseServerHello(accepted); err != nil || got != hello {
+		t.Fatalf("acceptance parsed as %+v, %v", got, err)
+	}
+
+	hello.Result = ServerSessionCreated
+	hello.SessionSecret = testSessionSecret(5)
+	created, err := MarshalServerHello(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(created) != 135 || !bytes.Equal(created[29:71], accepted[29:71]) ||
+		!bytes.Equal(created[71:103], hello.SessionSecret[:]) {
+		t.Fatalf("creation with full-width path group = %x", created)
+	}
+	if got, err := ParseServerHello(created); err != nil || got != hello {
+		t.Fatalf("creation parsed as %+v, %v", got, err)
+	}
+
+	// Changing just the result leaves the body length valid but inserts or removes the entire secret.
+	created[8] = byte(ServerLaneAccepted)
+	accepted[8] = byte(ServerSessionCreated)
+	for _, invalid := range [][]byte{created, accepted} {
+		if _, err := ParseServerHello(invalid); !errors.Is(err, ErrInvalidServerHello) {
+			t.Fatalf("accepted inconsistent success suffix: %x, %v", invalid, err)
+		}
+	}
+}
+
 func TestHelloRejectsMalformedSelectors(t *testing.T) {
 	key := []byte("test key")
 	for _, tt := range []struct {
@@ -348,20 +397,20 @@ func TestHelloRejectsMalformedSelectors(t *testing.T) {
 			name: "Created",
 			server: &ServerHello{
 				Result:            ServerSessionCreated,
-				RequestNonce:      testNonce(1),
 				ServerUnixSeconds: 1,
+				RequestNonce:      testNonce(1),
 				SessionID:         testSessionID(1),
-				SessionSecret:     testSessionSecret(1),
 				PathGroupID:       1,
+				SessionSecret:     testSessionSecret(1),
 			},
-			offsets: []int{93},
+			offsets: []int{61},
 		},
 		{
 			name: "Accepted",
 			server: &ServerHello{
 				Result:            ServerLaneAccepted,
-				RequestNonce:      testNonce(1),
 				ServerUnixSeconds: 1,
+				RequestNonce:      testNonce(1),
 				SessionID:         testSessionID(1),
 				PathGroupID:       1,
 			},

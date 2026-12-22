@@ -42,11 +42,12 @@ func TestClientBootstrapSessionGone(t *testing.T) {
 			reject := func(nonce protocol.Nonce) (protocol.ServerHello, error) {
 				response := protocol.ServerHello{
 					Result:            protocol.ServerRejected,
-					RequestNonce:      nonce,
 					ServerUnixSeconds: time.Now().Unix(),
-					ErrorCode:         protocol.ErrorSessionNotFound,
-					ErrorClass:        protocol.ErrorSessionGone,
-					ErrorScope:        protocol.ErrorScopeSession,
+					RequestNonce:      nonce,
+					Rejection: protocol.ErrorInfo{
+						Code:        protocol.ErrorSessionNotFound,
+						Disposition: protocol.SessionGone,
+					},
 				}
 				err := protocol.SignServerHello(&response, token)
 				return response, err

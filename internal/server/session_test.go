@@ -467,17 +467,16 @@ func TestWebSocketCreationReplayCapacityIsRetryable(t *testing.T) {
 	if response.Code != http.StatusTooManyRequests {
 		t.Fatalf("WebSocket status = %d, want %d", response.Code, http.StatusTooManyRequests)
 	}
-	rejection, err := wsheader.ParseRejection(response.Header())
+	reply, err := wsheader.ParseRejection(response.Header())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := protocol.VerifyServerHello(rejection, token); err != nil {
+	if err := protocol.VerifyServerHello(reply, token); err != nil {
 		t.Fatal(err)
 	}
-	if rejection.RequestNonce != (protocol.Nonce{2}) || rejection.ErrorCode != protocol.ErrorRateLimited ||
-		rejection.ErrorClass != protocol.ErrorRetryable ||
-		rejection.ErrorScope != protocol.ErrorScopeSession {
-		t.Fatalf("WebSocket rejection = %+v", rejection)
+	if reply.RequestNonce != (protocol.Nonce{2}) || reply.Rejection.Code != protocol.ErrorRateLimited ||
+		reply.Rejection.Disposition != protocol.RetrySession {
+		t.Fatalf("WebSocket rejection = %+v", reply)
 	}
 }
 
@@ -509,17 +508,16 @@ func TestWebSocketCreationReplayIsTerminal(t *testing.T) {
 	if response.Code != http.StatusConflict {
 		t.Fatalf("WebSocket status = %d, want %d", response.Code, http.StatusConflict)
 	}
-	rejection, err := wsheader.ParseRejection(response.Header())
+	reply, err := wsheader.ParseRejection(response.Header())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := protocol.VerifyServerHello(rejection, token); err != nil {
+	if err := protocol.VerifyServerHello(reply, token); err != nil {
 		t.Fatal(err)
 	}
-	if rejection.ErrorCode != protocol.ErrorReplay ||
-		rejection.ErrorClass != protocol.ErrorSessionRejected ||
-		rejection.ErrorScope != protocol.ErrorScopeSession {
-		t.Fatalf("WebSocket rejection = %+v", rejection)
+	if reply.Rejection.Code != protocol.ErrorReplay ||
+		reply.Rejection.Disposition != protocol.RejectSession {
+		t.Fatalf("WebSocket rejection = %+v", reply)
 	}
 }
 
@@ -550,17 +548,16 @@ func TestWebSocketClockSkewIsRetryable(t *testing.T) {
 	if got := response.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q, want %q", got, "no-store")
 	}
-	rejection, err := wsheader.ParseRejection(response.Header())
+	reply, err := wsheader.ParseRejection(response.Header())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := protocol.VerifyServerHello(rejection, token); err != nil {
+	if err := protocol.VerifyServerHello(reply, token); err != nil {
 		t.Fatal(err)
 	}
-	if rejection.RequestNonce != (protocol.Nonce{2}) || rejection.ServerUnixSeconds != 2_000 ||
-		rejection.ErrorCode != protocol.ErrorClockSkew || rejection.ErrorClass != protocol.ErrorRetryable ||
-		rejection.ErrorScope != protocol.ErrorScopeLane {
-		t.Fatalf("WebSocket rejection = %+v", rejection)
+	if reply.ServerUnixSeconds != 2_000 || reply.RequestNonce != (protocol.Nonce{2}) ||
+		reply.Rejection.Code != protocol.ErrorClockSkew || reply.Rejection.Disposition != protocol.RetryLane {
+		t.Fatalf("WebSocket rejection = %+v", reply)
 	}
 	if err := instance.replay.CheckAndStore(protocol.Nonce{2}, 2_000, 2_061); err != nil {
 		t.Fatalf("clock-skew rejection retained its nonce: %v", err)
@@ -613,15 +610,15 @@ func TestWebSocketRejectionSurvivesReverseProxy(t *testing.T) {
 	if got := response.Header.Get("WWW-Authenticate"); got != wsheader.Scheme {
 		t.Fatalf("proxy authentication challenge = %q, want %q", got, wsheader.Scheme)
 	}
-	rejection, err := wsheader.ParseRejection(response.Header)
+	reply, err := wsheader.ParseRejection(response.Header)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := protocol.VerifyServerHello(rejection, token); err != nil {
+	if err := protocol.VerifyServerHello(reply, token); err != nil {
 		t.Fatal(err)
 	}
-	if rejection.ErrorCode != protocol.ErrorClockSkew {
-		t.Fatalf("proxy rejection code = %d, want %d", rejection.ErrorCode, protocol.ErrorClockSkew)
+	if reply.Rejection.Code != protocol.ErrorClockSkew {
+		t.Fatalf("proxy rejection code = %d, want %d", reply.Rejection.Code, protocol.ErrorClockSkew)
 	}
 }
 
@@ -657,17 +654,16 @@ func TestWebSocketLaneLimitIsTerminal(t *testing.T) {
 	if response.Code != http.StatusConflict {
 		t.Fatalf("WebSocket status = %d, want %d", response.Code, http.StatusConflict)
 	}
-	rejection, err := wsheader.ParseRejection(response.Header())
+	reply, err := wsheader.ParseRejection(response.Header())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := protocol.VerifyServerHello(rejection, session.secret[:]); err != nil {
+	if err := protocol.VerifyServerHello(reply, session.secret[:]); err != nil {
 		t.Fatal(err)
 	}
-	if rejection.ErrorCode != protocol.ErrorLaneLimit ||
-		rejection.ErrorClass != protocol.ErrorLaneRejected ||
-		rejection.ErrorScope != protocol.ErrorScopeLane {
-		t.Fatalf("WebSocket rejection = %+v", rejection)
+	if reply.Rejection.Code != protocol.ErrorLaneLimit ||
+		reply.Rejection.Disposition != protocol.RejectLane {
+		t.Fatalf("WebSocket rejection = %+v", reply)
 	}
 }
 
@@ -872,12 +868,12 @@ func TestWebSocketListenerPreservesTLSStateAndAdmission(t *testing.T) {
 func TestWebSocketUpgradeClearsHTTPDeadline(t *testing.T) {
 	hello := protocol.ServerHello{
 		Result:            protocol.ServerLaneAccepted,
-		RequestNonce:      protocol.Nonce{1},
 		ServerUnixSeconds: 123,
-		SessionID:         protocol.SessionID{2},
-		PathGroupID:       1,
+		RequestNonce:      protocol.Nonce{1},
 		ReceiveMicros:     4,
 		SendMicros:        5,
+		SessionID:         protocol.SessionID{2},
+		PathGroupID:       1,
 	}
 	secret := protocol.SessionSecret{3}
 	if err := protocol.SignServerHello(&hello, secret[:]); err != nil {
@@ -966,17 +962,16 @@ func TestRawClockSkewIsRetryable(t *testing.T) {
 	if err := protocol.WriteClientHello(clientConnection, hello); err != nil {
 		t.Fatal(err)
 	}
-	rejection, err := protocol.ReadServerHello(clientConnection)
+	reply, err := protocol.ReadServerHello(clientConnection)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := protocol.VerifyServerHello(rejection, token); err != nil {
+	if err := protocol.VerifyServerHello(reply, token); err != nil {
 		t.Fatal(err)
 	}
-	if rejection.RequestNonce != hello.Nonce || rejection.ServerUnixSeconds != 2_000 ||
-		rejection.ErrorCode != protocol.ErrorClockSkew || rejection.ErrorClass != protocol.ErrorRetryable ||
-		rejection.ErrorScope != protocol.ErrorScopeLane {
-		t.Fatalf("raw rejection = %+v", rejection)
+	if reply.ServerUnixSeconds != 2_000 || reply.RequestNonce != hello.Nonce ||
+		reply.Rejection.Code != protocol.ErrorClockSkew || reply.Rejection.Disposition != protocol.RetryLane {
+		t.Fatalf("raw rejection = %+v", reply)
 	}
 	if err := <-result; !errors.Is(err, auth.ErrTimestampOutsideWindow) {
 		t.Fatalf("serveConnection() error = %v, want %v", err, auth.ErrTimestampOutsideWindow)
@@ -1103,29 +1098,29 @@ func TestAdmissionReplayAfterClockRollback(t *testing.T) {
 				}
 				return response
 			}
-			if response := exchange(protocol.Nonce{1}, initialUnix); response.ErrorCode != admittedCode {
-				t.Fatalf("initial request code = %d, want %d", response.ErrorCode, admittedCode)
+			if response := exchange(protocol.Nonce{1}, initialUnix); response.Rejection.Code != admittedCode {
+				t.Fatalf("initial request code = %d, want %d", response.Rejection.Code, admittedCode)
 			}
 			advancedUnix := initialUnix + int64(instance.config.AuthenticationSkew/time.Second) + 1
 			wall.Store(advancedUnix)
-			if response := exchange(protocol.Nonce{2}, advancedUnix); response.ErrorCode != admittedCode {
-				t.Fatalf("advancing request code = %d, want %d", response.ErrorCode, admittedCode)
+			if response := exchange(protocol.Nonce{2}, advancedUnix); response.Rejection.Code != admittedCode {
+				t.Fatalf("advancing request code = %d, want %d", response.Rejection.Code, admittedCode)
 			}
 			wall.Store(initialUnix)
 			response := exchange(protocol.Nonce{1}, initialUnix)
-			if response.ErrorCode != protocol.ErrorClockSkew || response.ErrorClass != protocol.ErrorRetryable ||
-				response.ErrorScope != protocol.ErrorScopeLane || response.ServerUnixSeconds != advancedUnix {
+			if response.ServerUnixSeconds != advancedUnix || response.Rejection.Code != protocol.ErrorClockSkew ||
+				response.Rejection.Disposition != protocol.RetryLane {
 				t.Fatalf("expired request after rollback = %+v", response)
 			}
-			if response := exchange(protocol.Nonce{3}, advancedUnix); response.ErrorCode != admittedCode {
-				t.Fatalf("corrected request code = %d, want %d", response.ErrorCode, admittedCode)
+			if response := exchange(protocol.Nonce{3}, advancedUnix); response.Rejection.Code != admittedCode {
+				t.Fatalf("corrected request code = %d, want %d", response.Rejection.Code, admittedCode)
 			}
 			wantReplayCode := protocol.ErrorReplay
 			if tt.join {
 				wantReplayCode = protocol.ErrorStaleGeneration
 			}
-			if response := exchange(protocol.Nonce{3}, advancedUnix); response.ErrorCode != wantReplayCode {
-				t.Fatalf("corrected request replay code = %d, want %d", response.ErrorCode, wantReplayCode)
+			if response := exchange(protocol.Nonce{3}, advancedUnix); response.Rejection.Code != wantReplayCode {
+				t.Fatalf("corrected request replay code = %d, want %d", response.Rejection.Code, wantReplayCode)
 			}
 		})
 	}
@@ -1186,39 +1181,35 @@ func TestServerAuthenticationTime(t *testing.T) {
 
 func TestReplayRejection(t *testing.T) {
 	for _, tt := range []struct {
-		name  string
-		err   error
-		code  protocol.ErrorCode
-		class protocol.ErrorClass
-		scope protocol.ErrorScope
+		name        string
+		err         error
+		code        protocol.ErrorCode
+		disposition protocol.ErrorDisposition
 	}{
 		{
-			name:  "Replay",
-			err:   auth.ErrReplay,
-			code:  protocol.ErrorReplay,
-			class: protocol.ErrorSessionRejected,
-			scope: protocol.ErrorScopeSession,
+			name:        "Replay",
+			err:         auth.ErrReplay,
+			code:        protocol.ErrorReplay,
+			disposition: protocol.RejectSession,
 		},
 		{
-			name:  "Capacity",
-			err:   auth.ErrReplayCacheFull,
-			code:  protocol.ErrorRateLimited,
-			class: protocol.ErrorRetryable,
-			scope: protocol.ErrorScopeSession,
+			name:        "Capacity",
+			err:         auth.ErrReplayCacheFull,
+			code:        protocol.ErrorRateLimited,
+			disposition: protocol.RetrySession,
 		},
 		{
-			name:  "ExpiredConcurrentSample",
-			err:   auth.ErrTimestampOutsideWindow,
-			code:  protocol.ErrorClockSkew,
-			class: protocol.ErrorRetryable,
-			scope: protocol.ErrorScopeLane,
+			name:        "ExpiredConcurrentSample",
+			err:         auth.ErrTimestampOutsideWindow,
+			code:        protocol.ErrorClockSkew,
+			disposition: protocol.RetryLane,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			code, class, scope := replayRejection(tt.err)
-			if code != tt.code || class != tt.class || scope != tt.scope {
-				t.Fatalf("replayRejection(%v) = %d, %d, %d, want %d, %d, %d",
-					tt.err, code, class, scope, tt.code, tt.class, tt.scope)
+			code, disposition := replayRejection(tt.err)
+			if code != tt.code || disposition != tt.disposition {
+				t.Fatalf("replayRejection(%v) = %d, %d, want %d, %d",
+					tt.err, code, disposition, tt.code, tt.disposition)
 			}
 		})
 	}
@@ -1226,46 +1217,40 @@ func TestReplayRejection(t *testing.T) {
 
 func TestReservationRejection(t *testing.T) {
 	for _, test := range []struct {
-		err   error
-		code  protocol.ErrorCode
-		class protocol.ErrorClass
-		scope protocol.ErrorScope
+		err         error
+		code        protocol.ErrorCode
+		disposition protocol.ErrorDisposition
 	}{
 		{
-			err:   auth.ErrTimestampOutsideWindow,
-			code:  protocol.ErrorClockSkew,
-			class: protocol.ErrorRetryable,
-			scope: protocol.ErrorScopeLane,
+			err:         auth.ErrTimestampOutsideWindow,
+			code:        protocol.ErrorClockSkew,
+			disposition: protocol.RetryLane,
 		},
 		{
-			err:   relay.ErrStaleLane,
-			code:  protocol.ErrorStaleGeneration,
-			class: protocol.ErrorLaneRejected,
-			scope: protocol.ErrorScopeLane,
+			err:         relay.ErrStaleLane,
+			code:        protocol.ErrorStaleGeneration,
+			disposition: protocol.RejectLane,
 		},
 		{
-			err:   ErrLaneLimit,
-			code:  protocol.ErrorLaneLimit,
-			class: protocol.ErrorLaneRejected,
-			scope: protocol.ErrorScopeLane,
+			err:         ErrLaneLimit,
+			code:        protocol.ErrorLaneLimit,
+			disposition: protocol.RejectLane,
 		},
 		{
-			err:   ErrPathGroupMismatch,
-			code:  protocol.ErrorProtocolViolation,
-			class: protocol.ErrorLaneRejected,
-			scope: protocol.ErrorScopeLane,
+			err:         ErrPathGroupMismatch,
+			code:        protocol.ErrorProtocolViolation,
+			disposition: protocol.RejectLane,
 		},
 		{
-			err:   ErrSessionClosed,
-			code:  protocol.ErrorSessionNotFound,
-			class: protocol.ErrorSessionGone,
-			scope: protocol.ErrorScopeSession,
+			err:         ErrSessionClosed,
+			code:        protocol.ErrorSessionNotFound,
+			disposition: protocol.SessionGone,
 		},
 	} {
-		code, class, scope := reservationRejection(test.err)
-		if code != test.code || class != test.class || scope != test.scope {
-			t.Fatalf("reservationRejection(%v) = %d, %d, %d, want %d, %d, %d",
-				test.err, code, class, scope, test.code, test.class, test.scope)
+		code, disposition := reservationRejection(test.err)
+		if code != test.code || disposition != test.disposition {
+			t.Fatalf("reservationRejection(%v) = %d, %d, want %d, %d",
+				test.err, code, disposition, test.code, test.disposition)
 		}
 	}
 }
@@ -1306,8 +1291,8 @@ func TestRawUnsupportedVersionIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.ErrorCode != protocol.ErrorUnsupportedVersion ||
-		response.ErrorClass != protocol.ErrorSessionRejected || response.ErrorScope != protocol.ErrorScopeSession {
+	if response.Rejection.Code != protocol.ErrorUnsupportedVersion ||
+		response.Rejection.Disposition != protocol.RejectSession {
 		t.Fatalf("version rejection = %+v", response)
 	}
 	if err := protocol.VerifyServerHello(response, token); err != nil {
@@ -1336,14 +1321,11 @@ func TestShouldReportLaneError(t *testing.T) {
 		{name: "ActiveEndpointFailure", err: &activeLaneError{cause: relay.ErrEndpointFailure}, want: true},
 		{
 			name: "ActiveRemoteProtocolViolation",
-			err: &activeLaneError{cause: &relay.RemoteError{Value: protocol.ErrorFrame{
-				Code:       protocol.ErrorProtocolViolation,
-				Class:      protocol.ErrorLaneRejected,
-				Scope:      protocol.ErrorScopeLane,
-				LaneID:     protocol.LaneID(1),
-				Generation: 1,
-				Diagnostic: "private diagnostic",
-			}}},
+			err: &activeLaneError{cause: &relay.RemoteError{
+				Code:        protocol.ErrorProtocolViolation,
+				Disposition: protocol.RejectLane,
+				Diagnostic:  "private diagnostic",
+			}},
 			want: true,
 		},
 		{name: "LocalFailure", err: reportLaneError(errors.New("local failure")), want: true},
@@ -1363,14 +1345,11 @@ func TestServerLogLaneErrorRedactsRemoteDiagnostic(t *testing.T) {
 	instance := newSessionTestServer(t, []byte("test-token"), target, time.Second)
 	instance.config.Logger = slog.New(slog.NewTextHandler(&output, nil))
 	instance.logLaneError("stream lane ended", "192.0.2.1:1234", &activeLaneError{
-		cause: &relay.RemoteError{Value: protocol.ErrorFrame{
-			Code:       protocol.ErrorProtocolViolation,
-			Class:      protocol.ErrorLaneRejected,
-			Scope:      protocol.ErrorScopeLane,
-			LaneID:     protocol.LaneID(1),
-			Generation: 1,
-			Diagnostic: "private diagnostic",
-		}},
+		cause: &relay.RemoteError{
+			Code:        protocol.ErrorProtocolViolation,
+			Disposition: protocol.RejectLane,
+			Diagnostic:  "private diagnostic",
+		},
 	})
 	logged := output.String()
 	for _, value := range []string{
@@ -1378,8 +1357,7 @@ func TestServerLogLaneErrorRedactsRemoteDiagnostic(t *testing.T) {
 		`remote=192.0.2.1:1234`,
 		`error="peer reported protocol violation"`,
 		`error_code=10`,
-		`error_class=2`,
-		`error_scope=1`,
+		`error_disposition=2`,
 	} {
 		if !strings.Contains(logged, value) {
 			t.Fatalf("log output %q does not contain %q", logged, value)

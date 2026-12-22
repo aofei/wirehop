@@ -208,9 +208,9 @@ func TestServerJoinNonceReuse(t *testing.T) {
 					if result.Result != protocol.ServerLaneAccepted || result.SessionID != session.id || result.PathGroupID != hello.PathGroupID {
 						t.Fatal("join response did not accept the requested session and path group")
 					}
-				} else if result.Result != protocol.ServerRejected || result.ErrorCode != protocol.ErrorStaleGeneration ||
-					result.ErrorClass != protocol.ErrorLaneRejected || result.ErrorScope != protocol.ErrorScopeLane {
-					t.Fatal("replayed generation did not receive a lane-scoped stale generation rejection")
+				} else if result.Result != protocol.ServerRejected || result.Rejection.Code != protocol.ErrorStaleGeneration ||
+					result.Rejection.Disposition != protocol.RejectLane {
+					t.Fatal("replayed generation did not return stale_generation with REJECT_LANE")
 				}
 				waitSessionCondition(t, func() bool {
 					session.mu.Lock()

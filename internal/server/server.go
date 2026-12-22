@@ -506,7 +506,7 @@ func (s *Server) serveConnection(ctx context.Context, connection net.Conn, relea
 	if err != nil {
 		err = fmt.Errorf("read client hello: %w", err)
 		if errors.Is(err, protocol.ErrUnsupportedVersion) {
-			return a.reject(protocol.ErrorUnsupportedVersion, protocol.ErrorSessionRejected, protocol.ErrorScopeSession,
+			return a.reject(protocol.ErrorUnsupportedVersion, protocol.RejectSession,
 				"protocol version is not supported", s.config.Token, err)
 		}
 		return err
@@ -561,9 +561,9 @@ func (a *laneAdmission) serve(ctx context.Context, releaseAdmission func()) erro
 	}
 	response := protocol.ServerHello{
 		RequestNonce:  a.hello.Nonce,
+		ReceiveMicros: a.receiveMicros,
 		SessionID:     session.id,
 		PathGroupID:   a.hello.PathGroupID,
-		ReceiveMicros: a.receiveMicros,
 	}
 	if a.hello.Mode == protocol.HelloCreate {
 		response.Result = protocol.ServerSessionCreated
@@ -608,12 +608,12 @@ func (a *laneAdmission) reserveCreation(ctx context.Context) (*serverSession, er
 	s := a.server
 	key := s.config.Token
 	if err := a.verify(key); err != nil {
-		return nil, a.reject(protocol.ErrorAuthentication, protocol.ErrorSessionRejected, protocol.ErrorScopeSession,
+		return nil, a.reject(protocol.ErrorAuthentication, protocol.RejectSession,
 			"authentication failed", key, err)
 	}
 	now := s.authenticationTime()
 	if err := auth.ValidateTimestamp(a.hello.UnixSeconds, now, s.config.AuthenticationSkew); err != nil {
-		return nil, a.reject(protocol.ErrorClockSkew, protocol.ErrorRetryable, protocol.ErrorScopeLane,
+		return nil, a.reject(protocol.ErrorClockSkew, protocol.RetryLane,
 			"request timestamp rejected", key, err)
 	}
 	expires, err := auth.ReplayExpiry(a.hello.UnixSeconds, s.config.AuthenticationSkew)
@@ -621,11 +621,11 @@ func (a *laneAdmission) reserveCreation(ctx context.Context) (*serverSession, er
 		err = s.replay.CheckAndStore(a.hello.Nonce, now, expires)
 	}
 	if err != nil {
-		code, class, scope := replayRejection(err)
-		return nil, a.reject(code, class, scope, "request nonce rejected", key, err)
+		code, disposition := replayRejection(err)
+		return nil, a.reject(code, disposition, "request nonce rejected", key, err)
 	}
 	if !s.config.Targets.Allows(a.hello.Target) {
-		return nil, a.reject(protocol.ErrorTargetDenied, protocol.ErrorSessionRejected, protocol.ErrorScopeSession,
+		return nil, a.reject(protocol.ErrorTargetDenied, protocol.RejectSession,
 			"target is not allowed", key, policy.ErrInvalidTarget)
 	}
 	deadline := carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)
@@ -637,7 +637,7 @@ func (a *laneAdmission) reserveCreation(ctx context.Context) (*serverSession, er
 		session, err = s.prepareRawSession(ctx, a.stream, a.hello.Target)
 	} else {
 		if err := http.NewResponseController(a.writer).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return nil, a.reject(protocol.ErrorUnavailable, protocol.ErrorRetryable, protocol.ErrorScopeLane,
+			return nil, a.reject(protocol.ErrorUnavailable, protocol.RetryLane,
 				"admission unavailable", key, err)
 		}
 		preparation, cancel := context.WithCancel(ctx)
@@ -653,12 +653,12 @@ func (a *laneAdmission) reserveCreation(ctx context.Context) (*serverSession, er
 		} else {
 			err = reportLaneError(fmt.Errorf("create target session: %w", err))
 		}
-		return nil, a.reject(code, protocol.ErrorRetryable, protocol.ErrorScopeSession, "session unavailable", key, err)
+		return nil, a.reject(code, protocol.RetrySession, "session unavailable", key, err)
 	}
 	if err := session.reserveLane(a.hello.LaneID, a.hello.Generation, a.hello.PathGroupID); err != nil {
 		session.close()
-		code, class, scope := reservationRejection(err)
-		return nil, a.reject(code, class, scope, "lane generation rejected", key, err)
+		code, disposition := reservationRejection(err)
+		return nil, a.reject(code, disposition, "lane generation rejected", key, err)
 	}
 	return session, nil
 }
@@ -712,32 +712,33 @@ func (a *laneAdmission) reserveJoin() (*serverSession, []byte, error) {
 		secret, ok = session.admissionSecret()
 	}
 	if !ok {
-		return nil, nil, a.reject(protocol.ErrorSessionNotFound, protocol.ErrorSessionGone, protocol.ErrorScopeSession,
+		return nil, nil, a.reject(protocol.ErrorSessionNotFound, protocol.SessionGone,
 			"session is not available", a.server.config.Token, ErrSessionClosed)
 	}
 	if err := a.verify(secret[:]); err != nil {
-		return nil, nil, a.reject(protocol.ErrorAuthentication, protocol.ErrorLaneRejected, protocol.ErrorScopeLane,
+		return nil, nil, a.reject(protocol.ErrorAuthentication, protocol.RejectLane,
 			"authentication failed", secret[:], err)
 	}
 	if err := session.reserveJoinLane(a.hello); err != nil {
-		code, class, scope := reservationRejection(err)
-		return nil, nil, a.reject(code, class, scope, "lane generation rejected", secret[:], err)
+		code, disposition := reservationRejection(err)
+		return nil, nil, a.reject(code, disposition, "lane generation rejected", secret[:], err)
 	}
 	return session, secret[:], nil
 }
 
 // reject sends a signed rejection on the stream or in the HTTP response before upgrade. The local cause stays off
 // the wire and remains available to the caller even if writing the response fails.
-func (a *laneAdmission) reject(code protocol.ErrorCode, class protocol.ErrorClass, scope protocol.ErrorScope,
+func (a *laneAdmission) reject(code protocol.ErrorCode, disposition protocol.ErrorDisposition,
 	diagnostic string, key []byte, cause error) error {
 	response := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      a.hello.Nonce,
 		ServerUnixSeconds: a.server.authenticationTime(),
-		ErrorCode:         code,
-		ErrorClass:        class,
-		ErrorScope:        scope,
-		Diagnostic:        diagnostic,
+		RequestNonce:      a.hello.Nonce,
+		Rejection: protocol.ErrorInfo{
+			Code:        code,
+			Disposition: disposition,
+			Diagnostic:  diagnostic,
+		},
 	}
 	err := protocol.SignServerHello(&response, key)
 	if err == nil && a.request != nil {
@@ -805,9 +806,8 @@ func (s *Server) logLaneError(message string, remote any, err error) {
 		s.config.Logger.Warn(message,
 			"remote", remote,
 			"error", "peer reported protocol violation",
-			"error_code", remoteError.Value.Code,
-			"error_class", remoteError.Value.Class,
-			"error_scope", remoteError.Value.Scope,
+			"error_code", remoteError.Code,
+			"error_disposition", remoteError.Disposition,
 		)
 		return
 	}
@@ -841,7 +841,7 @@ func shouldReportLaneError(err error) bool {
 		return true
 	}
 	remoteError, ok := errors.AsType[*relay.RemoteError](err)
-	return ok && remoteError.Value.Code == protocol.ErrorProtocolViolation
+	return ok && remoteError.Code == protocol.ErrorProtocolViolation
 }
 
 // serveWebSocket dispatches creation and join authentication before upgrading.
@@ -889,30 +889,30 @@ func webSocketRejectionStatus(code protocol.ErrorCode) int {
 }
 
 // replayRejection maps creation replay checks to one stable protocol disposition.
-func replayRejection(err error) (protocol.ErrorCode, protocol.ErrorClass, protocol.ErrorScope) {
+func replayRejection(err error) (protocol.ErrorCode, protocol.ErrorDisposition) {
 	switch {
 	case errors.Is(err, auth.ErrTimestampOutsideWindow):
-		return protocol.ErrorClockSkew, protocol.ErrorRetryable, protocol.ErrorScopeLane
+		return protocol.ErrorClockSkew, protocol.RetryLane
 	case errors.Is(err, auth.ErrReplayCacheFull):
-		return protocol.ErrorRateLimited, protocol.ErrorRetryable, protocol.ErrorScopeSession
+		return protocol.ErrorRateLimited, protocol.RetrySession
 	default:
-		return protocol.ErrorReplay, protocol.ErrorSessionRejected, protocol.ErrorScopeSession
+		return protocol.ErrorReplay, protocol.RejectSession
 	}
 }
 
 // reservationRejection maps lane reservation state to one stable protocol disposition.
-func reservationRejection(err error) (protocol.ErrorCode, protocol.ErrorClass, protocol.ErrorScope) {
+func reservationRejection(err error) (protocol.ErrorCode, protocol.ErrorDisposition) {
 	switch {
 	case errors.Is(err, auth.ErrTimestampOutsideWindow):
-		return protocol.ErrorClockSkew, protocol.ErrorRetryable, protocol.ErrorScopeLane
+		return protocol.ErrorClockSkew, protocol.RetryLane
 	case errors.Is(err, ErrSessionClosed):
-		return protocol.ErrorSessionNotFound, protocol.ErrorSessionGone, protocol.ErrorScopeSession
+		return protocol.ErrorSessionNotFound, protocol.SessionGone
 	case errors.Is(err, ErrLaneLimit):
-		return protocol.ErrorLaneLimit, protocol.ErrorLaneRejected, protocol.ErrorScopeLane
+		return protocol.ErrorLaneLimit, protocol.RejectLane
 	case errors.Is(err, ErrPathGroupMismatch):
-		return protocol.ErrorProtocolViolation, protocol.ErrorLaneRejected, protocol.ErrorScopeLane
+		return protocol.ErrorProtocolViolation, protocol.RejectLane
 	default:
-		return protocol.ErrorStaleGeneration, protocol.ErrorLaneRejected, protocol.ErrorScopeLane
+		return protocol.ErrorStaleGeneration, protocol.RejectLane
 	}
 }
 

@@ -678,13 +678,13 @@ func webSocketCreationHello(t *testing.T) (protocol.ServerHello, []byte) {
 	t.Helper()
 	hello := protocol.ServerHello{
 		Result:            protocol.ServerSessionCreated,
-		RequestNonce:      protocol.Nonce{1},
 		ServerUnixSeconds: 123,
-		SessionID:         protocol.SessionID{2},
-		SessionSecret:     protocol.SessionSecret{3},
-		PathGroupID:       1,
+		RequestNonce:      protocol.Nonce{1},
 		ReceiveMicros:     4,
 		SendMicros:        5,
+		SessionID:         protocol.SessionID{2},
+		PathGroupID:       1,
+		SessionSecret:     protocol.SessionSecret{3},
 	}
 	if err := protocol.SignServerHello(&hello, []byte("test-token")); err != nil {
 		t.Fatal(err)
@@ -700,11 +700,12 @@ func TestWebSocketConnReadServerHello(t *testing.T) {
 	hello, encoded := webSocketCreationHello(t)
 	rejection := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      hello.RequestNonce,
 		ServerUnixSeconds: hello.ServerUnixSeconds,
-		ErrorCode:         protocol.ErrorSessionLimit,
-		ErrorClass:        protocol.ErrorRetryable,
-		ErrorScope:        protocol.ErrorScopeSession,
+		RequestNonce:      hello.RequestNonce,
+		Rejection: protocol.ErrorInfo{
+			Code:        protocol.ErrorSessionLimit,
+			Disposition: protocol.RetrySession,
+		},
 	}
 	if err := protocol.SignServerHello(&rejection, []byte("test-token")); err != nil {
 		t.Fatal(err)

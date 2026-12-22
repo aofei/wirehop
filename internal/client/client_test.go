@@ -527,13 +527,13 @@ func TestCandidateLanesJoinConcurrently(t *testing.T) {
 		sessionSecret := protocol.SessionSecret{1}
 		response := protocol.ServerHello{
 			Result:            protocol.ServerSessionCreated,
-			RequestNonce:      creator.hello.Nonce,
 			ServerUnixSeconds: time.Now().Unix(),
-			SessionID:         sessionID,
-			SessionSecret:     sessionSecret,
-			PathGroupID:       creator.hello.PathGroupID,
+			RequestNonce:      creator.hello.Nonce,
 			ReceiveMicros:     1,
 			SendMicros:        1,
+			SessionID:         sessionID,
+			PathGroupID:       creator.hello.PathGroupID,
+			SessionSecret:     sessionSecret,
 		}
 		if err := protocol.SignServerHello(&response, token); err != nil {
 			result <- err
@@ -686,7 +686,7 @@ func TestRawTCPRelayTargetDenied(t *testing.T) {
 	err = instance.Wait()
 	rejection, ok := errors.AsType[*client.RejectionError](err)
 	if !ok || rejection.Code != protocol.ErrorTargetDenied ||
-		rejection.Class != protocol.ErrorSessionRejected {
+		rejection.Disposition != protocol.RejectSession {
 		t.Fatalf("Wait() error = %v, want target-denied rejection", err)
 	}
 }
@@ -730,7 +730,7 @@ func TestRejectedCreatorCandidateFallsThrough(t *testing.T) {
 	}
 	select {
 	case warning := <-warnings:
-		for _, value := range []string{`msg="relay lane disabled"`, "lane=1", "code=6", "class=3", "scope=2"} {
+		for _, value := range []string{`msg="relay lane disabled"`, "lane=1", "code=6", "disposition=4"} {
 			if !strings.Contains(warning, value) {
 				t.Fatalf("missing session rejection detail %q in %q", value, warning)
 			}
@@ -942,12 +942,13 @@ func TestRetryableCreationRejectionOutlivesSessionAttemptTimeout(t *testing.T) {
 				attempts.Add(1)
 				response := protocol.ServerHello{
 					Result:            protocol.ServerRejected,
-					RequestNonce:      hello.Nonce,
 					ServerUnixSeconds: time.Now().Unix(),
-					ErrorCode:         protocol.ErrorUnavailable,
-					ErrorClass:        protocol.ErrorRetryable,
-					ErrorScope:        protocol.ErrorScopeSession,
-					Diagnostic:        "temporarily unavailable",
+					RequestNonce:      hello.Nonce,
+					Rejection: protocol.ErrorInfo{
+						Code:        protocol.ErrorUnavailable,
+						Disposition: protocol.RetrySession,
+						Diagnostic:  "temporarily unavailable",
+					},
 				}
 				if protocol.SignServerHello(&response, token) == nil {
 					protocol.WriteServerHello(connection, response)
@@ -1077,12 +1078,13 @@ func rejectExpiredSession(t *testing.T, listener *net.TCPListener, session proto
 	}
 	response := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      hello.Nonce,
 		ServerUnixSeconds: time.Now().Unix(),
-		ErrorCode:         protocol.ErrorSessionNotFound,
-		ErrorClass:        protocol.ErrorSessionGone,
-		ErrorScope:        protocol.ErrorScopeSession,
-		Diagnostic:        "session is not available",
+		RequestNonce:      hello.Nonce,
+		Rejection: protocol.ErrorInfo{
+			Code:        protocol.ErrorSessionNotFound,
+			Disposition: protocol.SessionGone,
+			Diagnostic:  "session is not available",
+		},
 	}
 	if err := protocol.SignServerHello(&response, token); err != nil {
 		t.Fatal(err)

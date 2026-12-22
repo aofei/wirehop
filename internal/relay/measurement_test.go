@@ -267,7 +267,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 			}
 			server.apply(t)
 			hint := server.write(t, 1)
-			if hint.value.Kind != protocol.RTTCalibrationRequest || len(server.writes) != 0 || server.paused() {
+			if hint.value.Kind != protocol.RTTCalibrationHint || len(server.writes) != 0 || server.paused() {
 				t.Fatal("server hint acquired a pause or escaped its throttle")
 			}
 			client := newMeasurementFixture(t, true, 1)
@@ -376,7 +376,7 @@ func TestMeasurementCoordinatorRejectsWrongDirection(t *testing.T) {
 		{name: "ClientBegin", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}},
 		{name: "ClientProbe", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationProbe, ID: 1, HoldMicros: 1}},
 		{name: "ClientResult", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationResult, ID: 1}},
-		{name: "ServerRequest", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationRequest}},
+		{name: "ServerHint", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}},
 		{name: "ServerReady", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: 1, Accepted: true}},
 		{name: "ServerReply", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReply, ID: 1, HoldMicros: 1}},
 	} {

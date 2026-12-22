@@ -32,17 +32,15 @@ import (
 func TestRemoteErrorDiagnostics(t *testing.T) {
 	for _, err := range []error{
 		&RejectionError{
-			Code:       protocol.ErrorAuthentication,
-			Class:      protocol.ErrorSessionRejected,
-			Scope:      protocol.ErrorScopeSession,
-			Diagnostic: "private diagnostic",
+			Code:        protocol.ErrorAuthentication,
+			Disposition: protocol.RejectSession,
+			Diagnostic:  "private diagnostic",
 		},
-		&relay.RemoteError{Value: protocol.ErrorFrame{
-			Code:       protocol.ErrorAuthentication,
-			Class:      protocol.ErrorSessionRejected,
-			Scope:      protocol.ErrorScopeSession,
-			Diagnostic: "private diagnostic",
-		}},
+		&relay.RemoteError{
+			Code:        protocol.ErrorAuthentication,
+			Disposition: protocol.RejectSession,
+			Diagnostic:  "private diagnostic",
+		},
 	} {
 		if text := fmt.Errorf("runtime failure: %w", err).Error(); strings.Contains(text, "private diagnostic") {
 			t.Errorf("runtime error exposed a peer diagnostic: %s", text)
@@ -71,17 +69,17 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 			name     string
 			response string
 			wantErr  error
-			want     failureDisposition
+			want     protocol.ErrorDisposition
 		}{
 			{
 				name: "InvalidUpgrade",
 				response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
 					"Sec-WebSocket-Accept: private diagnostic\r\n\r\n",
 				wantErr: ErrUnexpectedServerResponse,
-				want:    failureCloseLane,
+				want:    protocol.RejectLane,
 			},
-			{name: "MalformedStatus", response: "HTTP/1.1 private diagnostic\r\n\r\n", want: failureRetry},
-			{name: "MalformedHeader", response: "HTTP/1.1 502 Bad Gateway\r\nprivate diagnostic\r\n\r\n", want: failureRetry},
+			{name: "MalformedStatus", response: "HTTP/1.1 private diagnostic\r\n\r\n", want: protocol.RetryLane},
+			{name: "MalformedHeader", response: "HTTP/1.1 502 Bad Gateway\r\nprivate diagnostic\r\n\r\n", want: protocol.RetryLane},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -179,7 +177,7 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 					t.Fatal("mismatched certificate was accepted")
 				}
 				if _, ok := errors.AsType[x509.HostnameError](candidate.err); !ok ||
-					classifyLaneFailure(candidate.err) != failureCloseLane {
+					classifyLaneFailure(candidate.err) != protocol.RejectLane {
 					t.Fatalf("certificate error lost its type or terminal classification: %q", candidate.err.Error())
 				}
 				if !strings.Contains(candidate.err.Error(), "TLS certificate verification failed") {

@@ -45,7 +45,7 @@ traffic, route failure recovery, and socket interruption handling. The
 ### Client and server
 
 Run matching client and server builds and upgrade both ends together. Earlier builds also identify the protocol as V1
-but use incompatible WebSocket admission messages and frame IDs.
+but use incompatible admission and frame formats.
 
 Generate a high-entropy token once and set the same `WIREHOP_TOKEN` value in both environments.
 
@@ -262,11 +262,13 @@ concurrent inner flows, before retaining extra lanes.
 
 The client races carrier preparation and session admission across configured lanes, selects the first successful
 candidate, and cancels the others. Only the selected session carries WireGuard packets. The remaining lanes reconnect
-and join that session concurrently. Lane-scoped rejections close only the affected lane while healthy lanes continue.
-Session-scoped failures coordinate complete session replacement or termination. Retryable lane failures reconnect
-independently with increasing generations and full-jitter backoff. After the first session succeeds, retryable session
-replacement continues without an overall recovery deadline. A permanent lane failure writes one warning when another
-lane supervisor keeps the client running. Brief individual lane reconnects remain silent.
+and join that session concurrently.
+
+The client uses the [error disposition and admission state](docs/design.md#error-classification) to decide whether to
+reconnect or disable one lane, replace the session, or stop. Healthy lanes continue when a single lane fails. Each
+retryable lane reconnects independently with increasing generations and full-jitter backoff. After the first session
+succeeds, retryable session replacement continues without an overall recovery deadline. A permanent lane failure writes
+one warning when another lane supervisor keeps the client running. Brief individual lane reconnects remain silent.
 
 ## Target resolution and failover
 

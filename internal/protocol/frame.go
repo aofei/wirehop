@@ -68,7 +68,7 @@ const (
 )
 
 // frameContentLimits bounds payload storage before a reader waits for the body. Each control integer takes at most
-// ten bytes. The error code, class, and scope each fit in one byte.
+// ten bytes. CloseSession has no payload.
 var frameContentLimits = [...]int{
 	FrameClockSync:      2 * binary.MaxVarintLen64,
 	FrameData:           MaxFrameContentSize,
@@ -77,8 +77,8 @@ var frameContentLimits = [...]int{
 	FramePong:           3 * binary.MaxVarintLen64,
 	FrameRTTCalibration: MaxRTTCalibrationContentSize,
 	FrameAbandonLane:    2 * binary.MaxVarintLen64,
-	FrameCloseSession:   1,
-	FrameError:          3 + 2*binary.MaxVarintLen64 + MaxDiagnosticSize,
+	FrameCloseSession:   0,
+	FrameError:          maxErrorInfoSize,
 }
 
 // Valid reports whether the frame type is defined by this protocol version.

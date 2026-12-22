@@ -111,23 +111,24 @@ func TestAdmissionAttemptWebSocketRejection(t *testing.T) {
 				key:                 key,
 				authenticationClock: clock,
 			}
-			rejection := protocol.ServerHello{
+			reply := protocol.ServerHello{
 				Result:            protocol.ServerRejected,
-				RequestNonce:      tt.responseNonce,
 				ServerUnixSeconds: 5_000,
-				ErrorCode:         protocol.ErrorClockSkew,
-				ErrorClass:        protocol.ErrorRetryable,
-				ErrorScope:        protocol.ErrorScopeLane,
-				Diagnostic:        "request timestamp rejected",
+				RequestNonce:      tt.responseNonce,
+				Rejection: protocol.ErrorInfo{
+					Code:        protocol.ErrorClockSkew,
+					Disposition: protocol.RetryLane,
+					Diagnostic:  "request timestamp rejected",
+				},
 			}
-			if err := protocol.SignServerHello(&rejection, tt.signingKey); err != nil {
+			if err := protocol.SignServerHello(&reply, tt.signingKey); err != nil {
 				t.Fatal(err)
 			}
 			if tt.mutate != nil {
-				tt.mutate(&rejection)
+				tt.mutate(&reply)
 			}
 			headers := make(http.Header)
-			if err := wsheader.SetRejection(headers, rejection); err != nil {
+			if err := wsheader.SetRejection(headers, reply); err != nil {
 				t.Fatal(err)
 			}
 			got := attempt.webSocketRejection(
@@ -162,20 +163,21 @@ func TestAdmissionAttemptWebSocketSessionGoneFallback(t *testing.T) {
 		sessionGoneKey:      longTermKey,
 		authenticationClock: clock,
 	}
-	rejection := protocol.ServerHello{
+	reply := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      attempt.hello.Nonce,
 		ServerUnixSeconds: 5_000,
-		ErrorCode:         protocol.ErrorSessionNotFound,
-		ErrorClass:        protocol.ErrorSessionGone,
-		ErrorScope:        protocol.ErrorScopeSession,
-		Diagnostic:        "session is not available",
+		RequestNonce:      attempt.hello.Nonce,
+		Rejection: protocol.ErrorInfo{
+			Code:        protocol.ErrorSessionNotFound,
+			Disposition: protocol.SessionGone,
+			Diagnostic:  "session is not available",
+		},
 	}
-	if err := protocol.SignServerHello(&rejection, longTermKey); err != nil {
+	if err := protocol.SignServerHello(&reply, longTermKey); err != nil {
 		t.Fatal(err)
 	}
 	headers := make(http.Header)
-	if err := wsheader.SetRejection(headers, rejection); err != nil {
+	if err := wsheader.SetRejection(headers, reply); err != nil {
 		t.Fatal(err)
 	}
 	upgrade := &http.Response{StatusCode: http.StatusSwitchingProtocols, Header: headers}
@@ -183,32 +185,41 @@ func TestAdmissionAttemptWebSocketSessionGoneFallback(t *testing.T) {
 		t.Fatalf("failed upgrade with rejection metadata = %v, authentication clock = %d", got, clock.Unix())
 	}
 	got := attempt.webSocketRejection(&http.Response{StatusCode: http.StatusGone, Header: headers})
-	if !errors.Is(got, ErrSessionGone) {
+	if classifyLaneFailure(got) != protocol.SessionGone {
 		t.Fatalf("attempt.webSocketRejection() = %v, want session gone", got)
 	}
 	if got := clock.Unix(); got != 5_000 {
 		t.Fatalf("authentication clock = %d, want 5000", got)
 	}
 
-	clock = newAuthenticationClock(func() time.Time { return now })
-	attempt.authenticationClock = clock
-	rejection.ErrorCode = protocol.ErrorAuthentication
-	rejection.ErrorClass = protocol.ErrorSessionRejected
-	rejection.Diagnostic = "authentication failed"
-	if err := protocol.SignServerHello(&rejection, longTermKey); err != nil {
-		t.Fatal(err)
-	}
-	headers = make(http.Header)
-	if err := wsheader.SetRejection(headers, rejection); err != nil {
-		t.Fatal(err)
-	}
-	got = attempt.webSocketRejection(
-		&http.Response{StatusCode: http.StatusUnauthorized, Header: headers},
-	)
-	if got != nil {
-		t.Fatalf("unrelated long-term rejection = %v, want untrusted", got)
-	}
-	if got := clock.Unix(); got != 1_000 {
-		t.Fatalf("authentication clock = %d after untrusted rejection, want 1000", got)
+	for _, tt := range []struct {
+		name        string
+		code        protocol.ErrorCode
+		disposition protocol.ErrorDisposition
+	}{
+		{name: "WrongCode", code: protocol.ErrorUnavailable, disposition: protocol.SessionGone},
+		{name: "WrongDisposition", code: protocol.ErrorSessionNotFound, disposition: protocol.RetrySession},
+		{name: "Unrelated", code: protocol.ErrorAuthentication, disposition: protocol.RejectSession},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clock := newAuthenticationClock(func() time.Time { return now })
+			join := attempt
+			join.authenticationClock = clock
+			other := reply
+			other.Rejection = protocol.ErrorInfo{Code: tt.code, Disposition: tt.disposition}
+			if err := protocol.SignServerHello(&other, longTermKey); err != nil {
+				t.Fatal(err)
+			}
+			headers := make(http.Header)
+			if err := wsheader.SetRejection(headers, other); err != nil {
+				t.Fatal(err)
+			}
+			if got := join.webSocketRejection(&http.Response{StatusCode: http.StatusGone, Header: headers}); got != nil {
+				t.Fatalf("unrelated long-term rejection = %v, want untrusted", got)
+			}
+			if got := clock.Unix(); got != 1_000 {
+				t.Fatalf("authentication clock = %d after untrusted rejection, want 1000", got)
+			}
+		})
 	}
 }

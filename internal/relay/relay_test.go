@@ -97,7 +97,7 @@ func TestLaneReadControlLaneProgressSource(t *testing.T) {
 	}
 }
 
-func TestLaneReadLaneProgresss(t *testing.T) {
+func TestLaneReadLaneProgress(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		invalid   bool
@@ -1149,16 +1149,22 @@ func TestLaneReadDataBatchDelivery(t *testing.T) {
 
 func TestDeliveryProgressAddPing(t *testing.T) {
 	progress := deliveryProgress{}
-	if err := progress.addPing(2); err != nil {
-		t.Fatal(err)
-	}
-	for _, identifier := range []uint64{0, 1, 2} {
-		if err := progress.addPing(identifier); !errors.Is(err, protocol.ErrInvalidControlFrame) {
+	for _, next := range []uint64{1, 2, 3} {
+		for _, invalid := range []uint64{0, next - 1, next + 1} {
+			if err := progress.addPing(invalid); !errors.Is(err, protocol.ErrInvalidControlFrame) {
+				t.Fatalf("expected ID %d, accepted %d: %v", next, invalid, err)
+			}
+			if progress.pingID != next-1 || progress.revision != next-1 {
+				t.Fatal("invalid ping changed progress")
+			}
+		}
+		if err := progress.addPing(next); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if progress.pingID != 2 || progress.revision != 1 {
-		t.Fatal("invalid ping changed progress")
+	progress.pingID = ^uint64(0)
+	if err := progress.addPing(0); !errors.Is(err, protocol.ErrInvalidControlFrame) {
+		t.Fatalf("accepted wrapped ID: %v", err)
 	}
 }
 
@@ -1991,7 +1997,7 @@ func TestLane(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 
-	ping, err := protocol.MarshalTimingPing(protocol.TimingPing{ID: 7})
+	ping, err := protocol.MarshalTimingPing(protocol.TimingPing{ID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2006,7 +2012,7 @@ func TestLane(t *testing.T) {
 				switch frame.Type {
 				case protocol.FramePong:
 					pong, err := protocol.ParseTimingPong(frame)
-					if err != nil || pong.ID != 7 || pong.ReceiveMicros != 1000 || pong.SendMicros != 1000 {
+					if err != nil || pong.ID != 1 || pong.ReceiveMicros != 1000 || pong.SendMicros != 1000 {
 						t.Fatalf("pong = %+v, %v", pong, err)
 					}
 					sawPong = true
@@ -2015,7 +2021,7 @@ func TestLane(t *testing.T) {
 					if err != nil || report.DataFrames > 2 {
 						t.Fatalf("report = %+v, %v", report, err)
 					}
-					sawReport = report.DataFrames == 2 && report.PingID == 7
+					sawReport = report.DataFrames == 2 && report.PingID == 1
 				}
 			}
 		case <-deadline:
@@ -2054,8 +2060,7 @@ func TestLaneProtocolErrorIsPreserved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if remote.Code != protocol.ErrorProtocolViolation || remote.Class != protocol.ErrorLaneRejected ||
-			remote.Scope != protocol.ErrorScopeLane || remote.LaneID != (protocol.LaneID(1)) || remote.Generation != 1 {
+		if remote.Code != protocol.ErrorProtocolViolation || remote.Disposition != protocol.RejectLane {
 			t.Fatalf("protocol error frame = %+v", remote)
 		}
 	case <-time.After(time.Second):
@@ -2194,10 +2199,7 @@ func TestLaneRejectsUnexpectedClockSync(t *testing.T) {
 }
 
 func TestLaneAcceptsCloseSessionOnlyWhenConfigured(t *testing.T) {
-	frame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
-	if err != nil {
-		t.Fatal(err)
-	}
+	frame := protocol.Frame{Type: protocol.FrameCloseSession}
 	for _, test := range []struct {
 		name      string
 		configure bool
@@ -2209,105 +2211,55 @@ func TestLaneAcceptsCloseSessionOnlyWhenConfigured(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			carrier := newTestCarrier()
 			lane := newTestLane(t, carrier, newTestEndpoint())
-			closed := make(chan protocol.CloseReason, 1)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			if test.configure {
-				lane.closeSession = func(reason protocol.CloseReason) { closed <- reason }
+				lane.closeSession = cancel
 			}
-			result := make(chan error, 1)
-			go func() { result <- lane.Run(context.Background()) }()
 			carrier.reads <- frame
-			if err := <-result; !errors.Is(err, test.want) {
+			if err := lane.Run(ctx); !errors.Is(err, test.want) {
 				t.Fatalf("Run() error = %v, want %v", err, test.want)
 			}
-			select {
-			case reason := <-closed:
-				if !test.configure || reason != protocol.CloseClientShutdown {
-					t.Fatalf("CloseSession reason = %d", reason)
-				}
-			default:
-				if test.configure {
-					t.Fatal("CloseSession did not invoke the configured callback")
-				}
+			if (ctx.Err() != nil) != test.configure {
+				t.Fatalf("session context error = %v, configured = %t", ctx.Err(), test.configure)
 			}
 		})
 	}
 }
 
-func TestLaneRejectsMisdirectedError(t *testing.T) {
-	frame, err := protocol.MarshalErrorFrame(protocol.ErrorFrame{
-		Code:       protocol.ErrorProtocolViolation,
-		Class:      protocol.ErrorLaneRejected,
-		Scope:      protocol.ErrorScopeLane,
-		LaneID:     protocol.LaneID(2),
-		Generation: 1,
-		Diagnostic: "misdirected",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	carrier := newTestCarrier()
-	lane := newTestLane(t, carrier, newTestEndpoint())
-	result := make(chan error, 1)
-	go func() { result <- lane.Run(context.Background()) }()
-	carrier.reads <- frame
-	if err := <-result; !errors.Is(err, ErrUnexpectedFrame) {
-		t.Fatalf("Run() error = %v, want %v", err, ErrUnexpectedFrame)
-	}
-}
-
-func TestLaneAppliesRemoteErrorScope(t *testing.T) {
+func TestLaneAppliesRemoteErrorDisposition(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		value     protocol.ErrorFrame
-		wantClose bool
+		name        string
+		disposition protocol.ErrorDisposition
+		wantClose   bool
 	}{
-		{
-			name: "Lane",
-			value: protocol.ErrorFrame{
-				Code:       protocol.ErrorProtocolViolation,
-				Class:      protocol.ErrorLaneRejected,
-				Scope:      protocol.ErrorScopeLane,
-				LaneID:     protocol.LaneID(1),
-				Generation: 1,
-			},
-		},
-		{
-			name: "Session",
-			value: protocol.ErrorFrame{
-				Code:  protocol.ErrorUnavailable,
-				Class: protocol.ErrorRetryable,
-				Scope: protocol.ErrorScopeSession,
-			},
-			wantClose: true,
-		},
+		{name: "RetryLane", disposition: protocol.RetryLane},
+		{name: "RejectLane", disposition: protocol.RejectLane},
+		{name: "RetrySession", disposition: protocol.RetrySession, wantClose: true},
+		{name: "SessionGone", disposition: protocol.SessionGone, wantClose: true},
+		{name: "RejectSession", disposition: protocol.RejectSession, wantClose: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			frame, err := protocol.MarshalErrorFrame(test.value)
+			value := protocol.ErrorInfo{Code: protocol.ErrorUnavailable, Disposition: test.disposition}
+			frame, err := protocol.MarshalErrorFrame(value)
 			if err != nil {
 				t.Fatal(err)
 			}
 			carrier := newTestCarrier()
 			endpoint := newTestEndpoint()
 			lane := newTestLane(t, carrier, endpoint)
-			closed := make(chan struct{}, 1)
-			lane.sessionFailure = func() { closed <- struct{}{} }
-			result := make(chan error, 1)
-			go func() { result <- lane.Run(context.Background()) }()
+			// The server cancels all lane contexts when closing the session, including this one.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			lane.closeSession = cancel
 			carrier.reads <- frame
-			err = <-result
+			err = lane.Run(ctx)
 			remote, ok := errors.AsType[*RemoteError](err)
-			if !ok || remote.Value != test.value {
-				t.Fatalf("Run() error = %v, want remote error %+v", err, test.value)
+			if !ok || protocol.ErrorInfo(*remote) != value {
+				t.Fatalf("Run() error = %v, want remote error %+v", err, value)
 			}
-			select {
-			case <-closed:
-				if !test.wantClose {
-					t.Fatal("lane-scoped error notified the session owner")
-				}
-			default:
-				if test.wantClose {
-					t.Fatal("session-scoped error did not notify the session owner")
-				}
+			if closed := ctx.Err() != nil; closed != test.wantClose {
+				t.Fatalf("closed session = %t, want %t", closed, test.wantClose)
 			}
 		})
 	}

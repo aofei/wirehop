@@ -166,14 +166,11 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 		default:
 			t.Fatal("paused scheduler did not apply committed-prefix feedback")
 		}
-		closeFrame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
-		if err != nil {
-			t.Fatal(err)
-		}
+
 		result := make(chan error, 1)
 		scheduler.events <- schedulerEvent{
-			kind:   schedulerCloseSession,
-			frame:  closeFrame,
+			kind: schedulerCloseSession,
+
 			result: result,
 		}
 		if err := <-result; err != nil || controls != 1 {

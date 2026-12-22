@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aofei/wirehop/internal/protocol"
 	"golang.org/x/sys/windows"
 )
 
@@ -12,13 +13,13 @@ func TestClassifyLaneFailure(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		errno windows.Errno
-		want  failureDisposition
+		want  protocol.ErrorDisposition
 	}{
-		{name: "WinsockAccessDenied", errno: windows.WSAEACCES, want: failureCloseLane},
-		{name: "NetworkAccessDenied", errno: windows.ERROR_NETWORK_ACCESS_DENIED, want: failureCloseLane},
-		{name: "ConnectionRefused", errno: windows.WSAECONNREFUSED, want: failureRetry},
-		{name: "ConnectionReset", errno: windows.WSAECONNRESET, want: failureRetry},
-		{name: "ConnectionTimeout", errno: windows.WSAETIMEDOUT, want: failureRetry},
+		{name: "WinsockAccessDenied", errno: windows.WSAEACCES, want: protocol.RejectLane},
+		{name: "NetworkAccessDenied", errno: windows.ERROR_NETWORK_ACCESS_DENIED, want: protocol.RejectLane},
+		{name: "ConnectionRefused", errno: windows.WSAECONNREFUSED, want: protocol.RetryLane},
+		{name: "ConnectionReset", errno: windows.WSAECONNRESET, want: protocol.RetryLane},
+		{name: "ConnectionTimeout", errno: windows.WSAETIMEDOUT, want: protocol.RetryLane},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			socketError := &net.OpError{
@@ -40,10 +41,10 @@ func TestClassifyLaneFailure(t *testing.T) {
 					if disposition := classifyLaneFailure(tt.err); disposition != want {
 						t.Fatalf("socket failure disposition = %d, want %d", disposition, want)
 					}
-					if want == failureCloseLane && laneFailureEndsSession(tt.err, 1) {
+					if want == protocol.RejectLane && laneFailureEndsSession(tt.err, 1) {
 						t.Fatal("a permission-denied lane ended a session with another available lane")
 					}
-					if want == failureCloseLane && !laneFailureEndsSession(tt.err, 0) {
+					if want == protocol.RejectLane && !laneFailureEndsSession(tt.err, 0) {
 						t.Fatal("the last permission-denied lane did not end the session")
 					}
 				})

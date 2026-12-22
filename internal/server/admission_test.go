@@ -195,7 +195,7 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 						PathGroupID: 1,
 					}
 					key := token
-					class, scope := protocol.ErrorSessionRejected, protocol.ErrorScopeSession
+					disposition := protocol.RejectSession
 					var retained *serverSession
 					if mode.mode == protocol.HelloCreate {
 						hello.Target = endpoint
@@ -207,7 +207,7 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 						}
 						defer retained.close()
 						hello.SessionID, key = retained.id, retained.secret[:]
-						class, scope = protocol.ErrorLaneRejected, protocol.ErrorScopeLane
+						disposition = protocol.RejectLane
 					}
 					before := instance.Snapshot()
 					headers, err := wsheader.Headers("/_wirehop", hello, key)
@@ -228,15 +228,15 @@ func TestServerWebSocketAuthenticationHasNoAdmissionSideEffects(t *testing.T) {
 					if got := writer.Header().Get("WWW-Authenticate"); got != "WireHop-HMAC" {
 						t.Fatalf("authentication challenge = %q", got)
 					}
-					rejection, err := wsheader.ParseRejection(writer.Header())
+					reply, err := wsheader.ParseRejection(writer.Header())
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := protocol.VerifyServerHello(rejection, key); err != nil {
+					if err := protocol.VerifyServerHello(reply, key); err != nil {
 						t.Fatal(err)
 					}
-					if rejection.ErrorCode != protocol.ErrorAuthentication || rejection.ErrorClass != class || rejection.ErrorScope != scope {
-						t.Fatalf("rejection = %+v", rejection)
+					if reply.Rejection.Code != protocol.ErrorAuthentication || reply.Rejection.Disposition != disposition {
+						t.Fatalf("rejection = %+v", reply)
 					}
 					if after := instance.Snapshot(); after != before {
 						t.Fatalf("failed authentication changed resources: before %+v, after %+v", before, after)
@@ -553,6 +553,52 @@ func (f admissionResolver) LookupNetIP(ctx context.Context, network, host string
 	return f(ctx, network, host)
 }
 
+func TestLaneAdmissionSessionGoneBeforeReservation(t *testing.T) {
+	token := []byte("test-token")
+	target, stop := startSessionEchoTarget(t)
+	defer stop()
+	instance := newSessionTestServer(t, token, target, time.Second)
+	hello := protocol.ClientHello{
+		Mode:        protocol.HelloCreate,
+		UnixSeconds: time.Now().Unix(),
+		Nonce:       protocol.Nonce{1},
+		LaneID:      1,
+		Generation:  1,
+		PathGroupID: 1,
+		Target:      target,
+	}
+	if err := protocol.SignClientHello(&hello, token); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stream, peer := net.Pipe()
+	defer stream.Close()
+	defer peer.Close()
+	// The server interrupts its preparation read after creating the target and before reserving the first lane.
+	conn := &admissionTestConnection{Conn: stream, onReadDeadline: cancel}
+	admission := laneAdmission{server: instance, stream: conn, hello: hello}
+	session, err := admission.reserveCreation(ctx)
+	if session != nil || !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("reserveCreation() = %p, %v, want nil, %v", session, err, ErrSessionClosed)
+	}
+	reply, err := protocol.ParseServerHello(conn.output.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.VerifyServerHello(reply, token); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Result != protocol.ServerRejected || reply.RequestNonce != hello.Nonce ||
+		reply.Rejection.Code != protocol.ErrorSessionNotFound || reply.Rejection.Disposition != protocol.SessionGone {
+		t.Fatalf("unexpected provisional session rejection: %+v", reply)
+	}
+	if snapshot := instance.Snapshot(); snapshot.Sessions != 0 || snapshot.CreatingSessions != 0 {
+		t.Fatalf("provisional session survived rejection: %+v", snapshot)
+	}
+}
+
 func TestCreationDeadlineRequiresAuthorization(t *testing.T) {
 	for _, transport := range []string{"Raw", "WebSocket"} {
 		t.Run(transport, func(t *testing.T) {
@@ -667,16 +713,16 @@ func TestServerWebSocketCreationFailuresBeforeResolution(t *testing.T) {
 			if writer.Code != tt.wantStatus {
 				t.Fatalf("HTTP status = %d, want %d", writer.Code, tt.wantStatus)
 			}
-			rejection, err := wsheader.ParseRejection(writer.Header())
+			reply, err := wsheader.ParseRejection(writer.Header())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := protocol.VerifyServerHello(rejection, key); err != nil {
+			if err := protocol.VerifyServerHello(reply, key); err != nil {
 				t.Fatal(err)
 			}
-			if rejection.RequestNonce != hello.Nonce || rejection.ErrorCode != tt.wantCode ||
-				rejection.ErrorClass != protocol.ErrorRetryable || rejection.ErrorScope != protocol.ErrorScopeLane {
-				t.Fatalf("unexpected rejection: %+v", rejection)
+			if reply.RequestNonce != hello.Nonce || reply.Rejection.Code != tt.wantCode ||
+				reply.Rejection.Disposition != protocol.RetryLane {
+				t.Fatalf("unexpected rejection: %+v", reply)
 			}
 			if resolver.host != "" || instance.Snapshot() != (Snapshot{}) {
 				t.Fatalf("failed admission resolved %q or retained resources: %+v", resolver.host, instance.Snapshot())
@@ -759,8 +805,9 @@ func TestServerWebSocketAdmissionRejectsMalformedHello(t *testing.T) {
 
 type admissionTestConnection struct {
 	net.Conn
-	output   bytes.Buffer
-	deadline time.Time
+	output         bytes.Buffer
+	deadline       time.Time
+	onReadDeadline func()
 }
 
 func (c *admissionTestConnection) Write(p []byte) (int, error) {
@@ -770,6 +817,13 @@ func (c *admissionTestConnection) Write(p []byte) (int, error) {
 func (c *admissionTestConnection) SetDeadline(deadline time.Time) error {
 	c.deadline = deadline
 	return nil
+}
+
+func (c *admissionTestConnection) SetReadDeadline(deadline time.Time) error {
+	if c.onReadDeadline != nil {
+		c.onReadDeadline()
+	}
+	return c.Conn.SetReadDeadline(deadline)
 }
 
 type admissionTestWriter struct {

@@ -134,6 +134,30 @@ func TestLaneReadPing(t *testing.T) {
 		})
 	})
 
+	t.Run("GapWithFreeResponseSlot", func(t *testing.T) {
+		lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
+		for _, id := range []uint64{1, 2} {
+			gap, err := protocol.MarshalTimingPing(protocol.TimingPing{ID: id + 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lane.readPing(gap); !errors.Is(err, protocol.ErrInvalidControlFrame) {
+				t.Fatalf("expected Ping %d, received %d: %v", id, id+1, err)
+			}
+			if len(lane.pong) != 0 || lane.progress.pingID != id-1 {
+				t.Fatal("skipped Ping ID queued a Pong or advanced progress")
+			}
+			next, err := protocol.MarshalTimingPing(protocol.TimingPing{ID: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lane.readPing(next); err != nil {
+				t.Fatal(err)
+			}
+			<-lane.pong
+		}
+	})
+
 	t.Run("InvalidRequestPreservesQueuedResponse", func(t *testing.T) {
 		for _, tt := range []struct {
 			name string

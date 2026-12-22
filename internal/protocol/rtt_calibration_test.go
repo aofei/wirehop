@@ -14,7 +14,7 @@ func TestRTTCalibrationWireLayout(t *testing.T) {
 		value   RTTCalibration
 		encoded string
 	}{
-		{name: "Request", value: RTTCalibration{Kind: RTTCalibrationRequest}, encoded: "160001"},
+		{name: "Hint", value: RTTCalibration{Kind: RTTCalibrationHint}, encoded: "160001"},
 		{name: "Begin", value: RTTCalibration{Kind: RTTCalibrationBegin, ID: 128}, encoded: "3600028001"},
 		{name: "Ready", value: RTTCalibration{Kind: RTTCalibrationReady, ID: 1, Accepted: true}, encoded: "3600030101"},
 		{name: "RejectedReady", value: RTTCalibration{Kind: RTTCalibrationReady, ID: 1}, encoded: "3600030100"},
@@ -84,15 +84,15 @@ func TestRTTCalibrationWireLayout(t *testing.T) {
 
 func TestRTTCalibrationValidation(t *testing.T) {
 	for _, value := range []RTTCalibration{
-		{}, {Kind: 7, ID: 1}, {Kind: RTTCalibrationBegin}, {Kind: RTTCalibrationRequest, ID: 1},
+		{}, {Kind: 7, ID: 1}, {Kind: RTTCalibrationBegin}, {Kind: RTTCalibrationHint, ID: 1},
 		{Kind: RTTCalibrationProbe, ID: 1},
 		{Kind: RTTCalibrationProbe, ID: 1, HoldMicros: MaxRTTCalibrationHoldMicros + 1},
 		{Kind: RTTCalibrationReply, ID: 1, ReceiveMicros: 2, ReplyMicros: 1},
 		{Kind: RTTCalibrationResult, ID: 1, ReceiveMicros: 1},
 		{Kind: RTTCalibrationBegin, ID: 1, HoldMicros: 1},
-		{Kind: RTTCalibrationRequest, ProbeMicros: 1},
-		{Kind: RTTCalibrationRequest, Accepted: true},
-		{Kind: RTTCalibrationRequest, Valid: true},
+		{Kind: RTTCalibrationHint, ProbeMicros: 1},
+		{Kind: RTTCalibrationHint, Accepted: true},
+		{Kind: RTTCalibrationHint, Valid: true},
 		{Kind: RTTCalibrationBegin, ID: 1, Accepted: true},
 		{Kind: RTTCalibrationBegin, ID: 1, Valid: true},
 		{Kind: RTTCalibrationReady, ID: 1, Valid: true},
@@ -129,7 +129,7 @@ func TestRTTCalibrationContentBounds(t *testing.T) {
 		value RTTCalibration
 		size  int
 	}{
-		{name: "Request", value: RTTCalibration{Kind: RTTCalibrationRequest}, size: 1},
+		{name: "Hint", value: RTTCalibration{Kind: RTTCalibrationHint}, size: 1},
 		{name: "Begin", value: RTTCalibration{Kind: RTTCalibrationBegin, ID: math.MaxUint64}, size: 11},
 		{name: "Ready", value: RTTCalibration{Kind: RTTCalibrationReady, ID: math.MaxUint64, Accepted: true}, size: 12},
 		{

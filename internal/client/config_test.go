@@ -758,13 +758,13 @@ func TestClientAdmitWebSocket(t *testing.T) {
 			}
 			response := protocol.ServerHello{
 				Result:            protocol.ServerSessionCreated,
-				RequestNonce:      attempt.hello.Nonce,
 				ServerUnixSeconds: 5000,
-				SessionID:         session.sessionID,
-				SessionSecret:     session.sessionSecret,
-				PathGroupID:       attempt.hello.PathGroupID,
+				RequestNonce:      attempt.hello.Nonce,
 				ReceiveMicros:     1,
 				SendMicros:        1,
+				SessionID:         session.sessionID,
+				PathGroupID:       attempt.hello.PathGroupID,
+				SessionSecret:     session.sessionSecret,
 			}
 			signingKey := token
 			if tt.join {
@@ -827,7 +827,7 @@ func TestClientAdmitWebSocket(t *testing.T) {
 				t.Fatalf("admission error = %v, want %v", err, tt.wantErr)
 			}
 			if tt.wantErr != nil {
-				if tt.failReset && classifyLaneFailure(err) != failureRetry {
+				if tt.failReset && classifyLaneFailure(err) != protocol.RetryLane {
 					t.Fatalf("local deadline failure disabled the lane: %v", err)
 				}
 				if lane.connection != nil || got != (creationResult{}) || clock.Unix() != 1000 {
