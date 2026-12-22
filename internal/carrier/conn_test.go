@@ -101,6 +101,7 @@ func TestStreamConnFrameBatch(t *testing.T) {
 		left.Close()
 		right.Close()
 	})
+	assertRejectedFrameBatch(t, left)
 	want := []protocol.Frame{
 		{Type: protocol.FramePing, Payload: []byte{1}},
 		{Type: protocol.FrameDeliveryReport, Payload: []byte{2, 3}},
@@ -118,6 +119,45 @@ func TestStreamConnFrameBatch(t *testing.T) {
 	}
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The peer's first read must still start with the valid batch that follows this rejection.
+func assertRejectedFrameBatch(t *testing.T, conn Conn) {
+	t.Helper()
+	frames := []protocol.Frame{{Type: protocol.FramePing, Payload: make([]byte, 16)}, {}}
+	if err := WriteFramesWithin(t.Context(), conn, frames, time.Second); !errors.Is(err, protocol.ErrInvalidFrameType) {
+		t.Fatalf("WriteFramesWithin() error = %v, want %v", err, protocol.ErrInvalidFrameType)
+	}
+}
+
+func TestEncodeFrameBatch(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		size   int
+		retain bool
+	}{
+		{name: "InvalidSuffix", size: 32, retain: true},
+		{name: "InvalidSuffixAfterLargeFrame", size: maximumRetainedBufferCapacity + 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buffer []byte
+			first := protocol.Frame{Type: protocol.FrameData, Payload: make([]byte, tt.size)}
+			encoded, err := encodeFrameBatch(&buffer, []protocol.Frame{first, {}})
+			if !errors.Is(err, protocol.ErrInvalidFrameType) {
+				t.Fatalf("encodeFrameBatch() error = %v, want %v", err, protocol.ErrInvalidFrameType)
+			}
+			if encoded != nil {
+				t.Fatal("rejected batch exposed a partial encoding")
+			}
+			if tt.retain {
+				if len(buffer) != 0 || cap(buffer) < protocol.FrameSize(tt.size) {
+					t.Fatalf("buffer cannot reuse the prefix storage: length = %d, capacity = %d", len(buffer), cap(buffer))
+				}
+			} else if buffer != nil {
+				t.Fatalf("rejected batch retained an oversized buffer of capacity %d", cap(buffer))
+			}
+		})
 	}
 }
 
@@ -891,6 +931,7 @@ func TestWebSocketConnWriteBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
+	assertRejectedFrameBatch(t, connection)
 	if err := connection.WriteFrames(ctx, []protocol.Frame{
 		{Type: protocol.FramePing, Payload: make([]byte, 16)},
 		{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 8)},

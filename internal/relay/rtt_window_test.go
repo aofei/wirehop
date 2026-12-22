@@ -185,7 +185,7 @@ func TestScheduledLaneRefreshTimingAfterCapacityAndDelayIncrease(t *testing.T) {
 			// Report complete flights over a path whose capacity and RTT have both increased.
 			// This exercises the real store's application-limited classification and rate samples.
 			for range 400 {
-				store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), 0)
+				store.setDeliveryWindows(lane.deliveryWindows())
 				queued := 0
 				for uint64(queued+1)*4096 <= lane.deliveryWindowBytes() && lane.canAccept(4096) {
 					if err := store.push(deliverySampleTransmission(t, store, store.sentPackets+uint64(queued)+1)); err != nil {
@@ -358,7 +358,7 @@ func runRTTWindowStorePhase(t *testing.T, lane *scheduledLane, now *time.Time, c
 	constrained := 0
 	packetID := store.sentPackets
 	for {
-		store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), 0)
+		store.setDeliveryWindows(lane.deliveryWindows())
 		for now.Before(end) && lane.canAccept(4096) {
 			packetID++
 			transmission := schedulerTransmission(packetID, wgpacket.TransportData, now.Add(5*time.Second))

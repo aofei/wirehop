@@ -2374,7 +2374,7 @@ func schedulerLaneWithLimits(t *testing.T, id, group byte, rtt, rate uint64,
 		probeByteLimit: baseTransportProbeBytes,
 		rttObserved:    true,
 	}
-	store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), 0)
+	store.setDeliveryWindows(lane.deliveryWindows())
 	lane.registration.SendDeliveryReport = func(report protocol.DeliveryReport, _ time.Time, sent func()) bool {
 		frame, err := protocol.MarshalDeliveryReport(report)
 		return err == nil && lane.registration.SendControl(frame, sent)

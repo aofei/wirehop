@@ -329,14 +329,9 @@ func (c *WebSocketConn) writeFrames(ctx context.Context, frames []protocol.Frame
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	encoded := c.writeBuffer[:0]
-	defer func() { c.writeBuffer = reusableBuffer(encoded) }()
-	for _, frame := range frames {
-		var err error
-		encoded, err = protocol.AppendFrame(encoded, frame)
-		if err != nil {
-			return err
-		}
+	encoded, err := encodeFrameBatch(&c.writeBuffer, frames)
+	if err != nil {
+		return err
 	}
 	return c.writeLocked(ctx, encoded, deadline)
 }
@@ -497,16 +492,10 @@ func (c *StreamConn) writeFrames(ctx context.Context, frames []protocol.Frame, d
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	encoded := c.writeBuffer[:0]
-	defer func() { c.writeBuffer = reusableBuffer(encoded) }()
-	for _, frame := range frames {
-		var err error
-		encoded, err = protocol.AppendFrame(encoded, frame)
-		if err != nil {
-			return err
-		}
+	encoded, err := encodeFrameBatch(&c.writeBuffer, frames)
+	if err != nil {
+		return err
 	}
-
 	return c.writeLocked(deadline, encoded)
 }
 
@@ -535,6 +524,22 @@ func (c *StreamConn) writeDataBatch(ctx context.Context, data []protocol.Data, d
 		return err
 	}
 	return c.writeLocked(deadline, encoded)
+}
+
+// encodeFrameBatch encodes a complete batch in private storage. The caller holds the connection's write lock until
+// the carrier finishes reading the returned bytes.
+func encodeFrameBatch(buffer *[]byte, frames []protocol.Frame) ([]byte, error) {
+	encoded := (*buffer)[:0]
+	for _, frame := range frames {
+		var err error
+		encoded, err = protocol.AppendFrame(encoded, frame)
+		if err != nil {
+			*buffer = reusableBuffer(encoded)
+			return nil, err
+		}
+	}
+	*buffer = reusableBuffer(encoded)
+	return encoded, nil
 }
 
 // encodeDataBatch borrows a shared encoding for zero-filled probes and uses private storage for other data. The caller

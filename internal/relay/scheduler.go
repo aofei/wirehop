@@ -719,7 +719,7 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		lane := lanes[event.laneID]
 		if lane != nil && lane.registration.Generation == event.generation {
 			roundTrip := lane.applyTiming(event.timing, false)
-			lane.registration.Store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), lane.drainWindowBytes())
+			lane.registration.Store.setDeliveryWindows(lane.deliveryWindows())
 			if roundTrip != 0 && lane.shouldRefreshTiming(now, roundTrip) {
 				s.measurements.request(protocol.LaneGeneration{LaneID: event.laneID, Generation: event.generation})
 			}
@@ -732,7 +732,7 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 			lane := lanes[event.laneID]
 			if event.rttMicros != 0 && lane != nil && lane.registration.Generation == event.generation && m.usableLocked(event.measurement) {
 				lane.applyRoundTrip(event.rttMicros, true)
-				lane.registration.Store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), lane.drainWindowBytes())
+				lane.registration.Store.setDeliveryWindows(lane.deliveryWindows())
 				applied = true
 			}
 			m.mu.Unlock()
@@ -1280,7 +1280,7 @@ func (l *scheduledLane) applyReport(report protocol.DeliveryReport, receiveMicro
 	l.lastDataFrames = report.DataFrames
 	l.lastDataBytes = store.reportedBytes
 	l.lastPingID = report.PingID
-	store.setDeliveryWindowsLocked(l.deliveryWindowBytes(), l.probeWindowBytes(0), l.drainWindowBytes())
+	store.setDeliveryWindowsLocked(l.deliveryWindows())
 	l.lastProgressAt = receiveTime
 	l.degraded = false
 	return true, nil

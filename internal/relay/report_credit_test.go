@@ -12,31 +12,34 @@ import (
 
 func TestScheduledLaneApplyReportCredit(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		rate      uint64
-		committed uint64
-		reported  uint64
-		elapsed   time.Duration
-		wantRate  uint64
-		want      uint64
+		name       string
+		rate       uint64
+		committed  uint64
+		reported   uint64
+		elapsed    time.Duration
+		wantRate   uint64
+		wantNormal uint64
+		wantProbe  uint64
 	}{
 		{
-			name:      "ShrinkWithExistingPrefix",
-			rate:      400_000,
-			committed: 8,
-			reported:  4,
-			elapsed:   400 * time.Millisecond,
-			wantRate:  40_960,
-			want:      9830,
+			name:       "ShrinkWithExistingPrefix",
+			rate:       400_000,
+			committed:  8,
+			reported:   4,
+			elapsed:    400 * time.Millisecond,
+			wantRate:   40_960,
+			wantNormal: 9830,
+			wantProbe:  9830,
 		},
 		{
-			name:      "GrowFromReportedCapacity",
-			rate:      10_000,
-			committed: 1,
-			reported:  1,
-			elapsed:   10 * time.Millisecond,
-			wantRate:  409_600,
-			want:      61_440,
+			name:       "GrowFromReportedCapacity",
+			rate:       10_000,
+			committed:  1,
+			reported:   1,
+			elapsed:    10 * time.Millisecond,
+			wantRate:   409_600,
+			wantNormal: 61_440,
+			wantProbe:  12_288, // The first 4 KiB counts against the 16 KiB startup window.
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -56,7 +59,7 @@ func TestScheduledLaneApplyReportCredit(t *testing.T) {
 				store.mu.Unlock()
 				return true
 			}
-			store.setDeliveryWindows(lane.deliveryWindowBytes(), lane.probeWindowBytes(0), 0)
+			store.setDeliveryWindows(lane.deliveryWindows())
 			for id := uint64(1); id <= 16; id++ {
 				if err := store.push(deliverySampleTransmission(t, store, id)); err != nil {
 					t.Fatal(err)
@@ -71,10 +74,10 @@ func TestScheduledLaneApplyReportCredit(t *testing.T) {
 			if err != nil || !progressed {
 				t.Fatalf("applyReport() = %t, %v", progressed, err)
 			}
-			if lane.deliveryRate != test.wantRate || store.deliveryWindow != test.want ||
-				store.probeWindow != lane.probeWindowBytes(0) {
+			if lane.deliveryRate != test.wantRate || store.deliveryWindow != test.wantNormal ||
+				store.probeWindow != test.wantProbe {
 				t.Fatalf("report did not publish sampled flight credit: rate %d, normal %d, probe %d, want rate %d, normal %d, probe %d",
-					lane.deliveryRate, store.deliveryWindow, store.probeWindow, test.wantRate, test.want, lane.probeWindowBytes(0))
+					lane.deliveryRate, store.deliveryWindow, store.probeWindow, test.wantRate, test.wantNormal, test.wantProbe)
 			}
 			if usage := store.budget.Usage(); usage.Packets != 16-int(test.reported) || usage.Bytes != (16-int(test.reported))*4096 {
 				t.Fatalf("report lost retained ownership: %+v", usage)
@@ -213,7 +216,7 @@ func TestSchedulerApplyReportRoutedCredit(t *testing.T) {
 				want = 1 << 20
 			}
 			if lane.feedbackDelayMicros != saturatingAdd(delay, 100_000) ||
-				store.deliveryWindow != want || store.probeWindow != lane.probeWindowBytes(0) {
+				store.deliveryWindow != want || store.probeWindow != want {
 				t.Fatal("routed report published credit without its return-path delay")
 			}
 		})

@@ -269,5 +269,5 @@ func (f *freshTimingFixture) report(t *testing.T, packets, delay uint64) {
 
 func (f *freshTimingFixture) measured(roundTrip uint64) {
 	f.lane.applyRoundTrip(roundTrip, true)
-	f.lane.registration.Store.setDeliveryWindows(f.lane.deliveryWindowBytes(), f.lane.probeWindowBytes(0), 0)
+	f.lane.registration.Store.setDeliveryWindows(f.lane.deliveryWindows())
 }

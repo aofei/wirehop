@@ -618,7 +618,7 @@ func TestSchedulerFillTransportProbeStartupCredit(t *testing.T) {
 			probe.rateObserved = false
 			store := probe.registration.Store
 			store.now = func() time.Time { return now }
-			store.setDeliveryWindows(probe.deliveryWindowBytes(), probe.probeWindowBytes(0), 0)
+			store.setDeliveryWindows(probe.deliveryWindows())
 			t.Cleanup(primary.registration.Store.discard)
 			t.Cleanup(store.discard)
 			lanes := map[protocol.LaneID]*scheduledLane{1: primary, 2: probe}
@@ -669,37 +669,39 @@ func TestSchedulerFillTransportProbeStartupCredit(t *testing.T) {
 	}
 }
 
-func TestScheduledLaneProbeWindow(t *testing.T) {
+func TestScheduledLaneProbeAllowance(t *testing.T) {
 	lane := schedulerLaneWithLimits(t, 1, 1, 200_000, 1000,
 		packetqueue.Limits{Packets: 64, Bytes: 256 * 1024})
 	lane.rateObserved = false
-	if got := lane.probeWindowBytes(0); got != initialDeliveryWindow {
+	if got, _ := lane.probeAllowance(0); got != initialDeliveryWindow {
 		t.Fatalf("unmeasured probe window = %d, want the startup byte bound", got)
 	}
 	lane.rateObserved = true
-	if got := lane.probeWindowBytes(0); got != lane.deliveryWindowBytes() {
+	if got, _ := lane.probeAllowance(0); got != lane.deliveryWindowBytes() {
 		t.Fatalf("low-rate probe window = %d, want useful-traffic headroom", got)
 	}
 	lane.deliveryRate = 100_000
 	lane.lastDataBytes = initialDeliveryWindow - 1
-	if got := lane.probeWindowBytes(0); got != protocol.ProbeFrameSize {
+	// Four 225 ms cycles at 100,000 bytes/s plus one sampling allowance.
+	const normalWindow = 94_096
+	if got, _ := lane.probeAllowance(0); got != protocol.ProbeFrameSize {
 		t.Fatalf("partial startup window left %d bytes, want one whole probe", got)
 	}
-	if got := lane.probeWindowBytes(1500); got != protocol.ProbeFrameSize {
+	if got, _ := lane.probeAllowance(1500); got != protocol.ProbeFrameSize {
 		t.Fatalf("pending data reduced the final startup probe to %d bytes", got)
 	}
-	if got := lane.probeWindowBytes(lane.deliveryWindowBytes() - protocol.ProbeFrameSize + 1); got != protocol.ProbeFrameSize-1 {
+	if got, _ := lane.probeAllowance(normalWindow - protocol.ProbeFrameSize + 1); got != protocol.ProbeFrameSize-1 {
 		t.Fatalf("startup padding exceeded remaining normal credit: %d bytes", got)
 	}
 	lane.lastDataBytes = initialDeliveryWindow
-	if got, want := lane.probeWindowBytes(0), uint64(184_096); got != want {
-		t.Fatalf("measured probe window = %d, want %d", got, want)
+	if got, _ := lane.probeAllowance(0); got != 184_096 {
+		t.Fatalf("measured probe window = %d, want 184096", got)
 	}
-	if got, want := lane.probeWindowBytes(1500), lane.deliveryWindowBytes()-1500; got != want {
-		t.Fatalf("reserved probe window = %d, want %d", got, want)
+	if got, _ := lane.probeAllowance(1500); got != normalWindow-1500 {
+		t.Fatalf("reserved probe window = %d, want %d", got, normalWindow-1500)
 	}
 	lane.registration.Store.limits.Bytes = 128 * 1024
-	if got := lane.probeWindowBytes(0); got != 128*1024 {
+	if got, _ := lane.probeAllowance(0); got != 128*1024 {
 		t.Fatalf("hard-limited probe window = %d", got)
 	}
 	lane.rttMicros = 975_000
@@ -1844,8 +1846,9 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 			scheduler := Scheduler{lastTransportAt: now}
 			progressed := scheduler.fillTransportProbe(lanes, 1, now, test.reserve)
 			if progressed != test.wantProbe {
+				probe, _ := lane.probeAllowance(test.reserve)
 				t.Fatalf("idle probe admission=%t, want %t: normal=%d, probe=%d, hard=%d, reserve=%d", progressed,
-					test.wantProbe, window, lane.probeWindowBytes(test.reserve), test.hardBytes, test.reserve)
+					test.wantProbe, window, probe, test.hardBytes, test.reserve)
 			}
 			if !test.wantProbe {
 				if packets, bytes := store.backlog(); packets != 0 || bytes != 0 {

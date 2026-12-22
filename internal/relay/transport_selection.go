@@ -418,15 +418,21 @@ func (s *Scheduler) recordTransportPrimary(lanes map[protocol.LaneID]*scheduledL
 	}
 }
 
-// probeWindowBytes returns the byte credit available for capacity discovery.
-func (l *scheduledLane) probeWindowBytes(reserveBytes uint64) uint64 {
-	window, _ := l.probeAllowance(reserveBytes)
-	return window
+// deliveryWindows returns the normal, probe, and measurement credit for the carrier writer. A pending packet
+// limits admission of new probes but does not reduce credit for probes already queued.
+func (l *scheduledLane) deliveryWindows() (normal, probe, measurement uint64) {
+	normal = l.deliveryWindowBytes()
+	probe, _ = l.probeAllowanceForWindow(normal, 0)
+	return normal, probe, l.drainWindowBytes()
 }
 
 // probeAllowance returns the discovery byte limit and whether only one probe may be outstanding.
 func (l *scheduledLane) probeAllowance(reserveBytes uint64) (uint64, bool) {
-	window := l.deliveryWindowBytes()
+	return l.probeAllowanceForWindow(l.deliveryWindowBytes(), reserveBytes)
+}
+
+// probeAllowanceForWindow adjusts the normal window for padding, pending traffic, and startup limits.
+func (l *scheduledLane) probeAllowanceForWindow(window, reserveBytes uint64) (uint64, bool) {
 	single := !l.rateObserved || window < minimumDeliveryWindow+2*protocol.ProbeFrameSize
 	// Reserve pending traffic against the normal window, independently of the startup padding cap.
 	if reserveBytes > 0 {
@@ -450,12 +456,8 @@ func (l *scheduledLane) deliveryWindowBytes() uint64 {
 // drainWindowBytes allows the finite accepted cut to drain using the observed feedback cycle without validating it. New
 // admission stays paused, the ordinary propagation floor is unchanged, and all retention limits still apply.
 func (l *scheduledLane) drainWindowBytes() uint64 {
-	cycle := l.deliveryFeedbackCycleMicros(max(l.minimumRTTMicros, l.rttMicros, l.latestRTTMicros))
-	horizon := uint64(math.MaxUint64)
-	if cycle <= math.MaxUint64/4 {
-		horizon = cycle * 4
-	}
-	return l.windowBytes(horizon)
+	rtt := max(l.minimumRTTMicros, l.rttMicros, l.latestRTTMicros)
+	return l.windowBytes(l.windowHorizonMicros(rtt))
 }
 
 // windowBytes converts a bounded flight horizon to bytes without exceeding the lane's retention limit.
@@ -471,12 +473,18 @@ func (l *scheduledLane) windowBytes(interval uint64) uint64 {
 	return min(maximum, saturatingAdd(bytes, minimumDeliveryWindow))
 }
 
-// deliveryWindowHorizonMicros returns four feedback cycles before byte conversion and the sampling allowance.
+// deliveryWindowHorizonMicros uses the minimum RTT for ordinary traffic, falling back to the operating RTT
+// until the first timing sample.
 func (l *scheduledLane) deliveryWindowHorizonMicros() uint64 {
 	rtt := l.minimumRTTMicros
 	if rtt == 0 {
 		rtt = l.rttMicros
 	}
+	return l.windowHorizonMicros(rtt)
+}
+
+// windowHorizonMicros returns four feedback cycles for the given RTT, saturating on overflow.
+func (l *scheduledLane) windowHorizonMicros(rtt uint64) uint64 {
 	cycle := l.deliveryFeedbackCycleMicros(rtt)
 	if cycle > math.MaxUint64/4 {
 		return math.MaxUint64
