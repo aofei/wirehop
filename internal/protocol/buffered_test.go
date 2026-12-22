@@ -23,7 +23,8 @@ func FuzzReadBufferedFrame(f *testing.F) {
 	for _, encoded := range [][]byte{
 		{}, {byte(FramePing)}, {0x81}, {0}, {0, 0},
 		{0x81, 0}, {0x81, 0x80}, {0x81, 0x80, 0x80},
-		{0x05, 0x80, 0}, {0x03, 0x80}, {0x23, 0x81, 0x20},
+		{byte(FrameClockSync), 0x80, 0}, {byte(FrameData), 0x80}, {0x22, 0x81, 0x20},
+		{0x46, 0x02}, {10, 0}, {11, 0},
 	} {
 		f.Add(encoded)
 	}
@@ -36,7 +37,7 @@ func FuzzReadBufferedFrame(f *testing.F) {
 	}
 	prefix := bytes.Repeat([]byte{byte(FramePing), 0}, 17)
 	f.Add(append(bytes.Clone(prefix), 0, 0))
-	f.Add(append(bytes.Clone(prefix), 0x03, 0x80))
+	f.Add(append(bytes.Clone(prefix), byte(FrameData), 0x80))
 	f.Fuzz(func(t *testing.T, encoded []byte) {
 		if len(encoded) > 2*MaxEncodedFrameSize {
 			t.Skip()
@@ -92,7 +93,7 @@ func FuzzReadBufferedFrame(f *testing.F) {
 }
 
 func TestReadBufferedFramesShortHeaders(t *testing.T) {
-	// Compare every short header with the scalar parser, including invalid types and measurement lengths.
+	// Compare every short header with the scalar parser, including invalid types and calibration lengths.
 	var encoded [2 + 2047]byte
 	var frames [1]Frame
 	source := bytes.NewReader(nil)

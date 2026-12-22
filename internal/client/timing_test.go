@@ -3,6 +3,8 @@ package client
 import (
 	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -14,7 +16,10 @@ import (
 
 	"github.com/aofei/wirehop/internal/clockmap"
 	"github.com/aofei/wirehop/internal/monotime"
+	"github.com/aofei/wirehop/internal/protocol"
 	"github.com/aofei/wirehop/internal/relay"
+	"github.com/aofei/wirehop/internal/target"
+	"github.com/aofei/wirehop/internal/wsheader"
 )
 
 func TestClientDialWebSocketRejection(t *testing.T) {
@@ -76,7 +81,81 @@ func TestClientDialWebSocketRejection(t *testing.T) {
 	}
 }
 
-func TestCompleteAdmission(t *testing.T) {
+func TestWebSocketAdmissionAfterUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		extraHeader string
+		message     string
+		wantErr     error
+		disposition failureDisposition
+		wait        time.Duration
+	}{
+		{
+			name: "DuplicateSubprotocol", extraHeader: "Sec-WebSocket-Protocol: other.v1\r\n",
+			wantErr: ErrUnexpectedServerResponse, disposition: failureCloseLane,
+		},
+		{name: "MissingMessage", wantErr: context.DeadlineExceeded, disposition: failureRetry, wait: time.Second},
+		{
+			name: "MissingContinuation", message: "\x02\x04WHOR",
+			wantErr: context.DeadlineExceeded, disposition: failureRetry, wait: time.Second,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, peer := net.Pipe()
+				defer client.Close()
+				defer peer.Close()
+				result := make(chan error, 1)
+				go func() {
+					req, err := http.ReadRequest(bufio.NewReader(peer))
+					if err != nil {
+						result <- err
+						return
+					}
+					accept := sha1.Sum([]byte(req.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+					_, err = io.WriteString(peer, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
+						"Sec-WebSocket-Protocol: "+wsheader.Subprotocol+"\r\nSec-WebSocket-Accept: "+
+						base64.StdEncoding.EncodeToString(accept[:])+"\r\n"+tt.extraHeader+"\r\n"+tt.message)
+					result <- err
+				}()
+				attempt := admissionAttempt{
+					hello: protocol.ClientHello{
+						UnixSeconds: 1000, Nonce: protocol.Nonce{1}, LaneID: 1, Generation: 1, PathGroupID: 1,
+					},
+					authenticationClock: newAuthenticationClock(func() time.Time { return time.Unix(1000, 0) }),
+				}
+				instance := &Client{config: Config{
+					Target:           target.MustParse("127.0.0.1:51820"),
+					Token:            []byte("test-token"),
+					Clock:            monotime.New(),
+					HandshakeTimeout: time.Second,
+				}}
+				url := testLaneSpec(t, "ws://relay.example/_wirehop").URL()
+				prepared := &preparedWebSocketConnection{Conn: client, targetAddress: url.Address()}
+				started := time.Now()
+				lane, credentials, err := instance.openPreparedCreation(t.Context(), url, attempt, prepared)
+				if writeErr := <-result; writeErr != nil {
+					t.Fatal(writeErr)
+				}
+				if !errors.Is(err, tt.wantErr) || classifyLaneFailure(err) != tt.disposition {
+					t.Fatalf("admission error = %v (%v), want %v (%v)", err, classifyLaneFailure(err), tt.wantErr, tt.disposition)
+				}
+				// The extra creation budget for target resolution ends at the HTTP upgrade.
+				if elapsed := time.Since(started); elapsed != tt.wait {
+					t.Fatalf("waited %v for the server hello, want %v", elapsed, tt.wait)
+				}
+				if lane.connection != nil || credentials != (creationResult{}) {
+					t.Fatal("incomplete server hello published a lane or credentials")
+				}
+				if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+					t.Fatalf("read after admission failure = %v, want EOF", err)
+				}
+			})
+		})
+	}
+}
+
+func TestAdmissionAttemptAccept(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		receive uint64
@@ -92,8 +171,34 @@ func TestCompleteAdmission(t *testing.T) {
 				RemoteSendMicros:    1,
 				LocalReceiveMicros:  tt.receive,
 			}
-			lane, err := completeAdmission(nil, timing)
+			clock := newAuthenticationClock(func() time.Time { return time.Unix(1000, 0) })
+			attempt := admissionAttempt{
+				hello: protocol.ClientHello{
+					Mode:        protocol.HelloCreate,
+					Nonce:       protocol.Nonce{1},
+					PathGroupID: 1,
+				},
+				key:                 []byte("test-token"),
+				authenticationClock: clock,
+			}
+			response := protocol.ServerHello{
+				Result:            protocol.ServerSessionCreated,
+				RequestNonce:      attempt.hello.Nonce,
+				ServerUnixSeconds: 5000,
+				SessionID:         protocol.SessionID{2},
+				SessionSecret:     protocol.SessionSecret{3},
+				PathGroupID:       attempt.hello.PathGroupID,
+				ReceiveMicros:     timing.RemoteReceiveMicros,
+				SendMicros:        timing.RemoteSendMicros,
+			}
+			if err := protocol.SignServerHello(&response, attempt.key); err != nil {
+				t.Fatal(err)
+			}
+			lane, _, err := attempt.accept(response, timing.LocalSendMicros, timing.LocalReceiveMicros)
 			if tt.wantErr {
+				if got := clock.Unix(); got != 1000 {
+					t.Fatalf("unusable sample updated the authentication clock to %d", got)
+				}
 				if !errors.Is(err, relay.ErrStaleClockSample) || classifyLaneFailure(err) != failureRetry {
 					t.Fatalf("uncertain admission = %v, want recoverable timing failure", err)
 				}

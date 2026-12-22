@@ -38,7 +38,9 @@ jobs:
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseClientHello$' -fuzztime 1000000x
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseServerHello$' -fuzztime 1000000x
           go test ./internal/protocol -run '^$' -fuzz '^FuzzParseControlFrame$' -fuzztime 1000000x
-          go test ./internal/protocol -run '^$' -fuzz '^FuzzParseMeasurement$' -fuzztime 1000000x
+          go test ./internal/protocol -run '^$' -fuzz '^FuzzParseRTTCalibration$' -fuzztime 1000000x
+          go test ./internal/wsheader -run '^$' -fuzz '^FuzzParseAdmission$' -fuzztime 1000000x
+          go test ./internal/wsheader -run '^$' -fuzz '^FuzzParseRejection$' -fuzztime 1000000x
   test:
     strategy:
       fail-fast: false

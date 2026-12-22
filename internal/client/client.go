@@ -249,29 +249,18 @@ func (c *Client) stop() {
 	})
 }
 
-// admissionAttempt binds one admission request to its lane authentication clock.
+// admissionAttempt binds a hello and its authentication keys to one lane clock.
 type admissionAttempt struct {
-	laneID              protocol.LaneID
-	pathGroupID         protocol.PathGroupID
-	generation          uint64
-	nonce               protocol.Nonce
-	unixSeconds         int64
+	hello protocol.ClientHello
+	key   []byte
+
+	// sessionGoneKey authenticates only an unknown-session rejection during a join.
+	sessionGoneKey []byte
+
 	authenticationClock *authenticationClock
 }
 
-// hello returns the common admission fields for either carrier.
-func (a admissionAttempt) hello(mode protocol.HelloMode) protocol.ClientHello {
-	return protocol.ClientHello{
-		Mode:        mode,
-		UnixSeconds: a.unixSeconds,
-		Nonce:       a.nonce,
-		LaneID:      a.laneID,
-		Generation:  a.generation,
-		PathGroupID: a.pathGroupID,
-	}
-}
-
-// creationResult contains authenticated or carrier-protected server admission state.
+// creationResult contains the credentials from an authenticated creation response.
 type creationResult struct {
 	sessionID     protocol.SessionID
 	sessionSecret protocol.SessionSecret
@@ -721,11 +710,13 @@ func (c *Client) clearSession() {
 // newAdmissionAttempt generates fresh authentication fields for one stable lane generation.
 func newAdmissionAttempt(lane clientLane, generation uint64) admissionAttempt {
 	return admissionAttempt{
-		laneID:              lane.laneID,
-		pathGroupID:         lane.pathGroupID,
-		generation:          generation,
-		nonce:               protocol.NewNonce(),
-		unixSeconds:         lane.authenticationClock.Unix(),
+		hello: protocol.ClientHello{
+			UnixSeconds: lane.authenticationClock.Unix(),
+			Nonce:       protocol.NewNonce(),
+			LaneID:      lane.laneID,
+			Generation:  generation,
+			PathGroupID: lane.pathGroupID,
+		},
 		authenticationClock: lane.authenticationClock,
 	}
 }
@@ -855,17 +846,17 @@ func (c *Client) runLaneGeneration(ctx context.Context, configured clientLane, g
 		return err
 	}
 	if err := scheduler.Register(ctx, relay.LaneRegistration{
-		LaneID:               configured.laneID,
-		Generation:           generation,
-		PathGroupID:          configured.pathGroupID,
-		Store:                store,
-		Abandon:              abandon,
-		SendControl:          lane.SendControl,
-		ValidatePingProgress: lane.ValidatePingProgress,
-		SendDeliveryReport:   lane.SendDeliveryReport,
-		MeasurementInitiator: true,
-		SendMeasurement:      lane.SendMeasurement,
-		InitialTiming:        &accepted.timing,
+		LaneID:                  configured.laneID,
+		Generation:              generation,
+		PathGroupID:             configured.pathGroupID,
+		Store:                   store,
+		Abandon:                 abandon,
+		SendControl:             lane.SendControl,
+		ValidatePingProgress:    lane.ValidatePingProgress,
+		SendLaneProgress:        lane.SendLaneProgress,
+		RTTCalibrationInitiator: true,
+		SendRTTCalibration:      lane.SendRTTCalibration,
+		InitialTiming:           &accepted.timing,
 	}); err != nil {
 		return err
 	}
@@ -927,39 +918,40 @@ func (c *Client) prepareLane(ctx context.Context, spec lanespec.Spec) (net.Conn,
 // openPreparedCreation admits one prepared carrier lane and creates a session.
 func (c *Client) openPreparedCreation(ctx context.Context, url laneurl.URL, attempt admissionAttempt,
 	connection net.Conn) (acceptedLane, creationResult, error) {
-	if url.Scheme().WebSocket() {
-		accepted, result, err := c.createWebSocketSession(ctx, url, attempt, connection)
-		if err != nil {
-			connection.Close()
-		}
-		return accepted, result, err
-	}
-	stopClose := context.AfterFunc(ctx, func() { connection.Close() })
-	defer stopClose()
-	accepted, result, err := c.createRawSession(ctx, connection, attempt)
-	if err != nil {
-		connection.Close()
-	}
-	return accepted, result, err
+	attempt.hello.Mode = protocol.HelloCreate
+	attempt.hello.Target = c.config.Target
+	attempt.key = c.config.Token
+	return c.openPreparedLane(ctx, url, attempt, connection)
 }
 
 // openPreparedJoin authenticates one prepared carrier as an additional or reconnecting generation.
 func (c *Client) openPreparedJoin(ctx context.Context, url laneurl.URL, attempt admissionAttempt,
 	session creationResult, connection net.Conn) (acceptedLane, error) {
-	if url.Scheme().WebSocket() {
-		accepted, err := c.joinWebSocketSession(ctx, url, attempt, session, connection)
-		if err != nil {
-			connection.Close()
-		}
-		return accepted, err
-	}
-	stopClose := context.AfterFunc(ctx, func() { connection.Close() })
-	defer stopClose()
-	accepted, err := c.joinRawSession(ctx, connection, attempt, session)
-	if err != nil {
-		connection.Close()
-	}
+	attempt.hello.Mode = protocol.HelloJoin
+	attempt.hello.SessionID = session.sessionID
+	attempt.key = session.sessionSecret[:]
+	attempt.sessionGoneKey = c.config.Token
+	accepted, _, err := c.openPreparedLane(ctx, url, attempt, connection)
 	return accepted, err
+}
+
+// openPreparedLane transfers the connection to the relay only after authenticating the response and timing sample.
+func (c *Client) openPreparedLane(ctx context.Context, url laneurl.URL, attempt admissionAttempt,
+	prepared net.Conn) (acceptedLane, creationResult, error) {
+	var lane acceptedLane
+	var credentials creationResult
+	var err error
+	if url.Scheme().WebSocket() {
+		lane, credentials, err = c.admitWebSocket(ctx, url, attempt, prepared)
+	} else {
+		stopClose := context.AfterFunc(ctx, func() { prepared.Close() })
+		defer stopClose()
+		lane, credentials, err = c.admitStream(ctx, attempt, prepared)
+	}
+	if err != nil {
+		prepared.Close()
+	}
+	return lane, credentials, err
 }
 
 // dialStream connects and prepares one raw TCP or TLS stream in route-safe order.
@@ -990,97 +982,113 @@ func (c *Client) dialStream(ctx context.Context, spec lanespec.Spec) (net.Conn, 
 	return secure, nil
 }
 
-// createRawSession performs one authenticated raw TCP or TLS creation exchange.
-func (c *Client) createRawSession(ctx context.Context, connection net.Conn,
-	attempt admissionAttempt) (acceptedLane, creationResult, error) {
-	hello := attempt.hello(protocol.HelloCreate)
-	hello.Target = c.config.Target
-	if err := protocol.SignClientHello(&hello, c.config.Token); err != nil {
+// admitStream exchanges binary hellos with an extended creation deadline for target resolution.
+func (c *Client) admitStream(ctx context.Context, attempt admissionAttempt, connection net.Conn) (acceptedLane, creationResult, error) {
+	if err := protocol.SignClientHello(&attempt.hello, attempt.key); err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
 	if err := connection.SetDeadline(carrier.OperationDeadline(ctx, c.config.HandshakeTimeout)); err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
-	clientSendMicros := c.config.Clock.NowMicros()
-	if err := protocol.WriteClientHello(connection, hello); err != nil {
+	sent := c.config.Clock.NowMicros()
+	if err := protocol.WriteClientHello(connection, attempt.hello); err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
-	if err := connection.SetReadDeadline(carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+c.config.HandshakeTimeout)); err != nil {
-		return acceptedLane{}, creationResult{}, err
+	if attempt.hello.Mode == protocol.HelloCreate {
+		if err := connection.SetReadDeadline(carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+c.config.HandshakeTimeout)); err != nil {
+			return acceptedLane{}, creationResult{}, err
+		}
 	}
 	response, err := protocol.ReadServerHello(connection)
-	clientReceiveMicros := c.config.Clock.NowMicros()
+	received := c.config.Clock.NowMicros()
 	if err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
-	if err := protocol.VerifyServerHello(response, c.config.Token); err != nil {
+	lane, credentials, err := attempt.accept(response, sent, received)
+	if err != nil {
 		return acceptedLane{}, creationResult{}, err
-	}
-	if err := observeServerHello(attempt, response); err != nil {
-		return acceptedLane{}, creationResult{}, err
-	}
-	if response.Result == protocol.ServerRejected {
-		return acceptedLane{}, creationResult{}, &RejectionError{
-			Code:       response.ErrorCode,
-			Class:      response.ErrorClass,
-			Scope:      response.ErrorScope,
-			Diagnostic: response.Diagnostic,
-		}
-	}
-	if response.Result != protocol.ServerSessionCreated || response.PathGroupID != attempt.pathGroupID {
-		return acceptedLane{}, creationResult{}, ErrUnexpectedServerResponse
 	}
 	if err := connection.SetDeadline(time.Time{}); err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
-	lane, err := completeAdmission(carrier.NewStreamConn(connection), clockmap.Sample{
-		LocalSendMicros:     clientSendMicros,
-		RemoteReceiveMicros: response.ReceiveMicros,
-		RemoteSendMicros:    response.SendMicros,
-		LocalReceiveMicros:  clientReceiveMicros,
-	})
+	lane.connection = carrier.NewStreamConn(connection)
+	return lane, credentials, nil
+}
+
+// admitWebSocket authenticates during Upgrade and reads a dedicated server hello before framed traffic.
+func (c *Client) admitWebSocket(ctx context.Context, url laneurl.URL, attempt admissionAttempt,
+	prepared net.Conn) (acceptedLane, creationResult, error) {
+	headers, err := wsheader.Headers(url.EscapedPath(), attempt.hello, attempt.key)
 	if err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
-	return lane, creationResult{
-		sessionID:     response.SessionID,
-		sessionSecret: response.SessionSecret,
-	}, nil
+	timeout := c.config.HandshakeTimeout
+	if attempt.hello.Mode == protocol.HelloCreate {
+		timeout += netsetup.ResolveTimeout
+	}
+	connection, response, handshakeContext, cancel, sent, err := c.dialWebSocket(ctx, url, headers, prepared, timeout)
+	defer cancel()
+	if err != nil {
+		if response == nil {
+			return acceptedLane{}, creationResult{}, err
+		}
+		if rejection := attempt.webSocketRejection(response); rejection != nil {
+			return acceptedLane{}, creationResult{}, rejection
+		}
+		if permanentHTTPRejection(response.StatusCode) {
+			return acceptedLane{}, creationResult{}, fmt.Errorf("%w: WebSocket admission returned HTTP %d", ErrLaneRejected, response.StatusCode)
+		}
+		return acceptedLane{}, creationResult{}, fmt.Errorf("WebSocket admission returned HTTP %d: %w", response.StatusCode, err)
+	}
+	readContext, cancelRead := context.WithTimeout(handshakeContext, c.config.HandshakeTimeout)
+	defer cancelRead()
+	hello, err := connection.ReadServerHello(readContext)
+	received := c.config.Clock.NowMicros()
+	if err != nil {
+		connection.Close()
+		return acceptedLane{}, creationResult{}, err
+	}
+	lane, credentials, err := attempt.accept(hello, sent, received)
+	if err != nil {
+		connection.Close()
+		return acceptedLane{}, creationResult{}, err
+	}
+	lane.connection = connection
+	return lane, credentials, nil
 }
 
-// joinRawSession performs one session-secret-authenticated raw stream join.
-func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attempt admissionAttempt,
-	session creationResult) (acceptedLane, error) {
-	hello := attempt.hello(protocol.HelloJoin)
-	hello.SessionID = session.sessionID
-	if err := protocol.SignClientHello(&hello, session.sessionSecret[:]); err != nil {
-		return acceptedLane{}, err
+// webSocketRejection interprets the response to a failed Upgrade. A nil error leaves retry policy to the HTTP status.
+func (a *admissionAttempt) webSocketRejection(response *http.Response) error {
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		// A failed 101 indicates an invalid upgrade or subprotocol. It cannot carry an admission rejection.
+		return ErrUnexpectedServerResponse
 	}
-	if err := connection.SetDeadline(carrier.OperationDeadline(ctx, c.config.HandshakeTimeout)); err != nil {
-		return acceptedLane{}, err
-	}
-	clientSendMicros := c.config.Clock.NowMicros()
-	if err := protocol.WriteClientHello(connection, hello); err != nil {
-		return acceptedLane{}, err
-	}
-	response, err := protocol.ReadServerHello(connection)
-	clientReceiveMicros := c.config.Clock.NowMicros()
+	rejection, err := wsheader.ParseRejection(response.Header)
 	if err != nil {
-		return acceptedLane{}, err
+		return nil
 	}
-	if err := protocol.VerifyServerHello(response, session.sessionSecret[:]); err != nil {
-		if response.Result != protocol.ServerRejected ||
-			response.ErrorCode != protocol.ErrorSessionNotFound ||
-			response.ErrorClass != protocol.ErrorSessionGone ||
-			response.ErrorScope != protocol.ErrorScopeSession ||
-			protocol.VerifyServerHello(response, c.config.Token) != nil {
-			return acceptedLane{}, err
+	err = a.validateResponse(rejection)
+	if errors.Is(err, protocol.ErrAuthenticationFailed) {
+		return nil
+	}
+	return err
+}
+
+// validateResponse authenticates the result and checks its binding to the pending operation.
+func (a *admissionAttempt) validateResponse(response protocol.ServerHello) error {
+	if err := protocol.VerifyServerHello(response, a.key); err != nil {
+		// A server that lost the session can only sign its absence with the long-term token.
+		if a.sessionGoneKey == nil || response.Result != protocol.ServerRejected ||
+			response.ErrorCode != protocol.ErrorSessionNotFound || response.ErrorClass != protocol.ErrorSessionGone ||
+			response.ErrorScope != protocol.ErrorScopeSession || protocol.VerifyServerHello(response, a.sessionGoneKey) != nil {
+			return err
 		}
 	}
-	if err := observeServerHello(attempt, response); err != nil {
-		return acceptedLane{}, err
+	if response.RequestNonce != a.hello.Nonce {
+		return ErrUnexpectedServerResponse
 	}
 	if response.Result == protocol.ServerRejected {
+		a.authenticationClock.Observe(response.ServerUnixSeconds)
 		rejection := &RejectionError{
 			Code:       response.ErrorCode,
 			Class:      response.ErrorClass,
@@ -1088,168 +1096,52 @@ func (c *Client) joinRawSession(ctx context.Context, connection net.Conn, attemp
 			Diagnostic: response.Diagnostic,
 		}
 		if response.ErrorClass == protocol.ErrorSessionGone {
-			return acceptedLane{}, fmt.Errorf("%w: %w", ErrSessionGone, rejection)
+			return fmt.Errorf("%w: %w", ErrSessionGone, rejection)
 		}
-		return acceptedLane{}, rejection
+		return rejection
 	}
-	if response.Result != protocol.ServerLaneAccepted || response.SessionID != session.sessionID ||
-		response.PathGroupID != attempt.pathGroupID {
-		return acceptedLane{}, ErrUnexpectedServerResponse
+	if response.PathGroupID != a.hello.PathGroupID {
+		return ErrUnexpectedServerResponse
 	}
-	if err := connection.SetDeadline(time.Time{}); err != nil {
-		return acceptedLane{}, err
+	if a.hello.Mode == protocol.HelloCreate {
+		if response.Result != protocol.ServerSessionCreated {
+			return ErrUnexpectedServerResponse
+		}
+	} else if response.Result != protocol.ServerLaneAccepted || response.SessionID != a.hello.SessionID {
+		return ErrUnexpectedServerResponse
 	}
-	return completeAdmission(carrier.NewStreamConn(connection), clockmap.Sample{
-		LocalSendMicros:     clientSendMicros,
+	return nil
+}
+
+// accept authenticates the response and validates the bootstrap timing before updating the lane clock.
+func (a *admissionAttempt) accept(response protocol.ServerHello, sent, received uint64) (acceptedLane, creationResult, error) {
+	if err := a.validateResponse(response); err != nil {
+		return acceptedLane{}, creationResult{}, err
+	}
+	timing := clockmap.Sample{
+		LocalSendMicros:     sent,
 		RemoteReceiveMicros: response.ReceiveMicros,
 		RemoteSendMicros:    response.SendMicros,
-		LocalReceiveMicros:  clientReceiveMicros,
-	})
-}
-
-// createWebSocketSession performs header admission and reads the session-created frame.
-func (c *Client) createWebSocketSession(ctx context.Context,
-	url laneurl.URL, attempt admissionAttempt,
-	prepared net.Conn) (acceptedLane, creationResult, error) {
-	hello := attempt.hello(protocol.HelloCreate)
-	hello.Target = c.config.Target
-	headers, err := wsheader.Headers(url.EscapedPath(), hello, c.config.Token)
+		LocalReceiveMicros:  received,
+	}
+	mapping, err := clockmap.Estimate(timing)
 	if err != nil {
 		return acceptedLane{}, creationResult{}, err
 	}
-	connection, response, handshakeContext, cancel, clientSendMicros, err := c.dialWebSocket(ctx, url, headers, prepared, netsetup.ResolveTimeout+c.config.HandshakeTimeout)
-	defer cancel()
-	if err != nil {
-		if response != nil {
-			if rejection := authenticatedWebSocketRejection(
-				response, attempt, c.config.Token, nil,
-			); rejection != nil {
-				return acceptedLane{}, creationResult{}, rejection
-			}
-			if permanentHTTPRejection(response.StatusCode) {
-				return acceptedLane{}, creationResult{},
-					fmt.Errorf("%w: WebSocket admission returned HTTP %d", ErrLaneRejected, response.StatusCode)
-			}
-			return acceptedLane{}, creationResult{},
-				fmt.Errorf("WebSocket admission returned HTTP %d: %w", response.StatusCode, err)
-		}
-		return acceptedLane{}, creationResult{}, err
+	if !relay.ClockMappingUsable(mapping) {
+		return acceptedLane{}, creationResult{}, relay.ErrStaleClockSample
 	}
-	frameContext, cancelFrame := context.WithTimeout(handshakeContext, c.config.HandshakeTimeout)
-	defer cancelFrame()
-	frame, err := connection.ReadFrame(frameContext)
-	clientReceiveMicros := c.config.Clock.NowMicros()
-	if err != nil {
-		connection.Close()
-		return acceptedLane{}, creationResult{}, err
-	}
-	created, err := protocol.ParseSessionCreated(frame)
-	if err != nil || created.PathGroupID != attempt.pathGroupID {
-		connection.Close()
-		return acceptedLane{}, creationResult{}, ErrUnexpectedServerResponse
-	}
-	lane, err := completeAdmission(connection, clockmap.Sample{
-		LocalSendMicros:     clientSendMicros,
-		RemoteReceiveMicros: created.ReceiveMicros,
-		RemoteSendMicros:    created.SendMicros,
-		LocalReceiveMicros:  clientReceiveMicros,
-	})
-	if err != nil {
-		connection.Close()
-		return acceptedLane{}, creationResult{}, err
-	}
-	return lane, creationResult{
-		sessionID:     created.SessionID,
-		sessionSecret: created.SessionSecret,
-	}, nil
+	a.authenticationClock.Observe(response.ServerUnixSeconds)
+	lane := acceptedLane{mapping: mapping, timing: timing}
+	credentials := creationResult{sessionID: response.SessionID, sessionSecret: response.SessionSecret}
+	return lane, credentials, nil
 }
 
-// joinWebSocketSession performs one signed WebSocket lane join.
-func (c *Client) joinWebSocketSession(ctx context.Context, url laneurl.URL, attempt admissionAttempt,
-	session creationResult, prepared net.Conn) (acceptedLane, error) {
-	join := attempt.hello(protocol.HelloJoin)
-	join.SessionID = session.sessionID
-	headers, err := wsheader.Headers(url.EscapedPath(), join, session.sessionSecret[:])
-	if err != nil {
-		return acceptedLane{}, err
-	}
-	connection, response, handshakeContext, cancel, clientSendMicros, err := c.dialWebSocket(ctx, url, headers, prepared, c.config.HandshakeTimeout)
-	defer cancel()
-	if err != nil {
-		if response != nil {
-			if rejection := authenticatedWebSocketRejection(
-				response, attempt, session.sessionSecret[:], c.config.Token,
-			); rejection != nil {
-				return acceptedLane{}, rejection
-			}
-			if permanentHTTPRejection(response.StatusCode) {
-				return acceptedLane{}, fmt.Errorf("%w: WebSocket join returned HTTP %d", ErrLaneRejected, response.StatusCode)
-			}
-			return acceptedLane{}, fmt.Errorf("WebSocket join returned HTTP %d: %w", response.StatusCode, err)
-		}
-		return acceptedLane{}, err
-	}
-	frameContext, cancelFrame := context.WithTimeout(handshakeContext, c.config.HandshakeTimeout)
-	defer cancelFrame()
-	frame, err := connection.ReadFrame(frameContext)
-	clientReceiveMicros := c.config.Clock.NowMicros()
-	if err != nil {
-		connection.Close()
-		return acceptedLane{}, err
-	}
-	accepted, err := protocol.ParseLaneAccepted(frame)
-	if err != nil || accepted.SessionID != session.sessionID || accepted.PathGroupID != attempt.pathGroupID {
-		connection.Close()
-		return acceptedLane{}, ErrUnexpectedServerResponse
-	}
-	lane, err := completeAdmission(connection, clockmap.Sample{
-		LocalSendMicros:     clientSendMicros,
-		RemoteReceiveMicros: accepted.ReceiveMicros,
-		RemoteSendMicros:    accepted.SendMicros,
-		LocalReceiveMicros:  clientReceiveMicros,
-	})
-	if err != nil {
-		connection.Close()
-		return acceptedLane{}, err
-	}
-	return lane, nil
-}
-
-// authenticatedWebSocketRejection returns nil for an untrusted response and otherwise validates and classifies it.
-func authenticatedWebSocketRejection(response *http.Response, attempt admissionAttempt,
-	key, sessionGoneKey []byte) error {
-	rejection, err := wsheader.ParseRejection(response.Header)
-	if err != nil {
-		return nil
-	}
-	if protocol.VerifyServerHello(rejection, key) != nil {
-		if len(sessionGoneKey) == 0 ||
-			protocol.VerifyServerHello(rejection, sessionGoneKey) != nil ||
-			rejection.ErrorCode != protocol.ErrorSessionNotFound ||
-			rejection.ErrorClass != protocol.ErrorSessionGone ||
-			rejection.ErrorScope != protocol.ErrorScopeSession {
-			return nil
-		}
-	}
-	if err := observeServerHello(attempt, rejection); err != nil {
-		return err
-	}
-	rejectionError := &RejectionError{
-		Code:       rejection.ErrorCode,
-		Class:      rejection.ErrorClass,
-		Scope:      rejection.ErrorScope,
-		Diagnostic: rejection.Diagnostic,
-	}
-	if rejection.ErrorClass == protocol.ErrorSessionGone {
-		return fmt.Errorf("%w: %w", ErrSessionGone, rejectionError)
-	}
-	return rejectionError
-}
-
-// dialWebSocket performs an HTTP/1.1 binary WebSocket handshake over a configured TCP socket. The admission owner closes
-// prepared on failure, even if the HTTP transport has not consumed it.
+// dialWebSocket performs an HTTP/1.1 binary WebSocket handshake over a configured TCP socket. A failed attempt returns
+// the HTTP response only if the upgrade itself failed. The admission owner closes prepared on failure, even if the HTTP
+// transport has not consumed it.
 func (c *Client) dialWebSocket(ctx context.Context, url laneurl.URL,
-	headers http.Header, prepared net.Conn, timeout time.Duration) (carrier.Conn, *http.Response, context.Context, context.CancelFunc, uint64, error) {
+	headers http.Header, prepared net.Conn, timeout time.Duration) (*carrier.WebSocketConn, *http.Response, context.Context, context.CancelFunc, uint64, error) {
 	preparedWebSocket := prepared.(*preparedWebSocketConnection)
 	proxyURL := preparedWebSocket.proxy
 	budget := timeout + 2*c.config.HandshakeTimeout
@@ -1355,11 +1247,14 @@ func (c *Client) dialWebSocket(ctx context.Context, url laneurl.URL,
 	}
 	if err != nil {
 		if connection != nil {
+			// A valid 101 can arrive before the request writer finishes or its context expires. Keep the local failure
+			// so the caller can retry without treating the successful upgrade as a permanent HTTP rejection.
 			connection.Close()
+			response = nil
 		}
 		return nil, response, handshakeContext, cancel, 0, &handshakeError{carrier: "WebSocket", cause: err}
 	}
-	if connection.Subprotocol() != wsheader.Subprotocol {
+	if !wsheader.ValidSelection(response.Header) {
 		connection.Close()
 		return nil, response, handshakeContext, cancel, 0, ErrUnexpectedServerResponse
 	}
@@ -1610,31 +1505,6 @@ func reconnectAttemptAfterUptime(attempt int, uptime time.Duration) int {
 		return 0
 	}
 	return attempt
-}
-
-// observeServerHello accepts one authenticated time sample bound to attempt.
-func observeServerHello(attempt admissionAttempt, response protocol.ServerHello) error {
-	if response.RequestNonce != attempt.nonce {
-		return ErrUnexpectedServerResponse
-	}
-	attempt.authenticationClock.Observe(response.ServerUnixSeconds)
-	return nil
-}
-
-// completeAdmission validates the four timestamps and keeps the sample with its carrier generation.
-func completeAdmission(connection carrier.Conn, timing clockmap.Sample) (acceptedLane, error) {
-	mapping, err := clockmap.Estimate(timing)
-	if err != nil {
-		return acceptedLane{}, err
-	}
-	if !relay.ClockMappingUsable(mapping) {
-		return acceptedLane{}, relay.ErrStaleClockSample
-	}
-	return acceptedLane{
-		connection: connection,
-		mapping:    mapping,
-		timing:     timing,
-	}, nil
 }
 
 // buildLanes assigns one stable lane ID per occurrence and one path group per canonical lane route.

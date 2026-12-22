@@ -235,7 +235,7 @@ func TestSchedulerRunReleasesTransportOrder(t *testing.T) {
 				if err := ingress.Push(ingressProbeItem(wgpacket.TransportData, 64, time.Now().Add(time.Second))); err != nil {
 					t.Fatal(err)
 				}
-				if !scheduler.RouteDeliveryReport(protocol.DeliveryReport{LaneID: 1, Generation: 1}, time.Now(), func(bool) {}) {
+				if !scheduler.RouteLaneProgress(protocol.LaneProgress{LaneID: 1, Generation: 1}, time.Now(), func(bool) {}) {
 					t.Fatal("fixture could not route feedback")
 				}
 				synctest.Wait()

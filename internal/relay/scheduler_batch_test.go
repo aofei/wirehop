@@ -56,7 +56,7 @@ func TestSchedulerRunBatchBoundaries(t *testing.T) {
 							} else if action == "ElapsedBudget" {
 								now = now.Add(maximumScheduleBatchDuration)
 							}
-							frame, err := protocol.MarshalSessionClose(protocol.CloseClientShutdown)
+							frame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -325,8 +325,8 @@ func TestSchedulerRunBatchIdleWake(t *testing.T) {
 					received++
 				}
 				source := protocol.LaneGeneration{LaneID: 1, Generation: 1}
-				report := protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: packetID}
-				if err := scheduler.ObserveDeliveryReport(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
+				report := protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: packetID}
+				if err := scheduler.ObserveLaneProgress(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -398,7 +398,7 @@ func TestSchedulerRunBatchTransitions(t *testing.T) {
 				abandoned := false
 				registration := schedulerRegistration(1, 1, store)
 				registration.Abandon = func() { abandoned = true }
-				registration.MeasurementInitiator = action == "PauseShutdown"
+				registration.RTTCalibrationInitiator = action == "PauseShutdown"
 				if err := scheduler.Register(ctx, registration); err != nil {
 					t.Fatal(err)
 				}
@@ -545,12 +545,12 @@ func TestSchedulerRunBatchTransitions(t *testing.T) {
 					}
 				}
 				source := protocol.LaneGeneration{LaneID: 1, Generation: 2}
-				report := protocol.DeliveryReport{
+				report := protocol.LaneProgress{
 					LaneID:     1,
 					Generation: 2,
 					DataFrames: uint64(wantQueued),
 				}
-				if err := scheduler.ObserveDeliveryReport(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
+				if err := scheduler.ObserveLaneProgress(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
@@ -675,8 +675,8 @@ func TestSchedulerRunPreemptedExpiryActiveLane(t *testing.T) {
 				}
 				started := time.Now()
 				source := protocol.LaneGeneration{LaneID: 1, Generation: 1}
-				report := protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1}
-				if err := scheduler.ObserveDeliveryReport(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
+				report := protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: 1}
+				if err := scheduler.ObserveLaneProgress(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
@@ -692,7 +692,7 @@ func TestSchedulerRunPreemptedExpiryActiveLane(t *testing.T) {
 					t.Fatalf("control admission retained unexpected ownership: %+v", usage)
 				}
 				report.DataFrames = 2
-				if err := scheduler.ObserveDeliveryReport(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
+				if err := scheduler.ObserveLaneProgress(ctx, source, report, uint64(now().UnixMicro()), make(chan error, 1)); err != nil {
 					t.Fatal(err)
 				}
 				synctest.Wait()
@@ -866,8 +866,8 @@ func TestSchedulerRunRestoresUnderPressure(t *testing.T) {
 							t.Fatalf("restored item %d changed priority, payload, deadline, or the new packet namespace", index)
 						}
 					}
-					if err := next.ObserveDeliveryReport(nextContext, protocol.LaneGeneration{LaneID: 1, Generation: 1},
-						protocol.DeliveryReport{
+					if err := next.ObserveLaneProgress(nextContext, protocol.LaneGeneration{LaneID: 1, Generation: 1},
+						protocol.LaneProgress{
 							LaneID:     1,
 							Generation: 1,
 							DataFrames: uint64(len(want)),
@@ -952,7 +952,7 @@ func TestSchedulerRunFeedbackGenerationOrder(t *testing.T) {
 							kind:          schedulerReport,
 							laneID:        1,
 							generation:    1,
-							report:        protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1},
+							report:        protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: 1},
 							receiveMicros: uint64(now.UnixMicro()) + 1,
 							result:        reportResult,
 						}
@@ -1003,7 +1003,7 @@ func TestSchedulerRunFeedbackGenerationOrder(t *testing.T) {
 						kind:          schedulerReport,
 						laneID:        1,
 						generation:    2,
-						report:        protocol.DeliveryReport{LaneID: 1, Generation: 2, DataFrames: 1},
+						report:        protocol.LaneProgress{LaneID: 1, Generation: 2, DataFrames: 1},
 						receiveMicros: uint64(now.UnixMicro()) + 2,
 						result:        currentReportResult,
 					}

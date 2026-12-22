@@ -59,7 +59,7 @@ func TestTransmissionStoreDeliverySamplePreservesProgress(t *testing.T) {
 	}{
 		{name: "Duplicate", packets: 1, receive: 200_000, sampleSize: 3 * 4096},
 		{name: "Stale", receive: 200_000, stale: true, sampleSize: 3 * 4096},
-		{name: "Invalid", packets: 4, receive: 200_000, err: ErrInvalidDeliveryReport, sampleSize: 3 * 4096},
+		{name: "Invalid", packets: 4, receive: 200_000, err: ErrInvalidLaneProgress, sampleSize: 3 * 4096},
 		{name: "EarlierReceiveTime", packets: 2, receive: 100_000, sampleSize: 2 * 4096},
 	} {
 		t.Run(test.name, func(t *testing.T) {

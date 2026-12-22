@@ -27,7 +27,7 @@ var (
 	// ErrInvalidFrameType indicates an unknown or unset frame type.
 	ErrInvalidFrameType = errors.New("invalid frame type")
 
-	// ErrFrameTooLarge indicates a frame above the absolute protocol limit.
+	// ErrFrameTooLarge indicates content above the limit for its frame type.
 	ErrFrameTooLarge = errors.New("frame too large")
 
 	// ErrTrailingFrameData indicates bytes remaining after a complete frame sequence.
@@ -39,51 +39,59 @@ var (
 type FrameType uint8
 
 const (
-	// FrameSessionCreated accepts a newly created session.
-	FrameSessionCreated FrameType = 1
+	// FrameClockSync completes the initial clock mapping for one lane generation.
+	FrameClockSync FrameType = 1
 
-	// FrameLaneAccepted accepts a lane joined to an existing session.
-	FrameLaneAccepted FrameType = 2
+	// FrameData carries one WireGuard UDP datagram or a capacity probe.
+	FrameData FrameType = 2
 
-	// FrameData carries one WireGuard UDP datagram or fixed capacity padding.
-	FrameData FrameType = 3
-
-	// FrameDeliveryReport reports cumulative peer parsing progress.
-	FrameDeliveryReport FrameType = 4
-
-	// FrameClockSync updates the shared session clock mapping.
-	FrameClockSync FrameType = 5
+	// FrameLaneProgress reports cumulative parsing progress for one lane generation.
+	FrameLaneProgress FrameType = 3
 
 	// FramePing requests a lane timing response.
-	FramePing FrameType = 6
+	FramePing FrameType = 4
 
 	// FramePong responds to a lane timing request.
-	FramePong FrameType = 7
+	FramePong FrameType = 5
 
-	// FrameMeasurement coordinates one bounded session measurement on its target carrier.
-	FrameMeasurement FrameType = 8
+	// FrameRTTCalibration coordinates a bounded RTT calibration on the carrying generation.
+	FrameRTTCalibration FrameType = 6
 
-	// FrameLaneAbandon coordinates generation-specific connection abandonment.
-	FrameLaneAbandon FrameType = 9
+	// FrameAbandonLane requests abandonment of a specific lane generation.
+	FrameAbandonLane FrameType = 7
 
-	// FrameSessionClose explicitly closes a session.
-	FrameSessionClose FrameType = 10
+	// FrameCloseSession explicitly closes the session.
+	FrameCloseSession FrameType = 8
 
 	// FrameError reports an in-session protocol or policy error.
-	FrameError FrameType = 11
+	FrameError FrameType = 9
 )
+
+// frameContentLimits bounds payload storage before a reader waits for the body. Each control integer takes at most
+// ten bytes. The error code, class, and scope each fit in one byte.
+var frameContentLimits = [...]int{
+	FrameClockSync:      2 * binary.MaxVarintLen64,
+	FrameData:           MaxFrameContentSize,
+	FrameLaneProgress:   5 * binary.MaxVarintLen64,
+	FramePing:           binary.MaxVarintLen64,
+	FramePong:           3 * binary.MaxVarintLen64,
+	FrameRTTCalibration: MaxRTTCalibrationContentSize,
+	FrameAbandonLane:    2 * binary.MaxVarintLen64,
+	FrameCloseSession:   1,
+	FrameError:          3 + 2*binary.MaxVarintLen64 + MaxDiagnosticSize,
+}
 
 // Valid reports whether the frame type is defined by this protocol version.
 func (t FrameType) Valid() bool {
-	return t >= FrameSessionCreated && t <= FrameError
+	return t >= FrameClockSync && int(t) < len(frameContentLimits)
 }
 
-// validateSize checks the type and content length before encoding or borrowing a frame.
+// validateSize checks the frame type and its storage limit. Payload parsers validate required fields and their values.
 func (t FrameType) validateSize(size int) error {
 	if !t.Valid() {
 		return ErrInvalidFrameType
 	}
-	if size > MaxFrameContentSize || t == FrameMeasurement && size > MaxMeasurementContentSize {
+	if size > frameContentLimits[t] {
 		return ErrFrameTooLarge
 	}
 	return nil

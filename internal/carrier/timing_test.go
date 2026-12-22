@@ -20,7 +20,7 @@ import (
 func TestWebSocketConnReadFrames(t *testing.T) {
 	t.Run("CanceledBufferedRead", func(t *testing.T) {
 		payload := []byte{42}
-		encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: payload})
+		encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FramePing, Payload: payload})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestWebSocketConnReadFrames(t *testing.T) {
 		written := make(chan error, 1)
 		finished := make(chan error, 1)
 		payload := bytes.Repeat([]byte{42}, 6000)
-		frame, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: payload})
+		frame, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameData, Payload: payload})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,16 +82,16 @@ func TestWebSocketConnReadFrames(t *testing.T) {
 		if err := <-written; err != nil {
 			t.Fatal(err)
 		}
-		admission, stopAdmission := context.WithTimeout(ctx, time.Second)
-		first, err := connection.ReadFrame(admission)
-		stopAdmission()
+		initial, stopInitial := context.WithTimeout(ctx, time.Second)
+		first, err := connection.ReadFrame(initial)
+		stopInitial()
 		if err != nil || !bytes.Equal(first.Payload, payload) {
 			t.Fatalf("frame before message end = %v, payload length %d", err, len(first.Payload))
 		}
 		release <- struct{}{}
 		second, err := connection.ReadFrame(ctx)
 		if err != nil || !bytes.Equal(second.Payload, payload) {
-			t.Fatalf("frame after admission cancellation = %v, payload length %d", err, len(second.Payload))
+			t.Fatalf("frame after initial read cancellation = %v, payload length %d", err, len(second.Payload))
 		}
 		if err := <-finished; err != nil {
 			t.Fatal(err)
@@ -99,11 +99,11 @@ func TestWebSocketConnReadFrames(t *testing.T) {
 	})
 
 	t.Run("ValidPrefixBeforeMalformedTail", func(t *testing.T) {
-		prefix, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: []byte{7}})
+		prefix, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FramePing, Payload: []byte{7}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		message := append(prefix, 0x05, 0x80, 0)
+		message := append(prefix, byte(protocol.FrameClockSync), 0x80, 0)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			connection, err := AcceptWebSocket(w, r, nil)
 			if err != nil {
@@ -232,7 +232,7 @@ func TestWebSocketConnReadCancellation(t *testing.T) {
 
 func TestWebSocketConnReadTransportTruncation(t *testing.T) {
 	type connectionKey struct{}
-	encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 12000)})
+	encoded, err := protocol.MarshalFrame(protocol.Frame{Type: protocol.FrameData, Payload: make([]byte, 12000)})
 	if err != nil {
 		t.Fatal(err)
 	}

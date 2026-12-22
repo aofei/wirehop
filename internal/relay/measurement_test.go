@@ -87,7 +87,7 @@ func testMeasurementParallelPreparation(t *testing.T, observedRTT uint64) {
 		client.scheduler.measurements.request(client.target)
 		client.apply(t)
 		begin := client.write(t, 0)
-		if begin.value.Kind != protocol.MeasurementBegin {
+		if begin.value.Kind != protocol.RTTCalibrationBegin {
 			t.Fatal("client waited for its own prefix before starting remote preparation")
 		}
 		time.Sleep(600 * time.Millisecond)
@@ -267,13 +267,13 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 			}
 			server.apply(t)
 			hint := server.write(t, 1)
-			if hint.value.Kind != protocol.MeasurementRequest || len(server.writes) != 0 || server.paused() {
+			if hint.value.Kind != protocol.RTTCalibrationRequest || len(server.writes) != 0 || server.paused() {
 				t.Fatal("server hint acquired a pause or escaped its throttle")
 			}
 			client := newMeasurementFixture(t, true, 1)
 			hint.deliver(t, client, 1)
 			client.apply(t)
-			if client.write(t, 1).value.Kind != protocol.MeasurementBegin {
+			if client.write(t, 1).value.Kind != protocol.RTTCalibrationBegin {
 				t.Fatal("client did not own the requested operation")
 			}
 		})
@@ -283,7 +283,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server := newMeasurementFixture(t, false, 1)
 			server.lanes[1].rttMicros = 1_000_000
-			begin := protocol.Measurement{Kind: protocol.MeasurementBegin, ID: 7}
+			begin := protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 7}
 			server.receive(t, server.target, begin, 1)
 			server.apply(t)
 			deadline := server.scheduler.measurementDeadline
@@ -306,7 +306,7 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 	t.Run("RevokedReadyPromiseSurvivesTargetLoss", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			server := newMeasurementFixture(t, false, 1)
-			server.receive(t, server.target, protocol.Measurement{Kind: protocol.MeasurementBegin, ID: 1}, 1)
+			server.receive(t, server.target, protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}, 1)
 			server.apply(t)
 			server.write(t, 100)
 			server.scheduler.invalidateMeasurementDrain()
@@ -371,22 +371,22 @@ func TestMeasurementCoordinatorRejectsWrongDirection(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		client bool
-		value  protocol.Measurement
+		value  protocol.RTTCalibration
 	}{
-		{name: "ClientBegin", client: true, value: protocol.Measurement{Kind: protocol.MeasurementBegin, ID: 1}},
-		{name: "ClientProbe", client: true, value: protocol.Measurement{Kind: protocol.MeasurementProbe, ID: 1, HoldMicros: 1}},
-		{name: "ClientResult", client: true, value: protocol.Measurement{Kind: protocol.MeasurementResult, ID: 1}},
-		{name: "ServerRequest", value: protocol.Measurement{Kind: protocol.MeasurementRequest}},
-		{name: "ServerReady", value: protocol.Measurement{Kind: protocol.MeasurementReady, ID: 1, Accepted: true}},
-		{name: "ServerReply", value: protocol.Measurement{Kind: protocol.MeasurementReply, ID: 1, HoldMicros: 1}},
+		{name: "ClientBegin", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}},
+		{name: "ClientProbe", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationProbe, ID: 1, HoldMicros: 1}},
+		{name: "ClientResult", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationResult, ID: 1}},
+		{name: "ServerRequest", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationRequest}},
+		{name: "ServerReady", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: 1, Accepted: true}},
+		{name: "ServerReply", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReply, ID: 1, HoldMicros: 1}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				if _, err := protocol.MarshalMeasurement(tt.value); err != nil {
+				if _, err := protocol.MarshalRTTCalibration(tt.value); err != nil {
 					t.Fatalf("invalid payload for direction test: %v", err)
 				}
 				fixture := newMeasurementFixture(t, tt.client, 1)
-				err := fixture.scheduler.ObserveMeasurement(fixture.target, tt.value, 1)
+				err := fixture.scheduler.ObserveRTTCalibration(fixture.target, tt.value, 1)
 				if !errors.Is(err, ErrUnexpectedFrame) || fixture.paused() {
 					t.Fatalf("wrong direction: error %v, paused %t", err, fixture.paused())
 				}
@@ -456,11 +456,11 @@ type measurementFixture struct {
 
 type measurementQueued struct {
 	source  protocol.LaneGeneration
-	request MeasurementWrite
+	request RTTCalibrationWrite
 }
 
 type measurementTransmission struct {
-	value  protocol.Measurement
+	value  protocol.RTTCalibration
 	source protocol.LaneGeneration
 	sent   func()
 }
@@ -482,8 +482,8 @@ func newMeasurementFixture(t *testing.T, client bool, count int) *measurementFix
 	for id := byte(1); int(id) <= count; id++ {
 		lane := schedulerLane(t, id, id, 10_000, 1_000_000)
 		lane.minimumRTTMicros = 10_000
-		lane.registration.MeasurementInitiator = client
-		lane.registration.SendMeasurement = func(request MeasurementWrite) bool {
+		lane.registration.RTTCalibrationInitiator = client
+		lane.registration.SendRTTCalibration = func(request RTTCalibrationWrite) bool {
 			select {
 			case f.writes <- measurementQueued{
 				source:  protocol.LaneGeneration{LaneID: protocol.LaneID(id), Generation: 1},
@@ -546,7 +546,7 @@ func (f *measurementFixture) write(t *testing.T, now uint64) measurementTransmis
 		if !valid {
 			t.Fatal("queued measurement expired unexpectedly")
 		}
-		if _, err := protocol.MarshalMeasurement(value); err != nil {
+		if _, err := protocol.MarshalRTTCalibration(value); err != nil {
 			t.Fatalf("queued measurement cannot be encoded: %v", err)
 		}
 		if queued.request.Sent == nil {
@@ -559,9 +559,9 @@ func (f *measurementFixture) write(t *testing.T, now uint64) measurementTransmis
 	}
 }
 
-func (f *measurementFixture) receive(t *testing.T, source protocol.LaneGeneration, value protocol.Measurement, now uint64) {
+func (f *measurementFixture) receive(t *testing.T, source protocol.LaneGeneration, value protocol.RTTCalibration, now uint64) {
 	t.Helper()
-	if err := f.scheduler.ObserveMeasurement(source, value, now); err != nil {
+	if err := f.scheduler.ObserveRTTCalibration(source, value, now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -638,7 +638,7 @@ func TestMeasurementCoordinatorServerPreparesFirst(t *testing.T) {
 		server.apply(t)
 		ready := server.write(t, 100)
 		ready.deliver(t, client, 100)
-		if ready.value.Kind != protocol.MeasurementReady || !ready.value.Accepted || len(client.writes) != 0 {
+		if ready.value.Kind != protocol.RTTCalibrationReady || !ready.value.Accepted || len(client.writes) != 0 {
 			t.Fatal("remote readiness bypassed the client's unparsed prefix")
 		}
 		client.acknowledge(t, 1)
@@ -664,8 +664,8 @@ func TestMeasurementCoordinatorIgnoresUnrelatedStandby(t *testing.T) {
 		for _, endpoint := range []*measurementFixture{client, server} {
 			standby := endpoint.lanes[2]
 			standby.rttMicros = 12_000_000
-			standby.registration.SendMeasurement = func(MeasurementWrite) bool {
-				t.Error("unrelated empty standby received a measurement phase")
+			standby.registration.SendRTTCalibration = func(RTTCalibrationWrite) bool {
+				t.Error("unrelated empty standby received an RTT calibration phase")
 				return false
 			}
 			endpoint.scheduler.measurements.register(standby.registration)
@@ -693,7 +693,7 @@ func TestMeasurementCoordinatorIgnoresWrongCarrierPhases(t *testing.T) {
 		client := newMeasurementFixture(t, true, 2)
 		server := newMeasurementFixture(t, false, 2)
 		unrelated := protocol.LaneGeneration{LaneID: 2, Generation: 1}
-		ignore := func(endpoint *measurementFixture, value protocol.Measurement, now uint64) {
+		ignore := func(endpoint *measurementFixture, value protocol.RTTCalibration, now uint64) {
 			t.Helper()
 			attempt := endpoint.scheduler.measurements.active
 			stage := attempt.stage
@@ -710,7 +710,7 @@ func TestMeasurementCoordinatorIgnoresWrongCarrierPhases(t *testing.T) {
 		client.write(t, 1).deliver(t, server, 1)
 		server.apply(t)
 		ready := server.write(t, 1)
-		ignore(client, protocol.Measurement{Kind: protocol.MeasurementReady, ID: ready.value.ID}, 1)
+		ignore(client, protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: ready.value.ID}, 1)
 		ready.deliver(t, client, 1)
 		probe := client.write(t, 100)
 		ignore(server, probe.value, 200)
@@ -720,7 +720,7 @@ func TestMeasurementCoordinatorIgnoresWrongCarrierPhases(t *testing.T) {
 		reply.deliver(t, client, 400)
 		client.apply(t)
 		result := client.write(t, 500)
-		ignore(server, protocol.Measurement{Kind: protocol.MeasurementResult, ID: result.value.ID}, 600)
+		ignore(server, protocol.RTTCalibration{Kind: protocol.RTTCalibrationResult, ID: result.value.ID}, 600)
 		result.sent()
 		client.apply(t)
 		result.deliver(t, server, 600)
@@ -762,7 +762,7 @@ func TestMeasurementCoordinatorIgnoresOtherOperationPhases(t *testing.T) {
 					writes := len(destination.writes)
 					rtt := destination.lanes[1].minimumRTTMicros
 					frame.value.ID = tt.id
-					if _, err := protocol.MarshalMeasurement(frame.value); err != nil {
+					if _, err := protocol.MarshalRTTCalibration(frame.value); err != nil {
 						t.Fatalf("invalid payload for operation identity test: %v", err)
 					}
 					frame.deliver(t, destination, now)
@@ -799,7 +799,7 @@ func TestMeasurementCoordinatorIgnoresOtherOperationPhases(t *testing.T) {
 	}
 }
 
-func TestSchedulerObserveMeasurementRetainedProbe(t *testing.T) {
+func TestSchedulerObserveRTTCalibrationRetainedProbe(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		lane       protocol.LaneID
@@ -827,7 +827,7 @@ func TestSchedulerObserveMeasurementRetainedProbe(t *testing.T) {
 				client.receive(t, protocol.LaneGeneration{LaneID: tt.lane, Generation: tt.generation}, value, 300)
 				client.apply(t)
 				attempt := client.scheduler.measurements.active
-				if attempt == nil || attempt.stage != protocol.MeasurementProbe || attempt.sample.LocalSendMicros != 100 ||
+				if attempt == nil || attempt.stage != protocol.RTTCalibrationProbe || attempt.sample.LocalSendMicros != 100 ||
 					len(client.writes) != 0 || client.lanes[1].minimumRTTMicros != 10_000 {
 					t.Fatal("unrelated reply changed the retained probe or published timing")
 				}
@@ -888,12 +888,12 @@ func TestMeasurementCoordinatorRequiresUnrelatedCommittedPrefix(t *testing.T) {
 func TestMeasurementCoordinatorRejectsDuplicateCurrentPhases(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		kind protocol.MeasurementKind
+		kind protocol.RTTCalibrationKind
 	}{
-		{name: "Ready", kind: protocol.MeasurementReady},
-		{name: "Probe", kind: protocol.MeasurementProbe},
-		{name: "Reply", kind: protocol.MeasurementReply},
-		{name: "Result", kind: protocol.MeasurementResult},
+		{name: "Ready", kind: protocol.RTTCalibrationReady},
+		{name: "Probe", kind: protocol.RTTCalibrationProbe},
+		{name: "Reply", kind: protocol.RTTCalibrationReply},
+		{name: "Result", kind: protocol.RTTCalibrationResult},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -901,31 +901,31 @@ func TestMeasurementCoordinatorRejectsDuplicateCurrentPhases(t *testing.T) {
 				server := newMeasurementFixture(t, false, 1)
 				prepareMeasurement(t, client, server)
 				frame := measurementTransmission{
-					value: protocol.Measurement{
-						Kind:     protocol.MeasurementReady,
+					value: protocol.RTTCalibration{
+						Kind:     protocol.RTTCalibrationReady,
 						ID:       client.scheduler.measurements.active.id,
 						Accepted: true,
 					},
 					source: client.target,
 				}
 				destination := client
-				if tt.kind >= protocol.MeasurementProbe {
+				if tt.kind >= protocol.RTTCalibrationProbe {
 					frame = client.write(t, 100)
 					frame.deliver(t, server, 200)
 					destination = server
 				}
-				if tt.kind >= protocol.MeasurementReply {
+				if tt.kind >= protocol.RTTCalibrationReply {
 					frame = server.write(t, 250)
 					frame.deliver(t, client, 400)
 					destination = client
 				}
-				if tt.kind >= protocol.MeasurementResult {
+				if tt.kind >= protocol.RTTCalibrationResult {
 					client.apply(t)
 					frame = client.write(t, 500)
 					frame.deliver(t, server, 600)
 					destination = server
 				}
-				if err := destination.scheduler.ObserveMeasurement(frame.source, frame.value, 700); !errors.Is(err, ErrUnexpectedFrame) {
+				if err := destination.scheduler.ObserveRTTCalibration(frame.source, frame.value, 700); !errors.Is(err, ErrUnexpectedFrame) {
 					t.Fatalf("duplicate current phase returned %v, want protocol error", err)
 				}
 			})

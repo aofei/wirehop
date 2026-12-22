@@ -219,7 +219,7 @@ func newFreshTimingFixture(t *testing.T, operating uint64) *freshTimingFixture {
 	f := &freshTimingFixture{lane: schedulerLane(t, 1, 1, operating, 1_000_000), now: time.Unix(100, 0)}
 	f.lanes = map[protocol.LaneID]*scheduledLane{1: f.lane}
 	f.lane.minimumRTTMicros = 10_000
-	f.lane.registration.SendMeasurement = func(MeasurementWrite) bool {
+	f.lane.registration.SendRTTCalibration = func(RTTCalibrationWrite) bool {
 		f.calls++
 		return true
 	}
@@ -252,7 +252,7 @@ func (f *freshTimingFixture) report(t *testing.T, packets, delay uint64) {
 		kind:       schedulerReport,
 		laneID:     1,
 		generation: 1,
-		report: protocol.DeliveryReport{
+		report: protocol.LaneProgress{
 			LaneID:      1,
 			Generation:  1,
 			DataFrames:  packets,

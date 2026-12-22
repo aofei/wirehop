@@ -78,12 +78,12 @@ type LaneRegistration struct {
 	Abandon              context.CancelFunc
 	SendControl          func(protocol.Frame, func()) bool
 	ValidatePingProgress func(uint64) bool
-	SendDeliveryReport   func(protocol.DeliveryReport, time.Time, func()) bool
+	SendLaneProgress     func(protocol.LaneProgress, time.Time, func()) bool
 
-	// MeasurementInitiator identifies the client that owns session measurement IDs.
-	MeasurementInitiator bool
+	// RTTCalibrationInitiator identifies the client that allocates RTT calibration IDs for the session.
+	RTTCalibrationInitiator bool
 
-	SendMeasurement func(MeasurementWrite) bool
+	SendRTTCalibration func(RTTCalibrationWrite) bool
 
 	// InitialTiming seeds RTT from usable admission timing known before registration.
 	InitialTiming *clockmap.Sample
@@ -91,11 +91,11 @@ type LaneRegistration struct {
 
 // LaneObserver receives cumulative lane feedback parsed by any carrier reader.
 type LaneObserver interface {
-	ObserveDeliveryReport(context.Context, protocol.LaneGeneration, protocol.DeliveryReport, uint64, chan error) error
+	ObserveLaneProgress(context.Context, protocol.LaneGeneration, protocol.LaneProgress, uint64, chan error) error
 	ObserveTiming(protocol.LaneID, uint64, clockmap.Sample)
-	ObserveLaneAbandon(context.Context, protocol.LaneGeneration) error
-	RouteDeliveryReport(protocol.DeliveryReport, time.Time, func(bool)) bool
-	ObserveMeasurement(protocol.LaneGeneration, protocol.Measurement, uint64) error
+	ObserveAbandonLane(context.Context, protocol.LaneGeneration) error
+	RouteLaneProgress(protocol.LaneProgress, time.Time, func(bool)) bool
+	ObserveRTTCalibration(protocol.LaneGeneration, protocol.RTTCalibration, uint64) error
 }
 
 // schedulerEventKind identifies one serialized scheduler state transition.
@@ -123,7 +123,7 @@ const (
 	// schedulerPeerAbandon closes the exact generation abandoned by the peer.
 	schedulerPeerAbandon
 
-	// schedulerCloseSession writes one explicit graceful session close.
+	// schedulerCloseSession sends CloseSession during graceful shutdown.
 	schedulerCloseSession
 
 	// schedulerDrainData acquires one session-wide data pause until its context ends.
@@ -138,7 +138,7 @@ type schedulerEvent struct {
 	registration        LaneRegistration
 	laneID              protocol.LaneID
 	generation          uint64
-	report              protocol.DeliveryReport
+	report              protocol.LaneProgress
 	parsedAt            time.Time
 	timing              clockmap.Sample
 	rttMicros           uint64
@@ -338,8 +338,8 @@ func (s *Scheduler) submit(ctx context.Context, event schedulerEvent) error {
 func (s *Scheduler) Register(ctx context.Context, registration LaneRegistration) error {
 	if registration.LaneID.IsZero() || registration.Generation == 0 || registration.PathGroupID.IsZero() ||
 		registration.Store == nil || registration.Abandon == nil || registration.SendControl == nil ||
-		registration.ValidatePingProgress == nil || registration.SendDeliveryReport == nil ||
-		registration.SendMeasurement == nil {
+		registration.ValidatePingProgress == nil || registration.SendLaneProgress == nil ||
+		registration.SendRTTCalibration == nil {
 		return ErrInvalidRegistration
 	}
 	return s.submit(ctx, schedulerEvent{kind: schedulerRegister, registration: registration})
@@ -354,10 +354,10 @@ func (s *Scheduler) Remove(ctx context.Context, laneID protocol.LaneID, generati
 	})
 }
 
-// ObserveDeliveryReport validates cumulative parsing feedback received over one exact carrier generation. The reader
+// ObserveLaneProgress validates cumulative parsing feedback received over one exact carrier generation. The reader
 // owns result, which must have capacity one and no outstanding request. A canceled request ends that reader's lifetime,
 // so its channel is never reused while the scheduler may still complete the request.
-func (s *Scheduler) ObserveDeliveryReport(ctx context.Context, source protocol.LaneGeneration, report protocol.DeliveryReport,
+func (s *Scheduler) ObserveLaneProgress(ctx context.Context, source protocol.LaneGeneration, report protocol.LaneProgress,
 	receiveMicros uint64, result chan error) error {
 	return s.submit(ctx, schedulerEvent{
 		kind:          schedulerReport,
@@ -398,8 +398,8 @@ func (s *Scheduler) publishMeasurement(attempt *measurementAttempt, rttMicros ui
 	}
 }
 
-// ObserveLaneAbandon synchronously applies one generation-specific peer abandonment request.
-func (s *Scheduler) ObserveLaneAbandon(ctx context.Context, lane protocol.LaneGeneration) error {
+// ObserveAbandonLane synchronously applies one generation-specific peer abandonment request.
+func (s *Scheduler) ObserveAbandonLane(ctx context.Context, lane protocol.LaneGeneration) error {
 	return s.submit(ctx, schedulerEvent{
 		kind:       schedulerPeerAbandon,
 		laneID:     lane.LaneID,
@@ -409,15 +409,15 @@ func (s *Scheduler) ObserveLaneAbandon(ctx context.Context, lane protocol.LaneGe
 
 // CloseSession writes one graceful close over an active lane and waits for carrier write completion.
 func (s *Scheduler) CloseSession(ctx context.Context, reason protocol.CloseReason) error {
-	frame, err := protocol.MarshalSessionClose(reason)
+	frame, err := protocol.MarshalCloseSession(reason)
 	if err != nil {
 		return err
 	}
 	return s.submit(ctx, schedulerEvent{kind: schedulerCloseSession, frame: frame})
 }
 
-// RouteDeliveryReport queues cumulative feedback and its carrier-write completion callback.
-func (s *Scheduler) RouteDeliveryReport(report protocol.DeliveryReport, parsedAt time.Time, complete func(bool)) bool {
+// RouteLaneProgress queues cumulative feedback and its carrier-write completion callback.
+func (s *Scheduler) RouteLaneProgress(report protocol.LaneProgress, parsedAt time.Time, complete func(bool)) bool {
 	select {
 	case s.events <- schedulerEvent{
 		kind:           schedulerRouteReport,
@@ -919,7 +919,7 @@ func measurementPauseDuration(rttMicros uint64) time.Duration {
 }
 
 // routeReport duplicates feedback over its own connected lane and one best alternate lane.
-func (s *Scheduler) routeReport(lanes map[protocol.LaneID]*scheduledLane, report protocol.DeliveryReport,
+func (s *Scheduler) routeReport(lanes map[protocol.LaneID]*scheduledLane, report protocol.LaneProgress,
 	parsedAt time.Time, complete func(bool)) {
 	own := lanes[report.LaneID]
 	if own != nil && own.abandoning {
@@ -947,10 +947,10 @@ func (s *Scheduler) routeReport(lanes map[protocol.LaneID]*scheduledLane, report
 	onSent := func() { completeOnce.Do(func() { complete(true) }) }
 	accepted := false
 	if own != nil {
-		accepted = own.registration.SendDeliveryReport(report, parsedAt, onSent)
+		accepted = own.registration.SendLaneProgress(report, parsedAt, onSent)
 	}
 	if alternate.lane != nil {
-		if alternate.lane.registration.SendDeliveryReport(report, parsedAt, onSent) {
+		if alternate.lane.registration.SendLaneProgress(report, parsedAt, onSent) {
 			accepted = true
 		} else {
 			sortControlLanes(candidates)
@@ -959,7 +959,7 @@ func (s *Scheduler) routeReport(lanes map[protocol.LaneID]*scheduledLane, report
 				if candidate == alternate.lane {
 					continue
 				}
-				if candidate.registration.SendDeliveryReport(report, parsedAt, onSent) {
+				if candidate.registration.SendLaneProgress(report, parsedAt, onSent) {
 					accepted = true
 					break
 				}
@@ -1243,16 +1243,16 @@ func (l *scheduledLane) enqueueTransmission(transmission retainedTransmission) b
 
 // applyReport releases the reported prefix and publishes its estimated flight credit in one store transaction.
 // report.DelayMicros includes the return-carrier estimate. The result indicates validated progress.
-func (l *scheduledLane) applyReport(report protocol.DeliveryReport, receiveMicros uint64,
+func (l *scheduledLane) applyReport(report protocol.LaneProgress, receiveMicros uint64,
 	receiveTime time.Time) (bool, error) {
 	if !l.registration.ValidatePingProgress(report.PingID) {
-		return false, ErrInvalidDeliveryReport
+		return false, ErrInvalidLaneProgress
 	}
 	dataDirection := cmp.Compare(report.DataFrames, l.lastDataFrames)
 	pingDirection := cmp.Compare(report.PingID, l.lastPingID)
 	if dataDirection < 0 || pingDirection < 0 {
 		if dataDirection > 0 || pingDirection > 0 {
-			return false, ErrInvalidDeliveryReport
+			return false, ErrInvalidLaneProgress
 		}
 		return false, nil
 	}
@@ -1356,7 +1356,7 @@ func (l *scheduledLane) shouldRefreshTiming(now time.Time, roundTrip uint64) boo
 		// Ambiguous evidence still becomes eligible for independent calibration. Budget its
 		// estimated pause before the first attempt rather than permanently hiding delay behind
 		// the byte floor. Actual pauses also have the coordinator's recurring budget.
-		cost := time.Duration(min(expected, protocol.MaxMeasurementHoldMicros)) * time.Microsecond
+		cost := time.Duration(min(expected, protocol.MaxRTTCalibrationHoldMicros)) * time.Microsecond
 		if now.Sub(l.ambiguousTimingSince) < cost*measurementQuietRatio {
 			return false
 		}
@@ -1543,7 +1543,7 @@ func recoveryCandidate(lane *scheduledLane, now time.Time, frameBytes, remaining
 
 // announceAbandonment asks the peer to close the same generation over another connected lane.
 func (s *Scheduler) announceAbandonment(lanes map[protocol.LaneID]*scheduledLane, abandoned *scheduledLane) {
-	frame, err := protocol.MarshalLaneAbandon(protocol.LaneGeneration{
+	frame, err := protocol.MarshalAbandonLane(protocol.LaneGeneration{
 		LaneID:     abandoned.registration.LaneID,
 		Generation: abandoned.registration.Generation,
 	})

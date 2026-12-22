@@ -151,10 +151,10 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 		if packets, _ := store.backlog(); packets != 3 {
 			t.Fatal("pause did not retain pending ingress behind the committed prefix")
 		}
-		if err := scheduler.ObserveDeliveryReport(
+		if err := scheduler.ObserveLaneProgress(
 			ctx,
 			protocol.LaneGeneration{LaneID: 1, Generation: 1},
-			protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1},
+			protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: 1},
 			uint64(time.Now().UnixMicro())+1,
 			make(chan error, 1),
 		); err != nil {
@@ -166,7 +166,7 @@ func TestSchedulerRunTimingPauseKeepsControlProgress(t *testing.T) {
 		default:
 			t.Fatal("paused scheduler did not apply committed-prefix feedback")
 		}
-		closeFrame, err := protocol.MarshalSessionClose(protocol.CloseClientShutdown)
+		closeFrame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
 		if err != nil {
 			t.Fatal(err)
 		}

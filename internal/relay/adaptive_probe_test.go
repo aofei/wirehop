@@ -111,7 +111,7 @@ func TestSchedulerHighBDPTransportProbe(t *testing.T) {
 				}
 				// Serialize each flight before returning its cumulative report over a 300 ms feedback path.
 				now = now.Add(300*time.Millisecond + time.Duration(flightBytes*1_000_000/tt.capacity)*time.Microsecond)
-				if progressed, err := candidate.applyReport(protocol.DeliveryReport{DataFrames: sentPackets},
+				if progressed, err := candidate.applyReport(protocol.LaneProgress{DataFrames: sentPackets},
 					uint64(now.UnixMicro()), now); err != nil || !progressed {
 					t.Fatalf("capacity report = %t, %v", progressed, err)
 				}
@@ -188,7 +188,7 @@ func TestSchedulerHighBDPMultiLaneProbe(t *testing.T) {
 					if flights[index] == 0 {
 						continue
 					}
-					if progressed, err := candidate.applyReport(protocol.DeliveryReport{DataFrames: candidate.registration.Store.sentPackets},
+					if progressed, err := candidate.applyReport(protocol.LaneProgress{DataFrames: candidate.registration.Store.sentPackets},
 						uint64(now.UnixMicro()), now); err != nil || !progressed {
 						t.Fatalf("capacity report = %t, %v", progressed, err)
 					}
@@ -264,7 +264,7 @@ func TestSchedulerTransportProbeBudgetRotation(t *testing.T) {
 			}
 			now = now.Add(300 * time.Millisecond)
 			for _, lane := range alternates {
-				report := protocol.DeliveryReport{DataFrames: lane.registration.Store.sentPackets}
+				report := protocol.LaneProgress{DataFrames: lane.registration.Store.sentPackets}
 				if progressed, err := lane.applyReport(report, uint64(now.UnixMicro()), now); err != nil || !progressed {
 					t.Fatalf("lane %d feedback = %t, %v", lane.registration.LaneID, progressed, err)
 				}
@@ -306,7 +306,7 @@ func TestSchedulerTransportProbeBudgetRepresentative(t *testing.T) {
 		takeOneTransmission(t, lanes[4].registration.Store)
 	}
 	now = now.Add(200 * time.Millisecond)
-	if progressed, err := lanes[4].applyReport(protocol.DeliveryReport{DataFrames: frames}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+	if progressed, err := lanes[4].applyReport(protocol.LaneProgress{DataFrames: frames}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 		t.Fatalf("probe feedback = %t, %v", progressed, err)
 	}
 	if !scheduler.fillTransportProbe(lanes, 3, now, 0) || scheduler.lastProbeLane != 4 ||

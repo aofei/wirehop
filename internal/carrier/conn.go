@@ -153,7 +153,7 @@ func DataRecordSize(connection Conn) int {
 	return 0
 }
 
-// WebSocketConn carries complete WireHop frames in bounded binary WebSocket messages.
+// WebSocketConn carries a server hello followed by bounded binary messages containing complete WireHop frames.
 type WebSocketConn struct {
 	conn              *websocket.Conn
 	networkConnection net.Conn
@@ -202,14 +202,46 @@ func newWebSocketConn(connection *websocket.Conn, networkConnection net.Conn, de
 	}
 }
 
-// Subprotocol returns the WebSocket subprotocol negotiated during the HTTP upgrade.
-func (c *WebSocketConn) Subprotocol() string {
-	return c.conn.Subprotocol()
-}
-
 // SetNetworkConnection retains the underlying connection for direct deadlines and abortive teardown.
 func (c *WebSocketConn) SetNetworkConnection(connection net.Conn) {
 	c.networkConnection = connection
+}
+
+// ReadServerHello reads a single binary admission message before starting the framed reader.
+// A WebSocket rejection belongs to the HTTP response and cannot follow a successful upgrade.
+func (c *WebSocketConn) ReadServerHello(ctx context.Context) (protocol.ServerHello, error) {
+	messageType, reader, err := c.conn.Reader(ctx)
+	if err != nil {
+		return protocol.ServerHello{}, webSocketReadError(err)
+	}
+	if messageType != websocket.MessageBinary {
+		return protocol.ServerHello{}, ErrInvalidWebSocketMessage
+	}
+	// Read one extra byte so an oversized message cannot be mistaken for a complete hello.
+	encoded, err := io.ReadAll(io.LimitReader(reader, protocol.MaxServerHelloSize+1))
+	if err != nil {
+		return protocol.ServerHello{}, webSocketReadError(err)
+	}
+	hello, err := protocol.ParseServerHello(encoded)
+	if err != nil {
+		return protocol.ServerHello{}, err
+	}
+	if hello.Result == protocol.ServerRejected {
+		return protocol.ServerHello{}, protocol.ErrInvalidServerHello
+	}
+	return hello, nil
+}
+
+// WriteServerHello writes a successful admission as a dedicated binary message before the lane starts.
+func (c *WebSocketConn) WriteServerHello(ctx context.Context, hello protocol.ServerHello) error {
+	if hello.Result == protocol.ServerRejected {
+		return protocol.ErrInvalidServerHello
+	}
+	encoded, err := protocol.MarshalServerHello(hello)
+	if err != nil {
+		return err
+	}
+	return c.conn.Write(ctx, websocket.MessageBinary, encoded)
 }
 
 // ReadFrame returns the next complete frame from the current binary WebSocket message.
@@ -270,7 +302,7 @@ func (c *WebSocketConn) ReadFrames(ctx context.Context, frames []protocol.Frame)
 
 // readMessage starts the next binary message without consuming its complete payload.
 func (c *WebSocketConn) readMessage() error {
-	// A message can span calls with different deadlines, including admission followed by normal relay traffic.
+	// ClockSync and later frames can share a message even though their read deadlines differ.
 	// ReadFrames owns cancellation for each call, and Close interrupts the message's stable reader context.
 	messageType, reader, err := c.conn.Reader(context.Background())
 	if err != nil {
@@ -290,7 +322,7 @@ func webSocketReadError(err error) error {
 	if errors.Is(err, websocket.ErrMessageTooBig) {
 		return fmt.Errorf("%w: %v", ErrInvalidWebSocketMessage, err)
 	}
-	return fmt.Errorf("read WebSocket carrier frame: %w", err)
+	return fmt.Errorf("read WebSocket carrier message: %w", err)
 }
 
 // readFrameError distinguishes truncation at a message boundary from a transport failure.

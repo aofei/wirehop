@@ -30,7 +30,7 @@ const (
 	// serverHelloMinimumSize includes a rejected result's disposition, code, and authentication tag.
 	serverHelloMinimumSize = serverHelloUnsignedFixedSize + 3 + sha256.Size
 
-	// MaxDiagnosticSize bounds a peer-controlled handshake diagnostic.
+	// MaxDiagnosticSize bounds a diagnostic in a rejection or in-session error.
 	MaxDiagnosticSize = 512
 
 	// MaxServerHelloSize bounds every server admission response.
@@ -64,7 +64,7 @@ var (
 	// clientMagic identifies a WireHop client hello on every carrier.
 	clientMagic = [4]byte{'W', 'H', 'O', 'P'}
 
-	// serverMagic identifies a raw-stream WireHop server hello.
+	// serverMagic identifies a WireHop server hello on every carrier.
 	serverMagic = [4]byte{'W', 'H', 'O', 'R'}
 )
 
@@ -270,7 +270,7 @@ func (r ServerHelloResult) Valid() bool {
 	return r >= ServerSessionCreated && r <= ServerRejected
 }
 
-// ServerHello authenticates an admission result or a pre-upgrade rejection.
+// ServerHello authenticates a creation, join, or rejection on any carrier.
 type ServerHello struct {
 	Result            ServerHelloResult
 	RequestNonce      Nonce

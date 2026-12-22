@@ -172,7 +172,7 @@ func TestLaneDeliveryThresholdReleasesHighBandwidthWindow(t *testing.T) {
 	}
 }
 
-// feedbackScheduler returns a scheduler with an ingress queue sized above the delivery-report packet threshold.
+// feedbackScheduler returns a scheduler with an ingress queue larger than the lane progress frame-count threshold.
 func feedbackScheduler(t *testing.T) (*packetqueue.Queue[Packet], *Scheduler) {
 	t.Helper()
 	ingress, err := packetqueue.NewWithClock[Packet](packetqueue.Limits{Packets: 2048, Bytes: 8 * 1024 * 1024}, func() time.Time { return time.UnixMicro(1000) })
@@ -186,7 +186,7 @@ func feedbackScheduler(t *testing.T) (*packetqueue.Queue[Packet], *Scheduler) {
 	return ingress, scheduler
 }
 
-// feedbackStore returns one transmission store whose packet capacity matches the delivery-report threshold.
+// feedbackStore returns a store that holds exactly the number of Data frames that triggers a lane progress report.
 func feedbackStore(t *testing.T) *TransmissionStore {
 	t.Helper()
 	return newTestStore(t, packetqueue.Limits{
@@ -237,8 +237,8 @@ func registerFeedbackLane(t *testing.T, ctx context.Context, scheduler *Schedule
 		Abandon:              func() {},
 		SendControl:          lane.SendControl,
 		ValidatePingProgress: lane.ValidatePingProgress,
-		SendDeliveryReport:   lane.SendDeliveryReport,
-		SendMeasurement:      lane.SendMeasurement,
+		SendLaneProgress:     lane.SendLaneProgress,
+		SendRTTCalibration:   lane.SendRTTCalibration,
 	})
 	if err != nil {
 		t.Fatal(err)

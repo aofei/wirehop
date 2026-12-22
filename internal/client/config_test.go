@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aofei/wirehop/internal/carrier"
 	"github.com/aofei/wirehop/internal/lanespec"
 	"github.com/aofei/wirehop/internal/monotime"
 	"github.com/aofei/wirehop/internal/packetqueue"
@@ -609,13 +608,13 @@ func TestPreparedWebSocketClosesOnAdmissionFailure(t *testing.T) {
 func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, failure string) {
 	t.Helper()
 	url := testLaneSpec(t, strings.ToLower(scheme)+"://relay.example/_wirehop").URL()
-	attempt := admissionAttempt{
-		laneID:      protocol.LaneID(1),
-		pathGroupID: protocol.PathGroupID(1),
-		generation:  1,
-		nonce:       protocol.Nonce{1},
-		unixSeconds: time.Now().Unix(),
-	}
+	attempt := admissionAttempt{hello: protocol.ClientHello{
+		UnixSeconds: time.Now().Unix(),
+		Nonce:       protocol.Nonce{1},
+		LaneID:      1,
+		Generation:  1,
+		PathGroupID: 1,
+	}}
 	clock := monotime.New()
 	instance := &Client{config: Config{
 		Target:           target.MustParse("127.0.0.1:51820"),
@@ -634,7 +633,7 @@ func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, f
 	var started chan error
 	switch failure {
 	case "InvalidHeaders":
-		attempt.unixSeconds = 0
+		attempt.hello.UnixSeconds = 0
 	case "CanceledBeforeDial":
 		cancel()
 	case "CanceledDuringHandshake":
@@ -669,6 +668,177 @@ func testPreparedWebSocketClosesOnAdmissionFailure(t *testing.T, mode, scheme, f
 	}
 	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("prepared connection read = %v, want EOF after admission failure", err)
+	}
+}
+
+// writeDeadlineResetConn fails the local deadline reset after the HTTP request has been sent.
+type writeDeadlineResetConn struct {
+	net.Conn
+}
+
+// SetWriteDeadline fails only when clearing the request deadline.
+func (c writeDeadlineResetConn) SetWriteDeadline(deadline time.Time) error {
+	if deadline.IsZero() {
+		return context.DeadlineExceeded
+	}
+	return c.Conn.SetWriteDeadline(deadline)
+}
+
+func TestClientAdmitWebSocket(t *testing.T) {
+	token := []byte("test-token")
+	session := creationResult{sessionID: protocol.SessionID{2}, sessionSecret: protocol.SessionSecret{3}}
+	for _, tt := range []struct {
+		name       string
+		join       bool
+		change     func(*protocol.ServerHello)
+		signingKey []byte
+		failReset  bool
+		wantErr    error
+	}{
+		{name: "Create"},
+		{name: "Join", join: true},
+		{name: "WriteDeadlineReset", failReset: true, wantErr: context.DeadlineExceeded},
+		{
+			name:       "CreateSignedWithSessionSecret",
+			signingKey: session.sessionSecret[:],
+			wantErr:    protocol.ErrAuthenticationFailed,
+		},
+		{
+			name:       "JoinSignedWithToken",
+			join:       true,
+			signingKey: token,
+			wantErr:    protocol.ErrAuthenticationFailed,
+		},
+		{
+			name:    "NonceMismatch",
+			change:  func(h *protocol.ServerHello) { h.RequestNonce[0]++ },
+			wantErr: ErrUnexpectedServerResponse,
+		},
+		{
+			name:    "WrongGroup",
+			join:    true,
+			change:  func(h *protocol.ServerHello) { h.PathGroupID++ },
+			wantErr: ErrUnexpectedServerResponse,
+		},
+		{
+			name:    "WrongSession",
+			join:    true,
+			change:  func(h *protocol.ServerHello) { h.SessionID[0]++ },
+			wantErr: ErrUnexpectedServerResponse,
+		},
+		{
+			name: "AcceptedInsteadOfCreated",
+			change: func(h *protocol.ServerHello) {
+				h.Result = protocol.ServerLaneAccepted
+				h.SessionSecret = protocol.SessionSecret{}
+			},
+			wantErr: ErrUnexpectedServerResponse,
+		},
+		{
+			name: "CreatedInsteadOfAccepted",
+			join: true,
+			change: func(h *protocol.ServerHello) {
+				h.Result = protocol.ServerSessionCreated
+				h.SessionSecret = session.sessionSecret
+			},
+			wantErr: ErrUnexpectedServerResponse,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clock := newAuthenticationClock(func() time.Time { return time.Unix(1000, 0) })
+			attempt := admissionAttempt{
+				hello: protocol.ClientHello{
+					UnixSeconds: clock.Unix(),
+					Nonce:       protocol.Nonce{1},
+					LaneID:      1,
+					Generation:  1,
+					PathGroupID: 1,
+				},
+				authenticationClock: clock,
+			}
+			response := protocol.ServerHello{
+				Result:            protocol.ServerSessionCreated,
+				RequestNonce:      attempt.hello.Nonce,
+				ServerUnixSeconds: 5000,
+				SessionID:         session.sessionID,
+				SessionSecret:     session.sessionSecret,
+				PathGroupID:       attempt.hello.PathGroupID,
+				ReceiveMicros:     1,
+				SendMicros:        1,
+			}
+			signingKey := token
+			if tt.join {
+				signingKey = session.sessionSecret[:]
+				response.Result = protocol.ServerLaneAccepted
+				response.SessionSecret = protocol.SessionSecret{}
+			}
+			if tt.change != nil {
+				tt.change(&response)
+			}
+			if tt.signingKey != nil {
+				signingKey = tt.signingKey
+			}
+			if err := protocol.SignServerHello(&response, signingKey); err != nil {
+				t.Fatal(err)
+			}
+			message, err := protocol.MarshalServerHello(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wsheader.Subprotocol}})
+				if err != nil {
+					return
+				}
+				defer ws.CloseNow()
+				ws.Write(ctx, websocket.MessageBinary, message)
+			}))
+			defer server.Close()
+			spec := testLaneSpec(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/_wirehop")
+			instance := &Client{config: Config{
+				Target:           target.MustParse("127.0.0.1:51820"),
+				Token:            token,
+				Clock:            monotime.New(),
+				Dialer:           &net.Dialer{},
+				Proxy:            func(*http.Request) (*neturl.URL, error) { return nil, nil },
+				HandshakeTimeout: time.Second,
+			}}
+			prepared, err := instance.prepareLane(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.failReset {
+				socket := prepared.(*preparedWebSocketConnection)
+				socket.Conn = writeDeadlineResetConn{socket.Conn}
+			}
+			var lane acceptedLane
+			var got creationResult
+			if tt.join {
+				lane, err = instance.openPreparedJoin(ctx, spec.URL(), attempt, session, prepared)
+			} else {
+				lane, got, err = instance.openPreparedCreation(ctx, spec.URL(), attempt, prepared)
+			}
+			if lane.connection != nil {
+				defer lane.connection.Close()
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("admission error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr != nil {
+				if tt.failReset && classifyLaneFailure(err) != failureRetry {
+					t.Fatalf("local deadline failure disabled the lane: %v", err)
+				}
+				if lane.connection != nil || got != (creationResult{}) || clock.Unix() != 1000 {
+					t.Fatal("failed admission published a lane, credentials, or clock sample")
+				}
+				return
+			}
+			if lane.connection == nil || !tt.join && got != session || clock.Unix() != 5000 {
+				t.Fatal("admission did not publish the expected lane, credentials, and clock sample")
+			}
+		})
 	}
 }
 
@@ -877,7 +1047,7 @@ func testDialWebSocketThroughSOCKS5Proxy(t *testing.T, proxyScheme string, secur
 	if got, want := <-requested, net.JoinHostPort("relay.example", port); got != want {
 		t.Fatalf("SOCKS5 target = %q, want %q", got, want)
 	}
-	if err := connection.(*carrier.WebSocketConn).Abort(); err != nil {
+	if err := connection.Abort(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-proxyDone; err != nil {

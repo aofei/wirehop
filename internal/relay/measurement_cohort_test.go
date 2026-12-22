@@ -38,9 +38,9 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 				server := newMeasurementFixture(t, false, 2)
 				server.preferred = 2
 				primary := server.lanes[2].registration
-				queue := primary.SendMeasurement
+				queue := primary.SendRTTCalibration
 				failed := false
-				primary.SendMeasurement = func(request MeasurementWrite) bool {
+				primary.SendRTTCalibration = func(request RTTCalibrationWrite) bool {
 					if !failed {
 						failed = true
 						return false
@@ -123,14 +123,14 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 					ready, rejected = rejected, ready
 				}
 				accept := func() {
-					client.receive(t, ready, protocol.Measurement{
-						Kind:     protocol.MeasurementReady,
+					client.receive(t, ready, protocol.RTTCalibration{
+						Kind:     protocol.RTTCalibrationReady,
 						ID:       begin.value.ID,
 						Accepted: true,
 					}, 2)
 				}
 				decline := func() {
-					client.receive(t, rejected, protocol.Measurement{Kind: protocol.MeasurementReady, ID: begin.value.ID}, 2)
+					client.receive(t, rejected, protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: begin.value.ID}, 2)
 				}
 				if tt.rejectedFirst {
 					decline()
@@ -146,11 +146,11 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 					client.acknowledge(t, 1)
 				}
 				probe := client.write(t, 100)
-				if probe.source != ready || probe.value.Kind != protocol.MeasurementProbe || len(client.writes) != 0 {
+				if probe.source != ready || probe.value.Kind != protocol.RTTCalibrationProbe || len(client.writes) != 0 {
 					t.Fatal("rejected carrier blocked or acquired the remaining target's probe")
 				}
-				client.receive(t, ready, protocol.Measurement{
-					Kind:          protocol.MeasurementReply,
+				client.receive(t, ready, protocol.RTTCalibration{
+					Kind:          protocol.RTTCalibrationReply,
 					ID:            begin.value.ID,
 					ReceiveMicros: 200,
 					ReplyMicros:   200,
@@ -182,21 +182,21 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			client.write(t, 100).deliver(t, server, 200)
 			server.apply(t)
 			hint := server.write(t, 250)
-			if hint.value.Kind != protocol.MeasurementRequest || len(server.writes) != 0 {
+			if hint.value.Kind != protocol.RTTCalibrationRequest || len(server.writes) != 0 {
 				t.Fatal("session readiness preceded client enrollment of the server primary")
 			}
 			hint.deliver(t, client, 400)
 			begin := client.write(t, 500)
-			if begin.value.Kind != protocol.MeasurementBegin || begin.source != hint.source {
+			if begin.value.Kind != protocol.RTTCalibrationBegin || begin.source != hint.source {
 				t.Fatal("primary enrollment did not precede its own probe")
 			}
-			early := protocol.Measurement{
-				Kind:        protocol.MeasurementProbe,
+			early := protocol.RTTCalibration{
+				Kind:        protocol.RTTCalibrationProbe,
 				ID:          begin.value.ID,
 				ProbeMicros: 550,
 				HoldMicros:  1000,
 			}
-			if err := server.scheduler.ObserveMeasurement(begin.source, early, 550); err != ErrUnexpectedFrame {
+			if err := server.scheduler.ObserveRTTCalibration(begin.source, early, 550); err != ErrUnexpectedFrame {
 				t.Fatalf("primary Probe before its Begin returned %v, want protocol error", err)
 			}
 			begin.deliver(t, server, 600)
@@ -468,7 +468,7 @@ func testMeasurementConcurrentPrimaries(t *testing.T, drainDelay time.Duration) 
 		server.apply(t)
 		other := protocol.LaneGeneration{LaneID: 2, Generation: 1}
 		hint := server.write(t, nowMicros())
-		if hint.value.Kind != protocol.MeasurementRequest || hint.source != other {
+		if hint.value.Kind != protocol.RTTCalibrationRequest || hint.source != other {
 			t.Fatal("active opposite primary did not join the shared measurement")
 		}
 		time.Sleep(600 * time.Millisecond)

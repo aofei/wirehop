@@ -32,7 +32,7 @@ func TestSchedulerRouteReportAlternateFallbacks(t *testing.T) {
 			for id := byte(1); id <= 5; id++ {
 				lane := schedulerLane(t, id, id, uint64(id)*1000, 1_000_000)
 				laneID := lane.registration.LaneID
-				lane.registration.SendDeliveryReport = func(_ protocol.DeliveryReport, _ time.Time, onSent func()) bool {
+				lane.registration.SendLaneProgress = func(_ protocol.LaneProgress, _ time.Time, onSent func()) bool {
 					attempted = append(attempted, laneID)
 					if slices.Contains(tt.reject, laneID) {
 						return false
@@ -53,7 +53,7 @@ func TestSchedulerRouteReportAlternateFallbacks(t *testing.T) {
 			completed := 0
 			sent := false
 			var scheduler Scheduler
-			scheduler.routeReport(lanes, protocol.DeliveryReport{LaneID: 4, Generation: 1}, time.Now(), func(ok bool) {
+			scheduler.routeReport(lanes, protocol.LaneProgress{LaneID: 4, Generation: 1}, time.Now(), func(ok bool) {
 				completed++
 				sent = ok
 			})

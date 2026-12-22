@@ -20,7 +20,7 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
-func TestSchedulerObserveLaneAbandon(t *testing.T) {
+func TestSchedulerObserveAbandonLane(t *testing.T) {
 	ingress, scheduler := feedbackScheduler(t)
 	defer ingress.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -55,7 +55,7 @@ func TestSchedulerObserveLaneAbandon(t *testing.T) {
 		{2, 1},
 		{1, 1},
 	} {
-		frame, err := protocol.MarshalLaneAbandon(protocol.LaneGeneration{LaneID: 2, Generation: step.generation})
+		frame, err := protocol.MarshalAbandonLane(protocol.LaneGeneration{LaneID: 2, Generation: step.generation})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestSchedulerObserveLaneAbandon(t *testing.T) {
 }
 
 func TestSchedulerCloseSession(t *testing.T) {
-	frame, err := protocol.MarshalSessionClose(protocol.CloseClientShutdown)
+	frame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,9 +194,9 @@ func TestSchedulerCloseSession(t *testing.T) {
 			lane := schedulerLane(t, 1, 1, 1, 1_000_000)
 			var complete func()
 			lane.registration.SendControl = func(frame protocol.Frame, callback func()) bool {
-				reason, err := protocol.ParseSessionClose(frame)
+				reason, err := protocol.ParseCloseSession(frame)
 				if err != nil || reason != protocol.CloseClientShutdown {
-					t.Fatalf("session close = %v, %v", reason, err)
+					t.Fatalf("ParseCloseSession() = %v, %v", reason, err)
 				}
 				complete = callback
 				return true
@@ -787,7 +787,7 @@ func TestSchedulerPreemptsHeldTransport(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := scheduler.ObserveDeliveryReport(ctx, source, protocol.DeliveryReport{
+		if err := scheduler.ObserveLaneProgress(ctx, source, protocol.LaneProgress{
 			LaneID:     registration.LaneID,
 			Generation: registration.Generation,
 			DataFrames: 1,
@@ -799,7 +799,7 @@ func TestSchedulerPreemptsHeldTransport(t *testing.T) {
 		if control.PacketID != 1 || wgpacket.Classify(control.Payload) != wgpacket.HandshakeInitiation {
 			t.Fatalf("first scheduled packet = %+v, want control PacketID 1", control)
 		}
-		if err := scheduler.ObserveDeliveryReport(ctx, source, protocol.DeliveryReport{
+		if err := scheduler.ObserveLaneProgress(ctx, source, protocol.LaneProgress{
 			LaneID:     registration.LaneID,
 			Generation: registration.Generation,
 			DataFrames: 2,
@@ -931,7 +931,7 @@ func TestSchedulerCommitsPacketIDAfterAdmission(t *testing.T) {
 	}
 }
 
-func TestSchedulerDeliveryReportValidation(t *testing.T) {
+func TestSchedulerLaneProgressValidation(t *testing.T) {
 	ingress, err := packetqueue.New[Packet](packetqueue.Limits{Packets: 1, Bytes: 1024})
 	if err != nil {
 		t.Fatal(err)
@@ -971,12 +971,12 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 		t.Fatalf("takeBatch() = %d, %v", count, err)
 	}
 	releaseDatagrams(ownership[:count])
-	report := protocol.DeliveryReport{
+	report := protocol.LaneProgress{
 		LaneID:     registration.LaneID,
 		Generation: registration.Generation,
 		DataFrames: 1,
 	}
-	if err := scheduler.ObserveDeliveryReport(ctx, source, report, 1000, make(chan error, 1)); err != nil {
+	if err := scheduler.ObserveLaneProgress(ctx, source, report, 1000, make(chan error, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if packets, _ := store.backlog(); packets != 1 {
@@ -984,15 +984,15 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 	}
 
 	report.DataFrames = 3
-	if err := scheduler.ObserveDeliveryReport(ctx, source, report, 2000, make(chan error, 1)); !errors.Is(err, ErrInvalidDeliveryReport) {
-		t.Fatalf("invalid report error = %v, want %v", err, ErrInvalidDeliveryReport)
+	if err := scheduler.ObserveLaneProgress(ctx, source, report, 2000, make(chan error, 1)); !errors.Is(err, ErrInvalidLaneProgress) {
+		t.Fatalf("invalid report error = %v, want %v", err, ErrInvalidLaneProgress)
 	}
 	if packets, _ := store.backlog(); packets != 1 {
 		t.Fatalf("invalid report changed backlog to %d packets", packets)
 	}
 
 	report.DataFrames = 2
-	if err := scheduler.ObserveDeliveryReport(ctx, source, report, 3000, make(chan error, 1)); err != nil {
+	if err := scheduler.ObserveLaneProgress(ctx, source, report, 3000, make(chan error, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if packets, bytes := store.backlog(); packets != 0 || bytes != 0 {
@@ -1000,11 +1000,11 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 	}
 
 	report.PingID = 1
-	if err := scheduler.ObserveDeliveryReport(ctx, source, report, 5000, make(chan error, 1)); err != nil {
+	if err := scheduler.ObserveLaneProgress(ctx, source, report, 5000, make(chan error, 1)); err != nil {
 		t.Fatal(err)
 	}
 	report.PingID = 2
-	if err := scheduler.ObserveDeliveryReport(ctx, source, report, 6000, make(chan error, 1)); !errors.Is(err, ErrInvalidDeliveryReport) {
+	if err := scheduler.ObserveLaneProgress(ctx, source, report, 6000, make(chan error, 1)); !errors.Is(err, ErrInvalidLaneProgress) {
 		t.Fatalf("unexposed ping report error = %v", err)
 	}
 
@@ -1014,7 +1014,7 @@ func TestSchedulerDeliveryReportValidation(t *testing.T) {
 	}
 }
 
-func TestSchedulerDeliveryReportUsesFeedbackCarrierDelay(t *testing.T) {
+func TestSchedulerLaneProgressUsesFeedbackCarrierDelay(t *testing.T) {
 	for _, test := range []struct {
 		name              string
 		unknownSource     bool
@@ -1059,7 +1059,7 @@ func TestSchedulerDeliveryReportUsesFeedbackCarrierDelay(t *testing.T) {
 				t.Fatal(err)
 			}
 			takeOneTransmission(t, store)
-			report := protocol.DeliveryReport{
+			report := protocol.LaneProgress{
 				LaneID:     target.registration.LaneID,
 				Generation: 1,
 				DataFrames: 1,
@@ -1088,8 +1088,8 @@ func TestSchedulerDeliveryReportUsesFeedbackCarrierDelay(t *testing.T) {
 			scheduler.applyEvent(lanes, &preferred, event, time.Now(), false)
 			err := <-result
 			if test.invalidReport {
-				if !errors.Is(err, ErrInvalidDeliveryReport) {
-					t.Fatalf("report error = %v, want %v", err, ErrInvalidDeliveryReport)
+				if !errors.Is(err, ErrInvalidLaneProgress) {
+					t.Fatalf("report error = %v, want %v", err, ErrInvalidLaneProgress)
 				}
 			} else if err != nil {
 				t.Fatal(err)
@@ -1293,7 +1293,7 @@ func TestSchedulerApplyEventIgnoresRepeatedFeedback(t *testing.T) {
 				kind:       schedulerReport,
 				laneID:     fast.registration.LaneID,
 				generation: 1,
-				report: protocol.DeliveryReport{
+				report: protocol.LaneProgress{
 					LaneID:     target.registration.LaneID,
 					Generation: 1,
 					DataFrames: 2,
@@ -1358,14 +1358,14 @@ func TestScheduledLaneApplyReport(t *testing.T) {
 		{name: "AdvanceData", dataFrames: 2, pingID: 1, progressed: true},
 		{name: "AdvancePing", dataFrames: 1, pingID: 2, progressed: true},
 		{name: "AdvanceBoth", dataFrames: 2, pingID: 2, progressed: true},
-		{name: "AdvanceDataStalePing", dataFrames: 2, err: ErrInvalidDeliveryReport},
-		{name: "StaleDataAdvancePing", pingID: 2, err: ErrInvalidDeliveryReport},
+		{name: "AdvanceDataStalePing", dataFrames: 2, err: ErrInvalidLaneProgress},
+		{name: "StaleDataAdvancePing", pingID: 2, err: ErrInvalidLaneProgress},
 		{
 			name:           "InvalidPrefixCount",
 			dataFrames:     2,
 			pingID:         1,
 			invalidPackets: true,
-			err:            ErrInvalidDeliveryReport,
+			err:            ErrInvalidLaneProgress,
 		},
 		{name: "ClosedStore", dataFrames: 2, pingID: 2, closedStore: true},
 	} {
@@ -1382,7 +1382,7 @@ func TestScheduledLaneApplyReport(t *testing.T) {
 				takeOneTransmission(t, store)
 				prefixBytes[index] = prefixBytes[index-1] + uint64(transmission.size)
 			}
-			report := protocol.DeliveryReport{DataFrames: 1, PingID: 1}
+			report := protocol.LaneProgress{DataFrames: 1, PingID: 1}
 			if progressed, err := lane.applyReport(report, 2000, time.Unix(2, 0)); err != nil || !progressed {
 				t.Fatalf("initial report = %t, %v", progressed, err)
 			}
@@ -1424,21 +1424,21 @@ func TestScheduledLaneReportIgnoresStaleCounters(t *testing.T) {
 	lane := schedulerLane(t, 1, 1, 1000, 1_000_000)
 	lane.lastDataFrames = 2
 	lane.lastPingID = 1
-	if _, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 1}, 2000, time.Unix(2, 0)); err != nil {
+	if _, err := lane.applyReport(protocol.LaneProgress{DataFrames: 1}, 2000, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if lane.lastDataFrames != 2 || lane.lastPingID != 1 {
 		t.Fatal("stale report changed cumulative state")
 	}
 	lane.registration.Store.deliveredMicros = 1000
-	if _, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 2, PingID: 1}, 9000, time.Unix(9, 0)); err != nil {
+	if _, err := lane.applyReport(protocol.LaneProgress{DataFrames: 2, PingID: 1}, 9000, time.Unix(9, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if lane.registration.Store.deliveredMicros != 1000 {
 		t.Fatal("duplicate report changed the sample baseline")
 	}
-	for _, report := range []protocol.DeliveryReport{{DataFrames: 1, PingID: 2}, {DataFrames: 3}} {
-		if _, err := lane.applyReport(report, 3000, time.Unix(3, 0)); !errors.Is(err, ErrInvalidDeliveryReport) {
+	for _, report := range []protocol.LaneProgress{{DataFrames: 1, PingID: 2}, {DataFrames: 3}} {
+		if _, err := lane.applyReport(report, 3000, time.Unix(3, 0)); !errors.Is(err, ErrInvalidLaneProgress) {
 			t.Fatal(err)
 		}
 	}
@@ -1462,7 +1462,7 @@ func TestScheduledLaneDeliveryRateRejectsCompressedFeedback(t *testing.T) {
 		now = now.Add(100 * time.Millisecond)
 	}
 	for packetID := uint64(1); packetID <= 2; packetID++ {
-		report := protocol.DeliveryReport{
+		report := protocol.LaneProgress{
 			LaneID:     lane.registration.LaneID,
 			Generation: lane.registration.Generation,
 			DataFrames: packetID,
@@ -1533,7 +1533,7 @@ func TestScheduledLaneDeliveryRateUsesPressureBeforeAcknowledgement(t *testing.T
 		t.Fatalf("takeBatch() = %d, %v", count, err)
 	}
 	releaseDatagrams(ownership[:count])
-	report := protocol.DeliveryReport{
+	report := protocol.LaneProgress{
 		LaneID:     lane.registration.LaneID,
 		Generation: lane.registration.Generation,
 		DataFrames: transmissionCount,
@@ -1981,7 +1981,7 @@ func TestSchedulerRetainsExpiredSentPrefixUntilReport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := source.applyReport(protocol.DeliveryReport{
+			if _, err := source.applyReport(protocol.LaneProgress{
 				LaneID:     source.registration.LaneID,
 				Generation: 1,
 				DataFrames: 1,
@@ -2037,7 +2037,7 @@ func TestSchedulerReportsOverDegradedLanes(t *testing.T) {
 				lanes[other.registration.LaneID] = other
 			}
 			completed := 0
-			scheduler.routeReport(lanes, protocol.DeliveryReport{
+			scheduler.routeReport(lanes, protocol.LaneProgress{
 				LaneID:     source.registration.LaneID,
 				Generation: 1,
 				DataFrames: 1,
@@ -2084,7 +2084,7 @@ func TestSchedulerDoesNotCountIdleTimeAsProgressStall(t *testing.T) {
 		if source.degraded {
 			t.Fatal("fresh burst was degraded before one report could return")
 		}
-		if _, err := source.applyReport(protocol.DeliveryReport{
+		if _, err := source.applyReport(protocol.LaneProgress{
 			LaneID:     source.registration.LaneID,
 			Generation: 1,
 			DataFrames: uint64((burst + 1) * 2),
@@ -2243,7 +2243,7 @@ func TestSchedulerDuplicatesReportAcrossLanes(t *testing.T) {
 	scheduler.routeReport(map[protocol.LaneID]*scheduledLane{
 		first.registration.LaneID:  first,
 		second.registration.LaneID: second,
-	}, protocol.DeliveryReport{
+	}, protocol.LaneProgress{
 		LaneID:     first.registration.LaneID,
 		Generation: 1,
 	}, time.Now(), func(sent bool) {
@@ -2274,14 +2274,14 @@ func TestSchedulerRejectsUnroutableReport(t *testing.T) {
 			for index := range tt.lanes {
 				lane := schedulerLane(t, byte(index+1), byte(index+1), 1, 1_000_000)
 				lane.abandoning = tt.abandoning
-				lane.registration.SendDeliveryReport = func(protocol.DeliveryReport, time.Time, func()) bool {
+				lane.registration.SendLaneProgress = func(protocol.LaneProgress, time.Time, func()) bool {
 					writes++
 					return false
 				}
 				lanes[lane.registration.LaneID] = lane
 			}
 			completed := 0
-			scheduler.routeReport(lanes, protocol.DeliveryReport{LaneID: 1, Generation: 1}, time.Now(), func(sent bool) {
+			scheduler.routeReport(lanes, protocol.LaneProgress{LaneID: 1, Generation: 1}, time.Now(), func(sent bool) {
 				if sent {
 					t.Error("unroutable report completed as sent")
 				}
@@ -2375,8 +2375,8 @@ func schedulerLaneWithLimits(t *testing.T, id, group byte, rtt, rate uint64,
 		rttObserved:    true,
 	}
 	store.setDeliveryWindows(lane.deliveryWindows())
-	lane.registration.SendDeliveryReport = func(report protocol.DeliveryReport, _ time.Time, sent func()) bool {
-		frame, err := protocol.MarshalDeliveryReport(report)
+	lane.registration.SendLaneProgress = func(report protocol.LaneProgress, _ time.Time, sent func()) bool {
+		frame, err := protocol.MarshalLaneProgress(report)
 		return err == nil && lane.registration.SendControl(frame, sent)
 	}
 	return lane
@@ -2391,8 +2391,8 @@ func schedulerRegistration(id, group byte, store *TransmissionStore) LaneRegistr
 		Abandon:              func() {},
 		SendControl:          func(protocol.Frame, func()) bool { return true },
 		ValidatePingProgress: func(uint64) bool { return true },
-		SendDeliveryReport:   func(protocol.DeliveryReport, time.Time, func()) bool { return true },
-		SendMeasurement:      func(MeasurementWrite) bool { return true },
+		SendLaneProgress:     func(protocol.LaneProgress, time.Time, func()) bool { return true },
+		SendRTTCalibration:   func(RTTCalibrationWrite) bool { return true },
 	}
 }
 
@@ -2562,15 +2562,15 @@ func TestSchedulerScheduleVariableFrameSize(t *testing.T) {
 	}
 }
 
-func TestSchedulerObserveDeliveryReport(t *testing.T) {
+func TestSchedulerObserveLaneProgress(t *testing.T) {
 	t.Run("ReusableResult", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			scheduler := &Scheduler{events: make(chan schedulerEvent, 1)}
 			result := make(chan error, 1)
 			source := protocol.LaneGeneration{LaneID: 1, Generation: 2}
-			report := protocol.DeliveryReport{LaneID: 3, Generation: 4}
+			report := protocol.LaneProgress{LaneID: 3, Generation: 4}
 			go func() {
-				for _, err := range []error{nil, ErrInvalidDeliveryReport, nil} {
+				for _, err := range []error{nil, ErrInvalidLaneProgress, nil} {
 					event := <-scheduler.events
 					if event.kind != schedulerReport || event.laneID != source.LaneID || event.generation != source.Generation ||
 						event.report != report || event.receiveMicros != 123 || event.result != result {
@@ -2579,9 +2579,9 @@ func TestSchedulerObserveDeliveryReport(t *testing.T) {
 					event.result <- err
 				}
 			}()
-			for _, want := range []error{nil, ErrInvalidDeliveryReport, nil} {
-				if err := scheduler.ObserveDeliveryReport(t.Context(), source, report, 123, result); !errors.Is(err, want) {
-					t.Fatalf("ObserveDeliveryReport() = %v, want %v", err, want)
+			for _, want := range []error{nil, ErrInvalidLaneProgress, nil} {
+				if err := scheduler.ObserveLaneProgress(t.Context(), source, report, 123, result); !errors.Is(err, want) {
+					t.Fatalf("ObserveLaneProgress() = %v, want %v", err, want)
 				}
 			}
 		})
@@ -2594,8 +2594,8 @@ func TestSchedulerObserveDeliveryReport(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() {
-				done <- scheduler.ObserveDeliveryReport(ctx, protocol.LaneGeneration{LaneID: 1, Generation: 1},
-					protocol.DeliveryReport{LaneID: 1, Generation: 1}, 123, oldResult)
+				done <- scheduler.ObserveLaneProgress(ctx, protocol.LaneGeneration{LaneID: 1, Generation: 1},
+					protocol.LaneProgress{LaneID: 1, Generation: 1}, 123, oldResult)
 			}()
 			synctest.Wait()
 			event := <-scheduler.events
@@ -2611,10 +2611,10 @@ func TestSchedulerObserveDeliveryReport(t *testing.T) {
 			newResult := make(chan error, 1)
 			go func() {
 				event := <-scheduler.events
-				event.result <- ErrInvalidDeliveryReport
+				event.result <- ErrInvalidLaneProgress
 			}()
-			if err := scheduler.ObserveDeliveryReport(t.Context(), protocol.LaneGeneration{LaneID: 1, Generation: 2},
-				protocol.DeliveryReport{LaneID: 1, Generation: 2}, 456, newResult); !errors.Is(err, ErrInvalidDeliveryReport) {
+			if err := scheduler.ObserveLaneProgress(t.Context(), protocol.LaneGeneration{LaneID: 1, Generation: 2},
+				protocol.LaneProgress{LaneID: 1, Generation: 2}, 456, newResult); !errors.Is(err, ErrInvalidLaneProgress) {
 				t.Fatalf("replacement reader received %v", err)
 			}
 		})
@@ -2626,7 +2626,7 @@ func TestSchedulerObserveDeliveryReport(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			result := make(chan error, 1)
-			if err := scheduler.ObserveDeliveryReport(ctx, protocol.LaneGeneration{}, protocol.DeliveryReport{}, 123, result); !errors.Is(err, context.Canceled) {
+			if err := scheduler.ObserveLaneProgress(ctx, protocol.LaneGeneration{}, protocol.LaneProgress{}, 123, result); !errors.Is(err, context.Canceled) {
 				t.Fatalf("canceled report = %v", err)
 			}
 			if len(result) != 0 {

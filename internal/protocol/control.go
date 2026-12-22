@@ -10,118 +10,6 @@ var (
 	ErrInvalidControlFrame = errors.New("invalid control frame")
 )
 
-// SessionCreated carries session credentials and clock-bootstrap timestamps.
-type SessionCreated struct {
-	SessionID     SessionID
-	SessionSecret SessionSecret
-	PathGroupID   PathGroupID
-	ReceiveMicros uint64
-	SendMicros    uint64
-}
-
-// MarshalSessionCreated returns a session-created control frame.
-func MarshalSessionCreated(created SessionCreated) (Frame, error) {
-	if created.SessionID.IsZero() || created.SessionSecret == (SessionSecret{}) || created.PathGroupID.IsZero() ||
-		created.ReceiveMicros > created.SendMicros {
-		return Frame{}, ErrInvalidControlFrame
-	}
-	payload := integerPayload(48, uint64(created.PathGroupID), created.ReceiveMicros, created.SendMicros)
-	copy(payload[:16], created.SessionID[:])
-	copy(payload[16:48], created.SessionSecret[:])
-	return Frame{Type: FrameSessionCreated, Payload: payload}, nil
-}
-
-// ParseSessionCreated parses a session-created control frame.
-func ParseSessionCreated(frame Frame) (SessionCreated, error) {
-	if frame.Type != FrameSessionCreated || len(frame.Payload) < 48 {
-		return SessionCreated{}, ErrInvalidControlFrame
-	}
-	var created SessionCreated
-	copy(created.SessionID[:], frame.Payload[:16])
-	copy(created.SessionSecret[:], frame.Payload[16:48])
-	remaining, err := parseIntegers(frame.Payload[48:], (*uint64)(&created.PathGroupID), &created.ReceiveMicros, &created.SendMicros)
-	if err != nil || len(remaining) != 0 {
-		return SessionCreated{}, ErrInvalidControlFrame
-	}
-	if created.SessionID.IsZero() || created.SessionSecret == (SessionSecret{}) || created.PathGroupID.IsZero() ||
-		created.ReceiveMicros > created.SendMicros {
-		return SessionCreated{}, ErrInvalidControlFrame
-	}
-	return created, nil
-}
-
-// LaneAccepted carries the effective path group and clock-bootstrap timestamps for a joined lane.
-type LaneAccepted struct {
-	SessionID     SessionID
-	PathGroupID   PathGroupID
-	ReceiveMicros uint64
-	SendMicros    uint64
-}
-
-// MarshalLaneAccepted returns a lane-accepted control frame.
-func MarshalLaneAccepted(accepted LaneAccepted) (Frame, error) {
-	if accepted.SessionID.IsZero() || accepted.PathGroupID.IsZero() || accepted.ReceiveMicros > accepted.SendMicros {
-		return Frame{}, ErrInvalidControlFrame
-	}
-	payload := integerPayload(16, uint64(accepted.PathGroupID), accepted.ReceiveMicros, accepted.SendMicros)
-	copy(payload[:16], accepted.SessionID[:])
-	return Frame{Type: FrameLaneAccepted, Payload: payload}, nil
-}
-
-// ParseLaneAccepted parses a lane-accepted control frame.
-func ParseLaneAccepted(frame Frame) (LaneAccepted, error) {
-	if frame.Type != FrameLaneAccepted || len(frame.Payload) < 16 {
-		return LaneAccepted{}, ErrInvalidControlFrame
-	}
-	var accepted LaneAccepted
-	copy(accepted.SessionID[:], frame.Payload[:16])
-	remaining, err := parseIntegers(frame.Payload[16:], (*uint64)(&accepted.PathGroupID), &accepted.ReceiveMicros, &accepted.SendMicros)
-	if err != nil || len(remaining) != 0 {
-		return LaneAccepted{}, ErrInvalidControlFrame
-	}
-	if accepted.SessionID.IsZero() || accepted.PathGroupID.IsZero() || accepted.ReceiveMicros > accepted.SendMicros {
-		return LaneAccepted{}, ErrInvalidControlFrame
-	}
-	return accepted, nil
-}
-
-// DeliveryReport reports cumulative parsing progress for one lane generation and direction.
-type DeliveryReport struct {
-	LaneID     LaneID
-	Generation uint64
-
-	// DataFrames counts parsed Data frames, including capacity probes.
-	DataFrames uint64
-
-	// PingID is the latest parsed Ping ID on the reported generation.
-	PingID uint64
-
-	// DelayMicros is the time from the newest reported parse progress to report construction by the carrier writer.
-	DelayMicros uint64
-}
-
-// MarshalDeliveryReport returns a cumulative delivery report frame.
-func MarshalDeliveryReport(report DeliveryReport) (Frame, error) {
-	if report.LaneID.IsZero() || report.Generation == 0 {
-		return Frame{}, ErrInvalidControlFrame
-	}
-	payload := integerPayload(0, uint64(report.LaneID), report.Generation, report.DataFrames, report.PingID, report.DelayMicros)
-	return Frame{Type: FrameDeliveryReport, Payload: payload}, nil
-}
-
-// ParseDeliveryReport parses a cumulative delivery report frame.
-func ParseDeliveryReport(frame Frame) (DeliveryReport, error) {
-	if frame.Type != FrameDeliveryReport {
-		return DeliveryReport{}, ErrInvalidControlFrame
-	}
-	var report DeliveryReport
-	remaining, err := parseIntegers(frame.Payload, (*uint64)(&report.LaneID), &report.Generation, &report.DataFrames, &report.PingID, &report.DelayMicros)
-	if err != nil || len(remaining) != 0 || report.LaneID.IsZero() || report.Generation == 0 {
-		return DeliveryReport{}, ErrInvalidControlFrame
-	}
-	return report, nil
-}
-
 // ClockSync carries the client's timestamps for the lane's admission exchange.
 type ClockSync struct {
 	ClientSendMicros    uint64
@@ -133,7 +21,7 @@ func MarshalClockSync(sync ClockSync) (Frame, error) {
 	if sync.ClientReceiveMicros < sync.ClientSendMicros {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	payload := integerPayload(0, sync.ClientSendMicros, sync.ClientReceiveMicros)
+	payload := integerPayload(sync.ClientSendMicros, sync.ClientReceiveMicros)
 	return Frame{Type: FrameClockSync, Payload: payload}, nil
 }
 
@@ -150,6 +38,43 @@ func ParseClockSync(frame Frame) (ClockSync, error) {
 	return sync, nil
 }
 
+// LaneProgress reports cumulative parsing progress for one lane generation and direction.
+type LaneProgress struct {
+	LaneID     LaneID
+	Generation uint64
+
+	// DataFrames counts parsed Data frames, including capacity probes.
+	DataFrames uint64
+
+	// PingID is the latest parsed Ping ID on the reported generation.
+	PingID uint64
+
+	// DelayMicros is the time from the newest reported parse progress to report construction by the carrier writer.
+	DelayMicros uint64
+}
+
+// MarshalLaneProgress returns a cumulative lane progress report frame.
+func MarshalLaneProgress(report LaneProgress) (Frame, error) {
+	if report.LaneID.IsZero() || report.Generation == 0 {
+		return Frame{}, ErrInvalidControlFrame
+	}
+	payload := integerPayload(uint64(report.LaneID), report.Generation, report.DataFrames, report.PingID, report.DelayMicros)
+	return Frame{Type: FrameLaneProgress, Payload: payload}, nil
+}
+
+// ParseLaneProgress parses a cumulative lane progress report frame.
+func ParseLaneProgress(frame Frame) (LaneProgress, error) {
+	if frame.Type != FrameLaneProgress {
+		return LaneProgress{}, ErrInvalidControlFrame
+	}
+	var report LaneProgress
+	remaining, err := parseIntegers(frame.Payload, (*uint64)(&report.LaneID), &report.Generation, &report.DataFrames, &report.PingID, &report.DelayMicros)
+	if err != nil || len(remaining) != 0 || report.LaneID.IsZero() || report.Generation == 0 {
+		return LaneProgress{}, ErrInvalidControlFrame
+	}
+	return report, nil
+}
+
 // TimingPing requests one lane-local timing observation.
 type TimingPing struct {
 	ID uint64
@@ -160,7 +85,7 @@ func MarshalTimingPing(ping TimingPing) (Frame, error) {
 	if ping.ID == 0 {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	payload := integerPayload(0, ping.ID)
+	payload := integerPayload(ping.ID)
 	return Frame{Type: FramePing, Payload: payload}, nil
 }
 
@@ -192,7 +117,7 @@ func MarshalTimingPong(pong TimingPong) (Frame, error) {
 	if pong.ID == 0 || pong.ReceiveMicros > pong.SendMicros {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	payload := integerPayload(0, pong.ID, pong.ReceiveMicros, pong.SendMicros)
+	payload := integerPayload(pong.ID, pong.ReceiveMicros, pong.SendMicros)
 	return Frame{Type: FramePong, Payload: payload}, nil
 }
 
@@ -218,18 +143,18 @@ type LaneGeneration struct {
 	Generation uint64
 }
 
-// MarshalLaneAbandon returns a generation-specific lane-abandon frame.
-func MarshalLaneAbandon(lane LaneGeneration) (Frame, error) {
+// MarshalAbandonLane returns a generation-specific AbandonLane frame.
+func MarshalAbandonLane(lane LaneGeneration) (Frame, error) {
 	if lane.LaneID.IsZero() || lane.Generation == 0 {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	payload := integerPayload(0, uint64(lane.LaneID), lane.Generation)
-	return Frame{Type: FrameLaneAbandon, Payload: payload}, nil
+	payload := integerPayload(uint64(lane.LaneID), lane.Generation)
+	return Frame{Type: FrameAbandonLane, Payload: payload}, nil
 }
 
-// ParseLaneAbandon parses a generation-specific lane-abandon frame.
-func ParseLaneAbandon(frame Frame) (LaneGeneration, error) {
-	if frame.Type != FrameLaneAbandon {
+// ParseAbandonLane parses a generation-specific AbandonLane frame.
+func ParseAbandonLane(frame Frame) (LaneGeneration, error) {
+	if frame.Type != FrameAbandonLane {
 		return LaneGeneration{}, ErrInvalidControlFrame
 	}
 	var lane LaneGeneration
@@ -243,7 +168,7 @@ func ParseLaneAbandon(frame Frame) (LaneGeneration, error) {
 	return lane, nil
 }
 
-// CloseReason identifies an intentional session-close cause.
+// CloseReason identifies why the client sends CloseSession.
 type CloseReason uint8
 
 const (
@@ -256,17 +181,17 @@ func (r CloseReason) Valid() bool {
 	return r == CloseClientShutdown
 }
 
-// MarshalSessionClose returns an explicit session-close control frame.
-func MarshalSessionClose(reason CloseReason) (Frame, error) {
+// MarshalCloseSession returns an explicit CloseSession frame.
+func MarshalCloseSession(reason CloseReason) (Frame, error) {
 	if !reason.Valid() {
 		return Frame{}, ErrInvalidControlFrame
 	}
-	return Frame{Type: FrameSessionClose, Payload: []byte{byte(reason)}}, nil
+	return Frame{Type: FrameCloseSession, Payload: []byte{byte(reason)}}, nil
 }
 
-// ParseSessionClose parses an explicit session-close control frame.
-func ParseSessionClose(frame Frame) (CloseReason, error) {
-	if frame.Type != FrameSessionClose || len(frame.Payload) != 1 {
+// ParseCloseSession parses an explicit CloseSession frame.
+func ParseCloseSession(frame Frame) (CloseReason, error) {
+	if frame.Type != FrameCloseSession || len(frame.Payload) != 1 {
 		return 0, ErrInvalidControlFrame
 	}
 	reason := CloseReason(frame.Payload[0])

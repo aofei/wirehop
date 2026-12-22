@@ -25,7 +25,7 @@ func TestDataCapacityProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	size, err := DataFrameSize(data)
-	if err != nil || size != len(encoded)-2 || size != 4096 || !bytes.Equal(encoded[2:6], []byte{0xd3, 0xff, 1, 0}) {
+	if err != nil || size != len(encoded)-2 || size != 4096 || !bytes.Equal(encoded[2:6], []byte{0xd2, 0xff, 1, 0}) {
 		t.Fatalf("probe size = %d, %v, encoded %d", size, err, len(encoded)-2)
 	}
 	parsedFrame, err := ReadFrame(bytes.NewReader(encoded[2:]))

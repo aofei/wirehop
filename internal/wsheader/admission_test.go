@@ -272,7 +272,30 @@ func TestParse(t *testing.T) {
 		})
 	}
 
+	const authorizationPrefix = Scheme + " "
 	valid := headers.Get("Authorization")
+	token := strings.TrimPrefix(valid, authorizationPrefix)
+	for _, tt := range []struct {
+		name   string
+		prefix string
+	}{
+		{name: "LowercaseScheme", prefix: "wirehop-hmac "},
+		{name: "MultipleSpaces", prefix: "WireHop-HMAC   "},
+		{name: "MixedCase", prefix: "WIREhop-Hmac  "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/_wirehop"}, Header: headers.Clone()}
+			request.Header.Set("Authorization", tt.prefix+token)
+			hello, err := Parse(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Verify(request, hello, []byte("token")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 	last := strings.IndexByte(alphabet, valid[len(valid)-1])
 	if last < 0 || last%4 != 0 {
@@ -285,7 +308,10 @@ func TestParse(t *testing.T) {
 		{name: "Empty"},
 		{name: "Scheme", value: "Bearer token"},
 		{name: "EmptyHello", value: authorizationPrefix},
-		{name: "ExtraSpace", value: authorizationPrefix + " " + strings.TrimPrefix(valid, authorizationPrefix)},
+		{name: "MissingSpace", value: Scheme + token},
+		{name: "Tab", value: Scheme + "\t" + token},
+		{name: "EmbeddedSpace", value: valid[:32] + " " + valid[32:]},
+		{name: "TrailingSpace", value: valid + " "},
 		{name: "Padding", value: valid + "="},
 		{name: "CarriageReturn", value: valid[:32] + "\r" + valid[32:]},
 		{name: "LineFeed", value: valid[:32] + "\n" + valid[32:]},
@@ -336,8 +362,9 @@ func FuzzParseAdmission(f *testing.F) {
 		if err != nil || len(encoded) > protocol.MaxClientHelloSize {
 			t.Fatalf("accepted hello cannot be bounded and re-encoded: %v", err)
 		}
-		if value != authorizationPrefix+base64.RawURLEncoding.EncodeToString(encoded) {
-			t.Fatal("accepted noncanonical admission header")
+		scheme, token, ok := strings.Cut(value, " ")
+		if !ok || !strings.EqualFold(scheme, Scheme) || strings.TrimLeft(token, " ") != base64.RawURLEncoding.EncodeToString(encoded) {
+			t.Fatal("accepted noncanonical admission credential")
 		}
 	})
 }

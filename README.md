@@ -44,8 +44,8 @@ traffic, route failure recovery, and socket interruption handling. The
 
 ### Client and server
 
-Run matching client and server builds. Upgrade both ends together when moving from v0.2.1 or earlier. Those releases
-also identify the protocol as V1 but use incompatible admission and frame formats.
+Run matching client and server builds and upgrade both ends together. Earlier builds also identify the protocol as V1
+but use incompatible WebSocket admission messages and frame IDs.
 
 Generate a high-entropy token once and set the same `WIREHOP_TOKEN` value in both environments.
 
@@ -208,11 +208,11 @@ forward proxy is selected, the client rejects the configuration before binding i
 or the zone, as in `NO_PROXY=fe80::1`.
 
 A reverse proxy must preserve the exact escaped path, `Authorization` header, WebSocket Upgrade, `wirehop.v1`
-subprotocol, and `WireHop-Rejection` response header. It must not cache or intercept WireHop admission responses. For
-nginx, use `proxy_intercept_errors off` in the WireHop location. If the proxy terminates TLS and connects to a plaintext
-upstream, configure a `ws://` server listener with `--allow-insecure` on a trusted network. Clients still use `wss://`.
-Allow binary messages up to 131,108 bytes and keep the connection open across idle Ping intervals of up to 15 seconds.
-WireHop does not follow redirects or negotiate WebSocket compression.
+subprotocol, and the `WWW-Authenticate` and `WireHop-Rejection` response headers. It must not cache or intercept WireHop
+admission responses. For nginx, use `proxy_intercept_errors off` in the WireHop location. If the proxy terminates TLS
+and connects to a plaintext upstream, configure a `ws://` server listener with `--allow-insecure` on a trusted network.
+Clients still use `wss://`. Allow binary messages up to 131,108 bytes and keep the connection open across idle Ping
+intervals of up to 15 seconds. WireHop does not follow redirects or negotiate WebSocket compression.
 
 ## Multipath lanes
 
@@ -462,11 +462,12 @@ if the network remains unavailable long enough.
 The server permits only exact canonical `--allow-target` host and port entries. Authorizing a DNS target delegates its
 address selection to the server's configured name service, so the operator must trust that hostname's DNS authority and
 all returned records. Session creation uses the long-term token. The server returns a random ephemeral session secret
-for subsequent lane joins. Every carrier uses HMAC-SHA256 admission, fresh nonces, and bounded timestamp skew. The
-server remembers creation nonces and requires increasing connection generations for each stable lane ID on joins. Signed
-admission responses include the server time and echo the request nonce, except that an unsupported-version rejection can
-use a zero nonce. If an otherwise authenticated request falls outside the timestamp window, the client learns the server
-time and retries without changing the system clock.
+for subsequent lane joins. Every carrier authenticates both hellos with HMAC-SHA256 and uses fresh nonces and bounded
+timestamp skew. WebSocket clients send the signed client hello in `Authorization` during Upgrade. The first binary
+message carries the signed server hello on success. The server remembers creation nonces and requires increasing
+connection generations for each stable lane ID on joins. Signed admission responses include the server time and echo the
+request nonce, except that an unsupported-version rejection can use a zero nonce. If an otherwise authenticated request
+falls outside the timestamp window, the client learns the server time and retries without changing the system clock.
 
 The client and forward UDP listeners have no WireHop authentication. Bind them to loopback or another protected
 interface unless deliberately serving trusted hosts. A reachable sender can consume forwarding capacity with

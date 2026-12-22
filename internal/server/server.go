@@ -502,104 +502,165 @@ func (s *Server) serveConnection(ctx context.Context, connection net.Conn, relea
 		return fmt.Errorf("set server handshake deadline: %w", err)
 	}
 	hello, err := protocol.ReadClientHello(connection)
-	receiveMicros := s.config.Clock.NowMicros()
+	a := laneAdmission{server: s, stream: connection, hello: hello, receiveMicros: s.config.Clock.NowMicros()}
 	if err != nil {
+		err = fmt.Errorf("read client hello: %w", err)
 		if errors.Is(err, protocol.ErrUnsupportedVersion) {
-			s.reject(connection, protocol.Nonce{}, protocol.ErrorUnsupportedVersion,
-				protocol.ErrorSessionRejected, "protocol version is not supported")
+			return a.reject(protocol.ErrorUnsupportedVersion, protocol.ErrorSessionRejected, protocol.ErrorScopeSession,
+				"protocol version is not supported", s.config.Token, err)
 		}
-		return fmt.Errorf("read client hello: %w", err)
+		return err
 	}
-	if hello.Mode == protocol.HelloJoin {
-		return s.serveRawJoin(connection, hello, receiveMicros, releaseAdmission)
-	}
-	return s.serveRawCreate(ctx, connection, hello, receiveMicros, releaseAdmission)
+	return a.serve(ctx, releaseAdmission)
 }
 
-// serveRawCreate authenticates, prepares, and attaches one session creator lane.
-func (s *Server) serveRawCreate(ctx context.Context, connection net.Conn, hello protocol.ClientHello,
-	receiveMicros uint64, releaseAdmission func()) error {
-	if err := protocol.VerifyClientHello(hello, s.config.Token); err != nil {
-		s.reject(connection, hello.Nonce, protocol.ErrorAuthentication,
-			protocol.ErrorSessionRejected,
-			"authentication failed")
-		return err
+// laneAdmission binds a parsed hello to either a raw stream or a pending WebSocket upgrade.
+type laneAdmission struct {
+	server        *Server
+	stream        net.Conn
+	writer        http.ResponseWriter
+	request       *http.Request
+	hello         protocol.ClientHello
+	receiveMicros uint64
+}
+
+// verify checks the signed hello, including the HTTP endpoint for WebSocket requests.
+func (a *laneAdmission) verify(key []byte) error {
+	if a.request != nil {
+		return wsheader.Verify(a.request, a.hello, key)
 	}
-	now := s.authenticationTime()
-	if err := auth.ValidateTimestamp(hello.UnixSeconds, now, s.config.AuthenticationSkew); err != nil {
-		s.rejectWithKey(connection, hello.Nonce, protocol.ErrorClockSkew,
-			protocol.ErrorRetryable, protocol.ErrorScopeLane,
-			"request timestamp rejected", s.config.Token)
-		return err
+	return protocol.VerifyClientHello(a.hello, key)
+}
+
+// serve reserves the generation before upgrading and sends the same signed response on every carrier.
+func (a *laneAdmission) serve(ctx context.Context, releaseAdmission func()) error {
+	s := a.server
+	key := s.config.Token
+	var session *serverSession
+	var err error
+	if a.hello.Mode == protocol.HelloJoin {
+		session, key, err = a.reserveJoin()
+	} else {
+		session, err = a.reserveCreation(ctx)
 	}
-	expires, err := auth.ReplayExpiry(hello.UnixSeconds, s.config.AuthenticationSkew)
 	if err != nil {
 		return err
 	}
-	if err := s.replay.CheckAndStore(hello.Nonce, now, expires); err != nil {
+	defer session.releaseLaneReservation()
+	if a.hello.Mode == protocol.HelloCreate {
+		defer session.closeUnconfirmed()
+	}
+
+	var ws *carrier.WebSocketConn
+	if a.request != nil {
+		ws, err = acceptWebSocket(a.writer, a.request)
+		if err != nil {
+			return err
+		}
+		defer ws.Close()
+	}
+	response := protocol.ServerHello{
+		RequestNonce:  a.hello.Nonce,
+		SessionID:     session.id,
+		PathGroupID:   a.hello.PathGroupID,
+		ReceiveMicros: a.receiveMicros,
+	}
+	if a.hello.Mode == protocol.HelloCreate {
+		response.Result = protocol.ServerSessionCreated
+		var ok bool
+		response.SessionSecret, ok = session.admissionSecret()
+		if !ok {
+			return ErrSessionClosed
+		}
+	} else {
+		response.Result = protocol.ServerLaneAccepted
+	}
+	response.ServerUnixSeconds = s.authenticationTime()
+	response.SendMicros = s.config.Clock.NowMicros()
+	if err := protocol.SignServerHello(&response, key); err != nil {
+		return reportLaneError(fmt.Errorf("sign server hello: %w", err))
+	}
+	var connection carrier.Conn
+	if ws != nil {
+		writeCtx, cancel := context.WithTimeout(ctx, s.config.HandshakeTimeout)
+		err = ws.WriteServerHello(writeCtx, response)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("write WebSocket server hello: %w", err)
+		}
+		connection = ws
+	} else {
+		if err := protocol.WriteServerHello(a.stream, response); err != nil {
+			return fmt.Errorf("write server hello: %w", err)
+		}
+		if err := a.stream.SetDeadline(time.Time{}); err != nil {
+			return fmt.Errorf("clear server handshake deadline: %w", err)
+		}
+		connection = carrier.NewStreamConn(a.stream)
+	}
+	releaseAdmission()
+	return session.runLane(connection, a.hello.LaneID, a.hello.Generation, a.hello.PathGroupID,
+		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
+}
+
+// reserveCreation authenticates the target and prepares a new session with its first lane reserved.
+func (a *laneAdmission) reserveCreation(ctx context.Context) (*serverSession, error) {
+	s := a.server
+	key := s.config.Token
+	if err := a.verify(key); err != nil {
+		return nil, a.reject(protocol.ErrorAuthentication, protocol.ErrorSessionRejected, protocol.ErrorScopeSession,
+			"authentication failed", key, err)
+	}
+	now := s.authenticationTime()
+	if err := auth.ValidateTimestamp(a.hello.UnixSeconds, now, s.config.AuthenticationSkew); err != nil {
+		return nil, a.reject(protocol.ErrorClockSkew, protocol.ErrorRetryable, protocol.ErrorScopeLane,
+			"request timestamp rejected", key, err)
+	}
+	expires, err := auth.ReplayExpiry(a.hello.UnixSeconds, s.config.AuthenticationSkew)
+	if err == nil {
+		err = s.replay.CheckAndStore(a.hello.Nonce, now, expires)
+	}
+	if err != nil {
 		code, class, scope := replayRejection(err)
-		s.rejectWithKey(connection, hello.Nonce, code, class, scope, "request nonce rejected", s.config.Token)
-		return err
+		return nil, a.reject(code, class, scope, "request nonce rejected", key, err)
 	}
-	if !s.config.Targets.Allows(hello.Target) {
-		s.reject(connection, hello.Nonce, protocol.ErrorTargetDenied,
-			protocol.ErrorSessionRejected,
-			"target is not allowed")
-		return policy.ErrInvalidTarget
+	if !s.config.Targets.Allows(a.hello.Target) {
+		return nil, a.reject(protocol.ErrorTargetDenied, protocol.ErrorSessionRejected, protocol.ErrorScopeSession,
+			"target is not allowed", key, policy.ErrInvalidTarget)
 	}
-	if err := connection.SetDeadline(carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)); err != nil {
-		return err
+	deadline := carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)
+	var session *serverSession
+	if a.request == nil {
+		if err := a.stream.SetDeadline(deadline); err != nil {
+			return nil, err
+		}
+		session, err = s.prepareRawSession(ctx, a.stream, a.hello.Target)
+	} else {
+		if err := http.NewResponseController(a.writer).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return nil, a.reject(protocol.ErrorUnavailable, protocol.ErrorRetryable, protocol.ErrorScopeLane,
+				"admission unavailable", key, err)
+		}
+		preparation, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(a.request.Context(), cancel)
+		session, err = s.createSession(preparation, ctx, a.hello.Target)
+		stop()
+		cancel()
 	}
-	session, err := s.prepareRawSession(ctx, connection, hello.Target)
 	if err != nil {
 		code := protocol.ErrorUnavailable
 		if errors.Is(err, ErrSessionLimit) {
 			code = protocol.ErrorSessionLimit
+		} else {
+			err = reportLaneError(fmt.Errorf("create target session: %w", err))
 		}
-		s.reject(connection, hello.Nonce, code, protocol.ErrorRetryable, "session unavailable")
-		if !errors.Is(err, ErrSessionLimit) {
-			return reportLaneError(fmt.Errorf("create target session: %w", err))
-		}
-		return err
+		return nil, a.reject(code, protocol.ErrorRetryable, protocol.ErrorScopeSession, "session unavailable", key, err)
 	}
-	defer session.closeUnconfirmed()
-	if err := session.reserveLane(hello.LaneID, hello.Generation, hello.PathGroupID); err != nil {
+	if err := session.reserveLane(a.hello.LaneID, a.hello.Generation, a.hello.PathGroupID); err != nil {
 		session.close()
 		code, class, scope := reservationRejection(err)
-		s.rejectWithKey(connection, hello.Nonce, code, class, scope,
-			"lane generation rejected", s.config.Token)
-		return err
+		return nil, a.reject(code, class, scope, "lane generation rejected", key, err)
 	}
-	sessionID, sessionSecret, ok := session.creationCredentials()
-	if !ok {
-		session.close()
-		return ErrSessionClosed
-	}
-	response := protocol.ServerHello{
-		Result:            protocol.ServerSessionCreated,
-		RequestNonce:      hello.Nonce,
-		ServerUnixSeconds: s.authenticationTime(),
-		SessionID:         sessionID,
-		SessionSecret:     sessionSecret,
-		PathGroupID:       hello.PathGroupID,
-		ReceiveMicros:     receiveMicros,
-		SendMicros:        s.config.Clock.NowMicros(),
-	}
-	if err := protocol.SignServerHello(&response, s.config.Token); err != nil {
-		session.close()
-		return reportLaneError(fmt.Errorf("sign session creation response: %w", err))
-	}
-	if err := protocol.WriteServerHello(connection, response); err != nil {
-		session.close()
-		return fmt.Errorf("write session creation response: %w", err)
-	}
-	if err := connection.SetDeadline(time.Time{}); err != nil {
-		session.close()
-		return fmt.Errorf("clear server handshake deadline: %w", err)
-	}
-	releaseAdmission()
-	return session.runLane(carrier.NewStreamConn(connection), hello.LaneID, hello.Generation, hello.PathGroupID,
-		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
+	return session, nil
 }
 
 // prepareRawSession cancels target preparation when the creator disconnects or sends premature data. The stream has
@@ -642,87 +703,64 @@ func (s *Server) prepareRawSession(parent context.Context, connection net.Conn, 
 	return session, nil
 }
 
-// serveRawJoin authenticates and attaches one generation to a retained session.
-func (s *Server) serveRawJoin(connection net.Conn, hello protocol.ClientHello,
-	receiveMicros uint64, releaseAdmission func()) error {
-	session := s.findSession(hello.SessionID)
-	if session == nil {
-		s.reject(connection, hello.Nonce, protocol.ErrorSessionNotFound,
-			protocol.ErrorSessionGone,
-			"session is not available")
-		return ErrSessionClosed
+// reserveJoin authenticates and reserves a generation with the retained session secret.
+func (a *laneAdmission) reserveJoin() (*serverSession, []byte, error) {
+	session := a.server.findSession(a.hello.SessionID)
+	var secret protocol.SessionSecret
+	var ok bool
+	if session != nil {
+		secret, ok = session.admissionSecret()
 	}
-	secret, ok := session.joinSecret()
 	if !ok {
-		s.reject(connection, hello.Nonce, protocol.ErrorSessionNotFound,
-			protocol.ErrorSessionGone,
-			"session is not available")
-		return ErrSessionClosed
+		return nil, nil, a.reject(protocol.ErrorSessionNotFound, protocol.ErrorSessionGone, protocol.ErrorScopeSession,
+			"session is not available", a.server.config.Token, ErrSessionClosed)
 	}
-	if err := protocol.VerifyClientHello(hello, secret[:]); err != nil {
-		s.rejectWithKey(connection, hello.Nonce, protocol.ErrorAuthentication,
-			protocol.ErrorLaneRejected, protocol.ErrorScopeLane, "authentication failed", secret[:])
-		return err
+	if err := a.verify(secret[:]); err != nil {
+		return nil, nil, a.reject(protocol.ErrorAuthentication, protocol.ErrorLaneRejected, protocol.ErrorScopeLane,
+			"authentication failed", secret[:], err)
 	}
-	if err := session.reserveJoinLane(hello); err != nil {
+	if err := session.reserveJoinLane(a.hello); err != nil {
 		code, class, scope := reservationRejection(err)
-		s.rejectWithKey(connection, hello.Nonce, code, class, scope,
-			"lane generation rejected", secret[:])
-		return err
+		return nil, nil, a.reject(code, class, scope, "lane generation rejected", secret[:], err)
 	}
-	response := protocol.ServerHello{
-		Result:            protocol.ServerLaneAccepted,
-		RequestNonce:      hello.Nonce,
-		ServerUnixSeconds: s.authenticationTime(),
-		SessionID:         session.id,
-		PathGroupID:       hello.PathGroupID,
-		ReceiveMicros:     receiveMicros,
-		SendMicros:        s.config.Clock.NowMicros(),
-	}
-	if err := protocol.SignServerHello(&response, secret[:]); err != nil {
-		session.releaseLaneReservation()
-		return err
-	}
-	if err := protocol.WriteServerHello(connection, response); err != nil {
-		session.releaseLaneReservation()
-		return err
-	}
-	if err := connection.SetDeadline(time.Time{}); err != nil {
-		session.releaseLaneReservation()
-		return err
-	}
-	releaseAdmission()
-	return session.runLane(carrier.NewStreamConn(connection), hello.LaneID, hello.Generation, hello.PathGroupID,
-		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
+	return session, secret[:], nil
 }
 
-// reject writes one authenticated raw-stream rejection.
-func (s *Server) reject(connection net.Conn, requestNonce protocol.Nonce,
-	code protocol.ErrorCode, class protocol.ErrorClass, diagnostic string) error {
-	return s.rejectWithKey(connection, requestNonce, code, class, protocol.ErrorScopeSession,
-		diagnostic, s.config.Token)
-}
-
-// rejectWithKey writes one authenticated raw-stream rejection with key.
-func (s *Server) rejectWithKey(connection net.Conn, requestNonce protocol.Nonce,
-	code protocol.ErrorCode, class protocol.ErrorClass, scope protocol.ErrorScope, diagnostic string,
-	key []byte) error {
+// reject sends a signed rejection on the stream or in the HTTP response before upgrade. The local cause stays off
+// the wire and remains available to the caller even if writing the response fails.
+func (a *laneAdmission) reject(code protocol.ErrorCode, class protocol.ErrorClass, scope protocol.ErrorScope,
+	diagnostic string, key []byte, cause error) error {
 	response := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      requestNonce,
-		ServerUnixSeconds: s.authenticationTime(),
+		RequestNonce:      a.hello.Nonce,
+		ServerUnixSeconds: a.server.authenticationTime(),
 		ErrorCode:         code,
 		ErrorClass:        class,
 		ErrorScope:        scope,
 		Diagnostic:        diagnostic,
 	}
-	if err := protocol.SignServerHello(&response, key); err != nil {
-		return err
+	err := protocol.SignServerHello(&response, key)
+	if err == nil && a.request != nil {
+		err = wsheader.SetRejection(a.writer.Header(), response)
 	}
-	if err := protocol.WriteServerHello(connection, response); err != nil {
-		return fmt.Errorf("write server rejection: %w", err)
+	if err != nil {
+		if a.request != nil {
+			http.Error(a.writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		}
+		return errors.Join(cause, reportLaneError(fmt.Errorf("encode admission rejection: %w", err)))
 	}
-	return nil
+	if a.request == nil {
+		if err := protocol.WriteServerHello(a.stream, response); err != nil {
+			return errors.Join(cause, fmt.Errorf("write server rejection: %w", err))
+		}
+		return cause
+	}
+	status := webSocketRejectionStatus(code)
+	if status == http.StatusUnauthorized {
+		a.writer.Header().Set("WWW-Authenticate", wsheader.Scheme)
+	}
+	http.Error(a.writer, http.StatusText(status), status)
+	return cause
 }
 
 // WebSocketHandler returns an HTTP handler for authenticated WebSocket creation and join requests.
@@ -815,171 +853,13 @@ func (s *Server) serveWebSocket(ctx context.Context, writer http.ResponseWriter,
 		http.Error(writer, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return err
 	}
-	if hello.Mode == protocol.HelloJoin {
-		return s.serveWebSocketJoin(ctx, writer, request, hello, receiveMicros, releaseAdmission)
+	request, status := wsheader.PrepareUpgrade(request, writer.Header())
+	if status != 0 {
+		http.Error(writer, http.StatusText(status), status)
+		return wsheader.ErrInvalid
 	}
-	return s.serveWebSocketCreate(ctx, writer, request, hello, receiveMicros, releaseAdmission)
-}
-
-// serveWebSocketCreate authenticates headers before upgrading and running one creator lane.
-func (s *Server) serveWebSocketCreate(ctx context.Context, writer http.ResponseWriter, request *http.Request,
-	creation protocol.ClientHello, receiveMicros uint64, releaseAdmission func()) error {
-	if err := wsheader.Verify(request, creation, s.config.Token); err != nil {
-		return s.rejectWebSocket(writer, creation.Nonce, protocol.ErrorAuthentication,
-			protocol.ErrorSessionRejected, protocol.ErrorScopeSession, "authentication failed", s.config.Token,
-			err)
-	}
-	now := s.authenticationTime()
-	if err := auth.ValidateTimestamp(creation.UnixSeconds, now, s.config.AuthenticationSkew); err != nil {
-		return s.rejectWebSocket(writer, creation.Nonce, protocol.ErrorClockSkew,
-			protocol.ErrorRetryable, protocol.ErrorScopeLane, "request timestamp rejected", s.config.Token, err)
-	}
-	expires, err := auth.ReplayExpiry(creation.UnixSeconds, s.config.AuthenticationSkew)
-	if err != nil {
-		return err
-	}
-	if err := s.replay.CheckAndStore(creation.Nonce, now, expires); err != nil {
-		code, class, scope := replayRejection(err)
-		return s.rejectWebSocket(writer, creation.Nonce, code, class, scope, "request nonce rejected", s.config.Token, err)
-	}
-	if !s.config.Targets.Allows(creation.Target) {
-		return s.rejectWebSocket(writer, creation.Nonce, protocol.ErrorTargetDenied,
-			protocol.ErrorSessionRejected, protocol.ErrorScopeSession, "target is not allowed", s.config.Token,
-			policy.ErrInvalidTarget)
-	}
-	deadline := carrier.OperationDeadline(ctx, netsetup.ResolveTimeout+s.config.HandshakeTimeout)
-	if err := http.NewResponseController(writer).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return err
-	}
-	preparationContext, cancelPreparation := context.WithCancel(ctx)
-	stopRequestCancellation := context.AfterFunc(request.Context(), cancelPreparation)
-	session, err := s.createSession(preparationContext, ctx, creation.Target)
-	stopRequestCancellation()
-	cancelPreparation()
-	if err != nil {
-		code := protocol.ErrorUnavailable
-		cause := err
-		if errors.Is(err, ErrSessionLimit) {
-			code = protocol.ErrorSessionLimit
-		} else {
-			cause = reportLaneError(fmt.Errorf("create target session: %w", err))
-		}
-		return s.rejectWebSocket(writer, creation.Nonce, code, protocol.ErrorRetryable,
-			protocol.ErrorScopeSession, "session unavailable", s.config.Token, cause)
-	}
-	defer session.closeUnconfirmed()
-	if err := session.reserveLane(creation.LaneID, creation.Generation, creation.PathGroupID); err != nil {
-		session.close()
-		code, class, scope := reservationRejection(err)
-		return s.rejectWebSocket(writer, creation.Nonce, code, class, scope,
-			"lane generation rejected", s.config.Token, err)
-	}
-	stream, err := acceptWebSocket(writer, request)
-	if err != nil {
-		session.close()
-		return err
-	}
-	defer stream.Close()
-	sessionID, sessionSecret, ok := session.creationCredentials()
-	if !ok {
-		session.close()
-		return ErrSessionClosed
-	}
-	response := protocol.SessionCreated{
-		SessionID:     sessionID,
-		SessionSecret: sessionSecret,
-		PathGroupID:   creation.PathGroupID,
-		ReceiveMicros: receiveMicros,
-		SendMicros:    s.config.Clock.NowMicros(),
-	}
-	created, err := protocol.MarshalSessionCreated(response)
-	if err != nil {
-		session.close()
-		return reportLaneError(fmt.Errorf("marshal session creation response: %w", err))
-	}
-	if err := carrier.WriteFramesWithin(ctx, stream, []protocol.Frame{created}, s.config.HandshakeTimeout); err != nil {
-		session.close()
-		return err
-	}
-	releaseAdmission()
-	return session.runLane(stream, creation.LaneID, creation.Generation, creation.PathGroupID,
-		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
-}
-
-// serveWebSocketJoin authenticates a session-bound join before upgrading.
-func (s *Server) serveWebSocketJoin(ctx context.Context, writer http.ResponseWriter, request *http.Request,
-	join protocol.ClientHello, receiveMicros uint64, releaseAdmission func()) error {
-	session := s.findSession(join.SessionID)
-	if session == nil {
-		return s.rejectWebSocket(writer, join.Nonce, protocol.ErrorSessionNotFound,
-			protocol.ErrorSessionGone, protocol.ErrorScopeSession, "session is not available", s.config.Token,
-			ErrSessionClosed)
-	}
-	secret, ok := session.joinSecret()
-	if !ok {
-		return s.rejectWebSocket(writer, join.Nonce, protocol.ErrorSessionNotFound,
-			protocol.ErrorSessionGone, protocol.ErrorScopeSession, "session is not available", s.config.Token,
-			ErrSessionClosed)
-	}
-	if err := wsheader.Verify(request, join, secret[:]); err != nil {
-		return s.rejectWebSocket(writer, join.Nonce, protocol.ErrorAuthentication,
-			protocol.ErrorLaneRejected, protocol.ErrorScopeLane, "authentication failed", secret[:], err)
-	}
-	if err := session.reserveJoinLane(join); err != nil {
-		code, class, scope := reservationRejection(err)
-		return s.rejectWebSocket(writer, join.Nonce, code, class, scope,
-			"lane generation rejected", secret[:], err)
-	}
-	stream, err := acceptWebSocket(writer, request)
-	if err != nil {
-		session.releaseLaneReservation()
-		return err
-	}
-	defer stream.Close()
-	response := protocol.LaneAccepted{
-		SessionID:     session.id,
-		PathGroupID:   join.PathGroupID,
-		ReceiveMicros: receiveMicros,
-		SendMicros:    s.config.Clock.NowMicros(),
-	}
-	accepted, err := protocol.MarshalLaneAccepted(response)
-	if err != nil {
-		session.releaseLaneReservation()
-		return reportLaneError(fmt.Errorf("marshal lane acceptance response: %w", err))
-	}
-	if err := carrier.WriteFramesWithin(ctx, stream, []protocol.Frame{accepted}, s.config.HandshakeTimeout); err != nil {
-		session.releaseLaneReservation()
-		return err
-	}
-	releaseAdmission()
-	return session.runLane(stream, join.LaneID, join.Generation, join.PathGroupID,
-		relay.AdmissionTiming{ReceiveMicros: response.ReceiveMicros, SendMicros: response.SendMicros})
-}
-
-// rejectWebSocket writes one authenticated WebSocket admission rejection and returns cause.
-func (s *Server) rejectWebSocket(writer http.ResponseWriter, requestNonce protocol.Nonce,
-	code protocol.ErrorCode, class protocol.ErrorClass, scope protocol.ErrorScope, diagnostic string, key []byte,
-	cause error) error {
-	rejection := protocol.ServerHello{
-		Result:            protocol.ServerRejected,
-		RequestNonce:      requestNonce,
-		ServerUnixSeconds: s.authenticationTime(),
-		ErrorCode:         code,
-		ErrorClass:        class,
-		ErrorScope:        scope,
-		Diagnostic:        diagnostic,
-	}
-	if err := protocol.SignServerHello(&rejection, key); err != nil {
-		http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return reportLaneError(fmt.Errorf("sign WebSocket rejection: %w", err))
-	}
-	if err := wsheader.SetRejection(writer.Header(), rejection); err != nil {
-		http.Error(writer, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return reportLaneError(fmt.Errorf("encode WebSocket rejection: %w", err))
-	}
-	status := webSocketRejectionStatus(code)
-	http.Error(writer, http.StatusText(status), status)
-	return cause
+	a := laneAdmission{server: s, writer: writer, request: request, hello: hello, receiveMicros: receiveMicros}
+	return a.serve(ctx, releaseAdmission)
 }
 
 // webSocketRejectionStatus maps a protocol rejection to its conventional HTTP status.
@@ -1036,19 +916,10 @@ func reservationRejection(err error) (protocol.ErrorCode, protocol.ErrorClass, p
 	}
 }
 
-// acceptWebSocket upgrades one validated request with the exact WireHop subprotocol.
+// acceptWebSocket upgrades a request whose offers have been restricted to the exact WireHop subprotocol.
 func acceptWebSocket(writer http.ResponseWriter, request *http.Request) (*carrier.WebSocketConn, error) {
-	connection, err := carrier.AcceptWebSocket(writer, request,
-		&websocket.AcceptOptions{
-			Subprotocols:    []string{wsheader.Subprotocol},
-			CompressionMode: websocket.CompressionDisabled,
-		})
-	if err != nil {
-		return nil, err
-	}
-	if connection.Subprotocol() != wsheader.Subprotocol {
-		connection.Close()
-		return nil, wsheader.ErrInvalid
-	}
-	return connection, nil
+	return carrier.AcceptWebSocket(writer, request, &websocket.AcceptOptions{
+		Subprotocols:    []string{wsheader.Subprotocol},
+		CompressionMode: websocket.CompressionDisabled,
+	})
 }

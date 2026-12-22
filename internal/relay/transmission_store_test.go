@@ -767,9 +767,9 @@ func TestTransmissionStoreCarrierOrderAndAcknowledgement(t *testing.T) {
 	}
 
 	if _, _, err := store.acknowledge(4, uint64(store.now().UnixMicro())); !errors.Is(
-		err, ErrInvalidDeliveryReport,
+		err, ErrInvalidLaneProgress,
 	) {
-		t.Fatalf("mismatched acknowledgement error = %v, want %v", err, ErrInvalidDeliveryReport)
+		t.Fatalf("mismatched acknowledgement error = %v, want %v", err, ErrInvalidLaneProgress)
 	}
 	if packets, _ := store.backlog(); packets != 3 {
 		t.Fatalf("invalid acknowledgement released backlog, packets = %d", packets)
@@ -1557,8 +1557,8 @@ func testTransmissionStoreStateMachine(t *testing.T, limits packetqueue.Limits, 
 			}
 		case 6:
 			if _, _, err := store.acknowledge(
-				reported+uint64(len(unreported))+1, uint64(store.now().UnixMicro())); !errors.Is(err, ErrInvalidDeliveryReport) {
-				t.Fatalf("partial acknowledge() error = %v, want %v", err, ErrInvalidDeliveryReport)
+				reported+uint64(len(unreported))+1, uint64(store.now().UnixMicro())); !errors.Is(err, ErrInvalidLaneProgress) {
+				t.Fatalf("partial acknowledge() error = %v, want %v", err, ErrInvalidLaneProgress)
 			}
 		}
 		assertTransmissionStoreInvariants(t, store)

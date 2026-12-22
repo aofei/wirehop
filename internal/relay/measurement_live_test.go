@@ -118,17 +118,17 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				}
 				lane := e.lanes[index]
 				if err := e.scheduler.Register(ctx, LaneRegistration{
-					LaneID:               lane.laneID,
-					Generation:           1,
-					PathGroupID:          1,
-					Store:                lane.store,
-					Abandon:              stopLane,
-					SendControl:          lane.SendControl,
-					ValidatePingProgress: lane.ValidatePingProgress,
-					SendDeliveryReport:   lane.SendDeliveryReport,
-					MeasurementInitiator: client,
-					SendMeasurement:      lane.SendMeasurement,
-					InitialTiming:        &initialTiming,
+					LaneID:                  lane.laneID,
+					Generation:              1,
+					PathGroupID:             1,
+					Store:                   lane.store,
+					Abandon:                 stopLane,
+					SendControl:             lane.SendControl,
+					ValidatePingProgress:    lane.ValidatePingProgress,
+					SendLaneProgress:        lane.SendLaneProgress,
+					RTTCalibrationInitiator: client,
+					SendRTTCalibration:      lane.SendRTTCalibration,
+					InitialTiming:           &initialTiming,
 				}); err != nil {
 					stopLane()
 					t.Fatal(err)
@@ -194,33 +194,33 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				}
 			}
 			if phases := e.carriers[1].observed(); targets == 1 && len(phases) != 0 {
-				t.Fatalf("empty unrelated standby carried measurement phases: %+v", phases)
+				t.Fatalf("empty unrelated standby carried RTT calibration phases: %+v", phases)
 			}
 		}
 		readyCount := 0
 		for index := range targets {
 			for _, check := range []struct {
 				stream *measurementLiveCarrier
-				want   []protocol.MeasurementKind
+				want   []protocol.RTTCalibrationKind
 				server bool
 			}{
 				{
 					stream: client.carriers[index],
-					want: []protocol.MeasurementKind{
-						protocol.MeasurementBegin, protocol.MeasurementProbe, protocol.MeasurementResult},
+					want: []protocol.RTTCalibrationKind{
+						protocol.RTTCalibrationBegin, protocol.RTTCalibrationProbe, protocol.RTTCalibrationResult},
 				},
-				{stream: server.carriers[index], want: []protocol.MeasurementKind{protocol.MeasurementReply}, server: true},
+				{stream: server.carriers[index], want: []protocol.RTTCalibrationKind{protocol.RTTCalibrationReply}, server: true},
 			} {
 				phases := check.stream.observed()
-				var kinds []protocol.MeasurementKind
+				var kinds []protocol.RTTCalibrationKind
 				for _, phase := range phases {
-					if phase.value.ID != 1 || phase.value.Kind != protocol.MeasurementBegin && !phase.paused {
+					if phase.value.ID != 1 || phase.value.Kind != protocol.RTTCalibrationBegin && !phase.paused {
 						t.Fatalf("actual phase lost its operation or session hold: %+v", phase)
 					}
-					if phase.value.Kind == protocol.MeasurementResult && !phase.value.Valid {
+					if phase.value.Kind == protocol.RTTCalibrationResult && !phase.value.Valid {
 						t.Fatal("live client did not publish valid timing evidence")
 					}
-					if check.server && phase.value.Kind == protocol.MeasurementReady {
+					if check.server && phase.value.Kind == protocol.RTTCalibrationReady {
 						if len(kinds) != 0 || !phase.value.Accepted {
 							t.Fatal("session readiness followed a reply or lacked prefix proof")
 						}
@@ -279,7 +279,7 @@ func (c measurementLiveConnection) Read(buffer []byte) (int, error) {
 }
 
 type measurementLivePhase struct {
-	value  protocol.Measurement
+	value  protocol.RTTCalibration
 	paused bool
 }
 
@@ -303,10 +303,10 @@ func (c *measurementLiveCarrier) WriteFrames(ctx context.Context, frames []proto
 		return err
 	}
 	for _, frame := range frames {
-		if frame.Type != protocol.FrameMeasurement {
+		if frame.Type != protocol.FrameRTTCalibration {
 			continue
 		}
-		value, err := protocol.ParseMeasurement(frame)
+		value, err := protocol.ParseRTTCalibration(frame)
 		if err != nil {
 			return err
 		}

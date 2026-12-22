@@ -76,7 +76,7 @@ func BenchmarkSchedulerRouteReport(b *testing.B) {
 						LaneID:     laneID,
 						Generation: 1,
 						Store:      store,
-						SendDeliveryReport: func(_ protocol.DeliveryReport, _ time.Time, onSent func()) bool {
+						SendLaneProgress: func(_ protocol.LaneProgress, _ time.Time, onSent func()) bool {
 							if tt.rejectAll || tt.rejectBest && int(laneID) == tt.lanes {
 								return false
 							}
@@ -90,7 +90,7 @@ func BenchmarkSchedulerRouteReport(b *testing.B) {
 				}
 			}
 			scheduler := new(Scheduler)
-			report := protocol.DeliveryReport{LaneID: 1, Generation: 1}
+			report := protocol.LaneProgress{LaneID: 1, Generation: 1}
 			parsedAt := time.Now()
 			completed := 0
 			complete := func(sent bool) {
@@ -191,7 +191,7 @@ func BenchmarkSchedulerApplyEvent(b *testing.B) {
 	for _, kind := range []schedulerEventKind{schedulerTiming, schedulerReport} {
 		name := "Timing"
 		if kind == schedulerReport {
-			name = "DeliveryReport"
+			name = "LaneProgress"
 		}
 		b.Run(name, func(b *testing.B) {
 			now := time.Unix(100, 0)
@@ -213,7 +213,7 @@ func BenchmarkSchedulerApplyEvent(b *testing.B) {
 				kind:       kind,
 				laneID:     laneID,
 				generation: 1,
-				report:     protocol.DeliveryReport{LaneID: laneID, Generation: 1},
+				report:     protocol.LaneProgress{LaneID: laneID, Generation: 1},
 				timing: clockmap.Sample{
 					LocalSendMicros:     1,
 					RemoteReceiveMicros: 2,
@@ -768,7 +768,12 @@ func BenchmarkLaneWriteControlBatch(b *testing.B) {
 				control:      make(chan controlWrite, maximumConsecutiveControlFrames),
 				writeTimeout: time.Second,
 			}
-			frame := protocol.Frame{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 1200)}
+			frame, err := protocol.MarshalLaneProgress(protocol.LaneProgress{
+				LaneID: 1, Generation: 1, DataFrames: 256, PingID: 1, DelayMicros: 250,
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
 			request := controlWrite{build: func(uint64) (protocol.Frame, error) { return frame, nil }}
 			ctx := context.Background()
 			if _, err := lane.writeControlBatch(ctx, request, maximumConsecutiveControlFrames); err != nil {
@@ -788,7 +793,7 @@ func BenchmarkLaneWriteControlBatch(b *testing.B) {
 	}
 }
 
-func BenchmarkSchedulerObserveDeliveryReport(b *testing.B) {
+func BenchmarkSchedulerObserveLaneProgress(b *testing.B) {
 	scheduler := &Scheduler{events: make(chan schedulerEvent, schedulerEventCapacity)}
 	workerDone := make(chan struct{})
 	go func() {
@@ -803,11 +808,11 @@ func BenchmarkSchedulerObserveDeliveryReport(b *testing.B) {
 	}()
 	result := make(chan error, 1)
 	source := protocol.LaneGeneration{LaneID: 1, Generation: 1}
-	report := protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 1}
+	report := protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: 1}
 	ctx := context.Background()
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := scheduler.ObserveDeliveryReport(ctx, source, report, 123, result); err != nil {
+		if err := scheduler.ObserveLaneProgress(ctx, source, report, 123, result); err != nil {
 			b.Fatal(err)
 		}
 	}

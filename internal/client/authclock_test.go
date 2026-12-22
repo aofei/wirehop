@@ -74,7 +74,7 @@ func TestAddUnixElapsed(t *testing.T) {
 	}
 }
 
-func TestAuthenticatedWebSocketRejection(t *testing.T) {
+func TestAdmissionAttemptWebSocketRejection(t *testing.T) {
 	key := []byte("test key")
 	for _, tt := range []struct {
 		name              string
@@ -106,7 +106,11 @@ func TestAuthenticatedWebSocketRejection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(1_000, 0)
 			clock := newAuthenticationClock(func() time.Time { return now })
-			attempt := admissionAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
+			attempt := admissionAttempt{
+				hello:               protocol.ClientHello{Mode: protocol.HelloCreate, Nonce: protocol.Nonce{1}},
+				key:                 key,
+				authenticationClock: clock,
+			}
 			rejection := protocol.ServerHello{
 				Result:            protocol.ServerRejected,
 				RequestNonce:      tt.responseNonce,
@@ -126,18 +130,18 @@ func TestAuthenticatedWebSocketRejection(t *testing.T) {
 			if err := wsheader.SetRejection(headers, rejection); err != nil {
 				t.Fatal(err)
 			}
-			got := authenticatedWebSocketRejection(
-				&http.Response{StatusCode: http.StatusUnauthorized, Header: headers}, attempt, key, nil,
+			got := attempt.webSocketRejection(
+				&http.Response{StatusCode: http.StatusUnauthorized, Header: headers},
 			)
 			if (got != nil) != tt.wantAuthenticated {
-				t.Fatalf("authenticatedWebSocketRejection() = %v, want authenticated %t", got, tt.wantAuthenticated)
+				t.Fatalf("attempt.webSocketRejection() = %v, want authenticated %t", got, tt.wantAuthenticated)
 			}
 			if tt.wantError != nil && !errors.Is(got, tt.wantError) {
-				t.Fatalf("authenticatedWebSocketRejection() error = %v, want %v", got, tt.wantError)
+				t.Fatalf("attempt.webSocketRejection() error = %v, want %v", got, tt.wantError)
 			}
 			if tt.wantAuthenticated && tt.wantError == nil {
 				if _, ok := errors.AsType[*RejectionError](got); !ok {
-					t.Fatalf("authenticatedWebSocketRejection() error = %v, want RejectionError", got)
+					t.Fatalf("attempt.webSocketRejection() error = %v, want RejectionError", got)
 				}
 			}
 			if got := clock.Unix(); got != tt.wantUnix {
@@ -147,15 +151,20 @@ func TestAuthenticatedWebSocketRejection(t *testing.T) {
 	}
 }
 
-func TestAuthenticatedWebSocketSessionGoneFallback(t *testing.T) {
+func TestAdmissionAttemptWebSocketSessionGoneFallback(t *testing.T) {
 	longTermKey := []byte("long-term key")
 	sessionKey := []byte("session key")
 	now := time.Unix(1_000, 0)
 	clock := newAuthenticationClock(func() time.Time { return now })
-	attempt := admissionAttempt{nonce: protocol.Nonce{1}, authenticationClock: clock}
+	attempt := admissionAttempt{
+		hello:               protocol.ClientHello{Mode: protocol.HelloJoin, Nonce: protocol.Nonce{1}},
+		key:                 sessionKey,
+		sessionGoneKey:      longTermKey,
+		authenticationClock: clock,
+	}
 	rejection := protocol.ServerHello{
 		Result:            protocol.ServerRejected,
-		RequestNonce:      attempt.nonce,
+		RequestNonce:      attempt.hello.Nonce,
 		ServerUnixSeconds: 5_000,
 		ErrorCode:         protocol.ErrorSessionNotFound,
 		ErrorClass:        protocol.ErrorSessionGone,
@@ -169,12 +178,13 @@ func TestAuthenticatedWebSocketSessionGoneFallback(t *testing.T) {
 	if err := wsheader.SetRejection(headers, rejection); err != nil {
 		t.Fatal(err)
 	}
-	got := authenticatedWebSocketRejection(
-		&http.Response{StatusCode: http.StatusGone, Header: headers},
-		attempt, sessionKey, longTermKey,
-	)
+	upgrade := &http.Response{StatusCode: http.StatusSwitchingProtocols, Header: headers}
+	if got := attempt.webSocketRejection(upgrade); !errors.Is(got, ErrUnexpectedServerResponse) || clock.Unix() != 1_000 {
+		t.Fatalf("failed upgrade with rejection metadata = %v, authentication clock = %d", got, clock.Unix())
+	}
+	got := attempt.webSocketRejection(&http.Response{StatusCode: http.StatusGone, Header: headers})
 	if !errors.Is(got, ErrSessionGone) {
-		t.Fatalf("authenticatedWebSocketRejection() = %v, want session gone", got)
+		t.Fatalf("attempt.webSocketRejection() = %v, want session gone", got)
 	}
 	if got := clock.Unix(); got != 5_000 {
 		t.Fatalf("authentication clock = %d, want 5000", got)
@@ -192,9 +202,8 @@ func TestAuthenticatedWebSocketSessionGoneFallback(t *testing.T) {
 	if err := wsheader.SetRejection(headers, rejection); err != nil {
 		t.Fatal(err)
 	}
-	got = authenticatedWebSocketRejection(
+	got = attempt.webSocketRejection(
 		&http.Response{StatusCode: http.StatusUnauthorized, Header: headers},
-		attempt, sessionKey, longTermKey,
 	)
 	if got != nil {
 		t.Fatalf("unrelated long-term rejection = %v, want untrusted", got)

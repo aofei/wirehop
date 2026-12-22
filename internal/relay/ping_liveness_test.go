@@ -12,7 +12,7 @@ import (
 )
 
 func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
-	for _, name := range []string{"Data", "Probe", "Ping", "DeliveryReport"} {
+	for _, name := range []string{"Data", "Probe", "Ping", "LaneProgress"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				carrier := newTestCarrier()
@@ -48,8 +48,8 @@ func TestLaneDelayedPongWithReceiveProgress(t *testing.T) {
 						frame, err = protocol.MarshalData(protocol.Data{Payload: probePadding[:]})
 					case "Ping":
 						frame, err = protocol.MarshalTimingPing(protocol.TimingPing{ID: uint64(index + 1)})
-					case "DeliveryReport":
-						frame, err = protocol.MarshalDeliveryReport(protocol.DeliveryReport{
+					case "LaneProgress":
+						frame, err = protocol.MarshalLaneProgress(protocol.LaneProgress{
 							LaneID:     lane.laneID,
 							Generation: lane.generation,
 						})
@@ -89,7 +89,7 @@ func TestLaneReadPing(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			carrier := newTestCarrier()
 			lane := newTestLane(t, carrier, newTestEndpoint())
-			report, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: 1, Generation: 1})
+			report, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: 1, Generation: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -237,7 +237,7 @@ func TestLaneWriteControlProgressDuringContinuousPings(t *testing.T) {
 		lane := newTestLane(t, carrier.testCarrier, newTestEndpoint())
 		lane.carrier = carrier
 		carrier.readPing = lane.readPing
-		report, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: 1, Generation: 1})
+		report, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: 1, Generation: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +259,7 @@ func TestLaneWriteControlProgressDuringContinuousPings(t *testing.T) {
 			for _, frame := range <-carrier.writes {
 				if frame.Type == protocol.FramePong {
 					pongs++
-				} else if frame.Type == protocol.FrameDeliveryReport {
+				} else if frame.Type == protocol.FrameLaneProgress {
 					found = true
 					break
 				}

@@ -392,7 +392,7 @@ writes.
 
 A lane has a stable lane identifier and a connection generation that starts at 1 and increases within one relay session.
 Reconnecting replaces the underlying TCP connection with a new generation. Most frames inherit the generation of their
-carrier. Delivery reports and lane abandonment requests can travel on other lanes, so they explicitly identify the
+carrier. Lane progress reports and lane abandonment requests can travel on other lanes, so they explicitly identify the
 affected generation. A replacement session resets the generation namespace. Generation values never wrap, and exhausting
 the 64-bit space requires replacing the session before that stable lane can reconnect.
 
@@ -480,11 +480,11 @@ The initial data-plane gate requires all of the following:
 - An initial session clock mapping
 - One client-to-server clock-sync frame ordered before the first data frame on the creator generation
 
-The `session-created` response means that authentication, target authorization, initial resolution, and target socket
-creation have completed. It includes the timestamps needed for the client to derive the initial session clock mapping.
-The client then sends exactly one clock-sync frame as the generation's first in-session frame. Fresh queued data can
-follow in the next carrier write. Clock synchronization requires no acknowledgement and adds no extra round trip before
-the first data packet.
+The server hello with result `Created` means that authentication, target authorization, initial resolution, and target
+socket creation have completed. It includes the timestamps needed for the client to derive the initial session clock
+mapping. The client then sends exactly one clock-sync frame as the generation's first in-session frame. Fresh queued
+data can follow in the next carrier write. Clock synchronization requires no acknowledgement and adds no extra round
+trip before the first data packet.
 
 The successful bootstrap and earliest data-plane activation path is:
 
@@ -501,7 +501,7 @@ sequenceDiagram
     C->>A: Prepare carrier
     A->>S: Authenticated create
     S->>S: Authorize and prepare target
-    S-->>A: Session created with timestamps
+    S-->>A: Signed server hello (Created)
     A-->>C: Session and clock sample
   and Other candidates
     C->>N: Attempt creation independently
@@ -511,14 +511,14 @@ sequenceDiagram
   C->>C: Install initial clock mapping
   par Activate creator
     C->>A: Register generation
-    A->>S: Clock sync
-    A->>S: Fresh data
+    A->>S: CLOCK_SYNC
+    A->>S: DATA
     S->>S: Forward datagram to target
   and Join other lanes
     N->>N: Finish prior attempt and reconnect
     N->>S: Join selected session
-    S-->>N: Lane accepted
-    N->>S: Clock sync
+    S-->>N: Signed server hello (Accepted)
+    N->>S: CLOCK_SYNC
   end
 ```
 
@@ -583,17 +583,17 @@ generation and enters reconnect backoff. A terminal lane rejection during a join
 disables that lane for the session. Session replacement evaluates the configured lanes again. A client that terminated
 after all candidates were rejected requires a restart after its configuration or remote deployment is corrected.
 
-Raw-stream responses, WireHop WebSocket admission rejections, and in-session error frames carry machine-readable error
-classes. A WireHop admission rejection for a successfully parsed WebSocket request carries an authenticated binary
-rejection in the `WireHop-Rejection` response header. Its signed class and scope override the HTTP status for client
-lifecycle decisions. Missing, malformed, or unverifiable rejection metadata leaves the HTTP status in control. A
-verified rejection with the wrong request nonce rejects the lane as an unexpected response. Retry behavior never depends
-on free-form diagnostic text. The `lane_rejected` class always has lane scope. The `session_gone` and `session_rejected`
-classes always have session scope. A `retryable` error may use either scope according to the resource that failed. A
-lane-scoped retryable error reconnects only that stable lane identity. A session-scoped retryable error replaces the
-complete session after bounded backoff. An in-session `session_rejected` or session-scoped `retryable` error received on
-an admitted lane applies to the complete session rather than only its carrying lane. Raw servers return an
-HMAC-authenticated terminal rejection when the client hello uses an unsupported WireHop version.
+Admission rejections and in-session error frames carry machine-readable error classes. A WireHop admission rejection for
+a successfully parsed WebSocket request carries an authenticated binary rejection in the `WireHop-Rejection` response
+header. Its signed class and scope override the HTTP status for client lifecycle decisions. Missing, malformed, or
+unverifiable rejection metadata leaves the HTTP status in control. A verified rejection with the wrong request nonce
+rejects the lane as an unexpected response. Retry behavior never depends on free-form diagnostic text. The
+`lane_rejected` class always has lane scope. The `session_gone` and `session_rejected` classes always have session
+scope. A `retryable` error may use either scope according to the resource that failed. A lane-scoped retryable error
+reconnects only that stable lane identity. A session-scoped retryable error replaces the complete session after bounded
+backoff. An in-session `session_rejected` or session-scoped `retryable` error received on an admitted lane applies to
+the complete session rather than only its carrying lane. Raw servers return an HMAC-authenticated terminal rejection
+when the client hello uses an unsupported WireHop version.
 
 ### Reconnection policy
 
@@ -664,9 +664,9 @@ while each packet remains fresh and queue capacity is still available. Packets a
 transmission store are not carried into the replacement session. Removing an old generation may apply its normal
 one-time migration to another lane in the old session, but the replacement session never retransmits that packet.
 
-An explicit session-close control received on an admitted lane, an unrecoverable session worker error, or reconnect
-grace expiry moves the session to `closed`. Explicit client shutdown gives the close control up to 200 milliseconds to
-complete a carrier write before closing its lanes. Connection loss alone is never interpreted as an explicit close.
+A `CLOSE_SESSION` frame received on an admitted lane, an unrecoverable session worker error, or reconnect grace expiry
+moves the session to `closed`. Explicit client shutdown gives the close control up to 200 milliseconds to complete a
+carrier write before closing its lanes. Connection loss alone is never interpreted as an explicit close.
 
 The server closes every remaining member lane, clears its stored session secret, and releases target resolver state, UDP
 sockets, and retained packet state.
@@ -925,7 +925,7 @@ Carrier recovery and inner TCP recovery have independent state. Restoring an out
 sender's retransmission timer. Severe delay or loss can leave that sender waiting in retransmission backoff after the
 carrier is usable again. Packet expiry bounds retained encrypted work without promising immediate inner-flow recovery.
 
-Delivery reports acknowledge parsing at the peer. A changed delivery snapshot remains eligible for later report
+Lane progress reports acknowledge parsing at the peer. A changed delivery snapshot remains eligible for later report
 intervals until a carrier write completes. Carrier admission and failed lanes follow their own retry and reconnect
 policies. Other individual in-session control frames are best-effort and are not covered by a general control-message
 retransmission service. An unexpired transport packet may [migrate once](#connection-abandonment-and-packet-migration)
@@ -995,10 +995,10 @@ temporarily exceed the ordinary queued budget. The ingress queue keeps its origi
 retention accounting.
 
 When the queued-byte budget blocks admission, local commitment, queued expiry, or retained-capacity release publishes
-one coalesced session wake. The scheduler retries held ingress without fabricating a delivery report or waiting for the
-maintenance timer. The notification never blocks a carrier writer and carries no generation state or feedback credit. A
-stale wake only causes the scheduler to reconsider its current lanes. Committed-flight credit is still released only by
-a valid parsing report or complete generation drain.
+one coalesced session wake. The scheduler retries held ingress without fabricating a lane progress report or waiting for
+the maintenance timer. The notification never blocks a carrier writer and carries no generation state or feedback
+credit. A stale wake only causes the scheduler to reconsider its current lanes. Committed-flight credit is still
+released only by a valid parsing report or complete generation drain.
 
 ### Packet deadlines
 
@@ -1032,10 +1032,10 @@ prefix. The active write holds an independent packet-buffer reference until enco
 an abandoned generation cannot recycle payload memory still in use. Neither the ownership transition nor local write
 success releases retained capacity.
 
-Queued expiry reclaims its retained capacity. Once an entry enters the sent prefix, only a valid cumulative delivery
-report or complete generation drain can release its retained capacity. The transmission store is therefore also a
-per-lane feedback window. Sustainable throughput is bounded by that packet and byte window divided by the report return
-time. Reports trigger at 256 Data frames or 256 KiB, with an adaptive interval bounded by 25 milliseconds. Report
+Queued expiry reclaims its retained capacity. Once an entry enters the sent prefix, only a valid cumulative lane
+progress report or complete generation drain can release its retained capacity. The transmission store is therefore also
+a per-lane feedback window. Sustainable throughput is bounded by that packet and byte window divided by the report
+return time. Reports trigger at 256 Data frames or 256 KiB, with an adaptive interval bounded by 25 milliseconds. Report
 workers use one-shot timers only while progress or a retry remains pending.
 
 The default hard limits are 65,536 packets and 32 MiB per lane direction. These limits bound queued and committed memory
@@ -1052,14 +1052,14 @@ writer without a polling loop. Ordinary Data and WireGuard controls share normal
 discovery allowance, and all types count against the same committed prefix. The packet ceiling protects small-packet
 workloads, and the shared process budget also charges every padding transmission.
 
-Coordinated measurement first stops new ingress admission and drains the finite accepted work before closing Data gates.
-During that drain, each store captures temporary credit for four feedback cycles using the greatest of its lane's
+Coordinated RTT calibration first stops new ingress admission and drains the finite accepted work before closing Data
+gates. During that drain, each store captures temporary credit for four feedback cycles using the greatest of its lane's
 validated minimum, operating RTT, and latest observed RTT. The same capacity estimate, sampling allowance, and hard byte
 ceiling apply. This prevents a stale low-RTT window from trapping the accepted cut while calibration waits for its
-completion. Later timing or delivery reports can increase this credit until the Data gate closes, including when a peer
-requests calibration before the local RTT observation arrives. This also lets queued padding ahead of application Data
-finish without blocking the cut. Ordinary and discovery window settings retain their values, and the temporary credit
-does not validate a higher propagation minimum. Closing the Data gate prevents its further use, and completing or
+completion. Later timing or lane progress reports can increase this credit until the Data gate closes, including when a
+peer requests calibration before the local RTT observation arrives. This also lets queued padding ahead of application
+Data finish without blocking the cut. Ordinary and discovery window settings retain their values, and the temporary
+credit does not validate a higher propagation minimum. Closing the Data gate prevents its further use, and completing or
 expiring the operation clears it. All drain samples retain application-limited provenance.
 
 ### Expiry and memory reclamation
@@ -1097,8 +1097,8 @@ TCP cannot remove one stale application frame after its bytes have entered the s
 the stream, the only way to discard all bytes trapped behind that loss is to close the carrier connection.
 
 WireHop first requires cumulative parsing progress to stall for a path-aware guard. The guard is the greater of 250
-milliseconds or the longer of two estimated feedback cycles and serialization of a 16 KiB startup flight, plus two
-delivery report intervals and serialization of the first unreported frame. A feedback cycle is the greater of the lane
+milliseconds or the longer of two estimated feedback cycles and serialization of a 16 KiB startup flight, plus two lane
+progress report intervals and serialization of the first unreported frame. A feedback cycle is the greater of the lane
 RTT or half its RTT plus the observed report return delay. This calculation uses the greater of the operating average
 and the latest RTT, so a fresh delay increase does not look stalled while the average catches up. Including the flight
 time protects healthy low-rate carriers even when their first unreported frame is small. Sent-but-unreported packets may
@@ -1153,7 +1153,7 @@ generations remain subject to their independent ping and carrier write budgets.
 The abandonment sequence is:
 
 1. Stop assigning new packets to the affected lane generation
-2. Attempt to queue a lane-abandon control frame on another connected lane, preferring the earliest predicted delivery
+2. Attempt to queue an `ABANDON_LANE` frame on another connected lane, preferring the earliest predicted delivery
 3. Close the affected carrier connection without waiting for its outstanding bytes to drain
 4. Drain queued and sent-but-unreported state from the abandoned generation
 5. Requeue retained transport packets only when they are unexpired, have not migrated before, and can still meet their
@@ -1162,13 +1162,13 @@ The abandonment sequence is:
 7. Preserve the direction-local packet ID on the migrated copy
 8. Enter per-lane reconnect backoff, then start a replacement carrier connection with the next generation
 
-Closing one full-duplex TCP connection affects both directions. The lane-abandon frame identifies the lane and
+Closing one full-duplex TCP connection affects both directions. The `ABANDON_LANE` frame identifies the lane and
 generation so both peers stop using it, process their own retained outbound packets, and ignore late state updates. If
 the control frame cannot be delivered, connection closure triggers the same generation-specific cleanup.
 
 Each transport packet can migrate at most once. Migration is opportunistic and deadline-bound. It does not promise
-delivery, wait for an acknowledgment, retry repeatedly, or retain expired data. Delayed delivery reports can cause a
-packet already parsed by the peer to be migrated conservatively, so direction-local packet deduplication remains
+delivery, wait for an acknowledgment, retry repeatedly, or retain expired data. Delayed lane progress reports can cause
+a packet already parsed by the peer to be migrated conservatively, so direction-local packet deduplication remains
 mandatory.
 
 Generation removal and replacement check current parsing progress as well as cached degradation state when selecting a
@@ -1191,9 +1191,16 @@ The long-term token is a nonempty HMAC key of at most 4096 bytes. It has no wire
 requests transmit only the authentication tag. Both endpoints must use exactly the same key bytes. Deployments should
 generate a high-entropy random value rather than a human password.
 
+All carriers use the same signed [server hello](#admission-messages). The long-term token authenticates creation
+responses. A retained session's secret authenticates its join responses. When a session is absent, the server uses the
+long-term token to sign the rejection. On a join, the client accepts this fallback only for `session_not_found` with
+class `session_gone` and session scope. The client checks that a successful response matches the request operation and
+path group. Join acceptance must also match the requested session ID.
+
 Each configured lane maintains an authentication-only estimate of its server's Unix time. Before receiving an
 authenticated sample, it uses the local wall clock. A signed response supplies the server time and echoes the request
-nonce. After verifying both, the client advances that sample with local wall-clock elapsed time for later admission
+nonce. The client checks the HMAC and nonce before updating its estimate. A success also requires a matching result and
+a usable clock mapping. The client advances the sample with local wall-clock elapsed time for later admission
 timestamps. This includes time spent suspended. A backward local-clock adjustment temporarily freezes the estimate
 rather than moving it backward. A later authenticated response replaces the sample, so an authentication-time mismatch
 can be corrected without widening the acceptance window. This estimate never changes the operating-system clock and is
@@ -1227,13 +1234,8 @@ TCP and TLS lanes send the binary client hello defined in [Admission messages](#
 bytes before the tag, including the mode and the body length. Creation uses the long-term token as the HMAC key. Join
 uses the retained session secret.
 
-The server authenticates creation responses and pre-session rejections with the long-term token. Once a join resolves an
-existing session, its acceptance or rejection uses that session's secret. An unknown-session `session_gone` rejection
-uses the long-term token because the server has no retained session secret. The client accepts that fallback only for a
-`session_not_found` code with session-gone class and session scope. The response authenticates the server Unix time and
-echoed request nonce under the same HMAC. An unsupported-version rejection can use a zero nonce because the request
-layout is unknown. Such a response cannot match a pending attempt. The client rejects the lane without updating its
-authentication clock.
+An unsupported-version rejection can use a zero nonce because the request layout is unknown. Such a response cannot
+match a pending attempt. The client rejects the lane without updating its authentication clock.
 
 The long-term token is never sent directly. The returned session secret and all later control frames remain visible and
 modifiable on `tcp://`, so HMAC admission does not turn the carrier into a secure channel.
@@ -1252,10 +1254,11 @@ WebSocket clients carry the complete binary client hello in exactly one HTTP req
 Authorization: WireHop-HMAC <base64url-encoded-client-hello>
 ```
 
-Both creation and join use unpadded base64url with the same strict decoding rules as the rejection header below. The
-350-byte hello limit allows at most 467 encoded characters. The hello's mode selects creation with the long-term token
-or join with the retained session secret. Both operations use the same binary parser and field constraints as raw
-streams.
+The server matches the scheme name case-insensitively and accepts one or more ASCII spaces before the credential, as
+defined in [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.4). The client emits one space. Both
+creation and join use unpadded base64url with the same strict decoding rules as the rejection header below. The 350-byte
+hello limit allows at most 467 encoded characters. The hello's mode selects creation with the long-term token or join
+with the retained session secret. Both operations use the same binary parser and field constraints as raw streams.
 
 The HMAC input concatenates the four ASCII bytes `WHOW`, a one-byte method length, method bytes, a two-byte path length,
 escaped path bytes, and the canonical binary client hello without its final 32-byte authentication tag. The embedded
@@ -1275,26 +1278,26 @@ including an empty trailing query marker. The canonical escaped path is limited 
 16 KiB request-header budget together with the authorization value and Upgrade headers. Reverse proxies must preserve
 both the escaped path and `Authorization`.
 
-The server validates the WireHop authentication, target, lane, generation, path-group, nonce, and timestamp fields
-before accepting the WebSocket upgrade. It applies the same creation nonce cache and atomic join timestamp and
-generation reservation as raw-stream admission. A creation nonce remains cached until the complete inclusive
-timestamp-validity window has elapsed. A repeated creation nonce returns `replay`, and a consumed join generation
-returns `stale_generation`.
+The server checks the HTTP/1.1 Upgrade headers, including the WebSocket version, key, origin when present, and exact
+subprotocol offer, before consuming a creation nonce, reserving a join generation, or allocating a session. A failed
+check returns an unsigned HTTP error and leaves detached sessions available for reconnect. The server validates the
+WireHop authentication, target, lane, generation, path-group, nonce, and timestamp fields before accepting the WebSocket
+upgrade. It applies the same creation nonce cache and atomic join timestamp and generation reservation as raw-stream
+admission. A creation nonce remains cached until the complete inclusive timestamp-validity window has elapsed. A
+repeated creation nonce returns `replay`, and a consumed join generation returns `stale_generation`.
 
 The direct server uses a 16 KiB request-header budget, and the client limits relay or proxy response headers to 16 KiB
 during the WebSocket handshake.
 
-WireHop admission rejections for a successfully parsed request use the same signed server hello as raw-stream carriers.
-The server writes the unpadded base64url encoding into one `WireHop-Rejection` response header. The header is limited to
-768 characters, derived from the 576-byte maximum server hello. Decoding rejects CR, LF, padding, and nonzero unused
-trailing bits. An explicit CR/LF check is necessary because Go
-[Base64 strict decoding](https://pkg.go.dev/encoding/base64#Encoding.Strict) still ignores those characters. Creation
-rejections use the long-term token. Rejections for a retained session use its session secret. An unknown-session
-rejection uses the long-term token because no session secret remains. The signed response includes the request nonce,
-server Unix time, error code, class, scope, and bounded diagnostic.
+After a successful Upgrade the server sends its signed acceptance in a dedicated binary message. On admission rejection
+it instead sends the signed rejection in one `WireHop-Rejection` response header before Upgrade. Its unpadded base64url
+encoding occupies at most 768 characters, derived from the 576-byte maximum server hello. Decoding rejects CR, LF,
+padding, and nonzero unused trailing bits. An explicit CR/LF check is necessary because Go
+[Base64 strict decoding](https://pkg.go.dev/encoding/base64#Encoding.Strict) still ignores those characters.
 
-Authentication and clock-skew rejections use HTTP 401, target denial uses 403, replay and generation conflicts use 409,
-an unknown session uses 410, admission rate limiting uses 429, and temporary server failures use 5xx.
+Authentication and clock-skew rejections use HTTP 401 with `WWW-Authenticate: WireHop-HMAC`. Target denial uses 403,
+replay and generation conflicts use 409, an unknown session uses 410, admission rate limiting uses 429, and temporary
+server failures use 5xx.
 
 Failures before WireHop parses the admission fields and failures in WebSocket Upgrade validation can produce unsigned
 HTTP responses or close the connection. These failures do not carry authenticated WireHop rejection metadata.
@@ -1309,6 +1312,11 @@ It does not follow HTTP redirects during WebSocket admission. A lane URL is an e
 the signed hello to a redirected URL would weaken that boundary. Unsigned HTTP 408, 429, and 5xx responses are
 retryable. Every other unsigned non-upgrade HTTP response permanently rejects only that lane candidate. In particular,
 HTTP 410 triggers session replacement only when its rejection metadata authenticates a `session_gone` result.
+
+An invalid HTTP 101 response, including a missing, repeated, or incorrect subprotocol selection, disables that lane
+candidate. After a valid Upgrade, the client allows one handshake timeout for the complete server hello. A local timeout
+or transport interruption during this exchange is retryable. The client ignores `WireHop-Rejection` on every HTTP 101
+response.
 
 ## TLS policy
 
@@ -1403,13 +1411,12 @@ burst, the writer sends one data batch before another control burst. Fairness co
 During a bounded timing drain, Data writes pause while ordinary controls remain eligible, so report progress can
 complete the drain.
 
-Ping, Pong, Measurement, Clock sync, Session close, Lane abandon, and Error end the current control batch. A boundary
-frame at the head is sent alone. A boundary frame after ordinary controls is the last frame in their batch. Ordinary
-control queue order is preserved, while the reserved Pong queue has priority at the start of a control burst. Builders
-sample timestamps at the writer, and success callbacks run in queue order only after the complete carrier write
-succeeds. Ping exposure is published before writing because feedback can return on another lane before local completion.
-A rejected queue admission does not consume a Ping ID. A builder or carrier failure ends the generation and does not
-imply per-frame transactional completion.
+Only a `LANE_PROGRESS` frame allows the writer to append another control to the current batch. Every other control ends
+the batch and is sent alone if it comes first. Ordinary control queue order is preserved, while the reserved Pong queue
+has priority at the start of a control burst. Builders sample timestamps at the writer, and success callbacks run in
+queue order only after the complete carrier write succeeds. Ping exposure is published before writing because feedback
+can return on another lane before local completion. A rejected queue admission does not consume a Ping ID. A builder or
+carrier failure ends the generation and does not imply per-frame transactional completion.
 
 ### Carrier reads
 
@@ -1419,8 +1426,8 @@ the header, the reader consumes the header before refilling. Larger contents use
 frame is available, the reader also returns any complete buffered followers within the batch limit. WebSocket borrowing
 stays within the current binary message.
 
-Each WebSocket binary message can contain up to 131,108 bytes, the size of two maximum encoded frames. The limit applies
-to the combined message across all its WebSocket fragments.
+After the server hello, each WebSocket binary message can contain up to 131,108 bytes, the size of two maximum encoded
+frames. The limit applies to the combined message across all its WebSocket fragments.
 
 The reader owns each returned Data region exclusively until the next carrier read. It decodes each region once,
 restoring any omitted transport prefix over consumed metadata. UDP submission consumes the resulting contiguous datagram
@@ -1430,21 +1437,22 @@ TCP and TLS readers borrow complete buffered frames before changing the socket r
 its current context. A read that needs more bytes applies that call's deadline before refilling the buffer, including
 clearing a deadline from an earlier admission phase. Returned frame payloads remain valid until the next read call.
 
-WebSocket receivers decode incrementally without requiring a message's closing fragment before returning a complete
-prefix. The carrier library fills each requested payload read within its current WebSocket frame. A 32 KiB reader refill
-can therefore wait for the remaining bytes of that frame, up to the requested length, before exposing a complete WireHop
-prefix. A later malformed frame cannot undo a valid prefix already delivered. An incomplete frame at a normal WebSocket
-message boundary is a protocol violation. A transport disconnection before that boundary is a recoverable carrier
-failure. TLS also must receive and authenticate a complete record before exposing its contents. Coalescing can therefore
-change receive latency even without a collection timer. The frame budget and timing boundaries bound the amount of
-coalesced work. Liveness checks still govern a blocked carrier. Read-ahead provides no per-packet latency guarantee.
+After admission, WebSocket receivers decode incrementally without requiring a message's closing fragment before
+returning a complete prefix. The carrier library fills each requested payload read within its current WebSocket frame. A
+32 KiB reader refill can therefore wait for the remaining bytes of that frame, up to the requested length, before
+exposing a complete WireHop prefix. A later malformed frame cannot undo a valid prefix already delivered. An incomplete
+frame at a normal WebSocket message boundary is a protocol violation. A transport disconnection before that boundary is
+a recoverable carrier failure. TLS also must receive and authenticate a complete record before exposing its contents.
+Coalescing can therefore change receive latency even without a collection timer. The frame budget and timing boundaries
+bound the amount of coalesced work. Liveness checks still govern a blocked carrier. Read-ahead provides no per-packet
+latency guarantee.
 
 Transport EOF remains distinct from WebSocket message EOF across HTTP upgrade buffering, TLS, and proxy routes. A failed
 WebSocket payload read exposes no partial bytes because client masking may not have been removed yet. Complete WireHop
 prefixes returned by successful payload reads remain deliverable before a later transport failure.
 
-WebSocket cancellation applies to the current read, including when another call opened the message. Clock sync reads
-enforce their admission deadline independently of lane cancellation.
+WebSocket cancellation applies to the current read, including when another call opened the message. The server reads
+`CLOCK_SYNC` under its own handshake deadline.
 
 ### UDP batching and buffer ownership
 
@@ -1506,14 +1514,16 @@ WireHop measures the complete carrier instance as one lane. The server marks eve
 `Cache-Control: no-store`.
 
 The reverse proxy must preserve the exact request path and `Authorization` header, forward the HTTP/1.1 Upgrade and
-selected subprotocol, pass the `WireHop-Rejection` response header, permit a long-lived full-duplex upgraded stream, and
-use timeouts compatible with the intended lane lifetime. It must not cache, intercept, or replace WireHop admission
-responses. Redirects and path rewriting are incompatible with authenticated lane joins. TLS termination at the proxy is
-allowed. The WireHop listener scheme must match the proxy-to-server connection, so a plaintext `ws://` upstream still
-requires `--allow-insecure` even when the client-facing URL is `wss://`.
+selected subprotocol, pass the `WWW-Authenticate` and `WireHop-Rejection` response headers, permit a long-lived
+full-duplex upgraded stream, and use timeouts compatible with the intended lane lifetime. It must not cache, intercept,
+or replace WireHop admission responses. Redirects and path rewriting are incompatible with authenticated lane joins. TLS
+termination at the proxy is allowed. The WireHop listener scheme must match the proxy-to-server connection, so a
+plaintext `ws://` upstream still requires `--allow-insecure` even when the client-facing URL is `wss://`.
 
-The client offers and the server requires the `wirehop.v1` WebSocket subprotocol. A missing or different negotiated
-subprotocol rejects the lane.
+The client offers and the server requires the exact `wirehop.v1` WebSocket subprotocol. A request can include other
+offers in the same or additional `Sec-WebSocket-Protocol` fields. The response must contain exactly one such field with
+the single value `wirehop.v1`, consistent with
+[RFC 6455 Section 11.3.4](https://www.rfc-editor.org/rfc/rfc6455.html#section-11.3.4).
 
 WebSocket compression is disabled because encrypted WireGuard payloads are effectively incompressible.
 
@@ -1551,8 +1561,8 @@ deadline of a concurrent TLS close.
 ## Frame protocol
 
 WireHop V1 frames delimit packets and control messages within a byte stream or WebSocket message. The client and server
-must agree on the admission and frame layouts. V1 does not negotiate individual layout revisions. Releases through
-v0.2.1 also use the V1 identifier with incompatible layouts. Upgrade both ends together.
+must agree on the admission and frame layouts. V1 does not negotiate individual layout revisions. Earlier builds use the
+same version and WebSocket subprotocol with incompatible layouts. Upgrade both ends together.
 
 ### Encoding conventions
 
@@ -1572,28 +1582,27 @@ unsigned integer milliseconds rounded up from runtime deadlines. Authentication 
 
 ### Admission messages
 
-Raw stream carriers exchange the client and server hellos below before in-session framing begins. After a WebSocket
-Upgrade, the server instead sends session-created or lane-accepted as the first WireHop frame. Both forms carry the
-accepted path group and clock-bootstrap timestamps defined by their layouts below. A creation response also carries the
-new session credentials. A lane carries no data before receiving its corresponding successful admission response.
+Every admitted generation exchanges one client hello and one server hello before in-session framing begins. Creation and
+join use the same layouts on all carriers. Success returns the accepted path group and clock-bootstrap timestamps.
+Creation also returns the new session credentials. The client must receive and authenticate a successful server hello
+before sending any in-session frame.
 
 An error response contains a stable machine-readable code, error class, scope, and printable-ASCII diagnostic. The scope
 identifies the session or lane generation when applicable. The error class distinguishes `retryable`, `lane_rejected`,
 `session_gone`, and `session_rejected` outcomes. Free-form diagnostics never determine retry or exit behavior.
 Successful admission responses carry no diagnostic.
 
-Raw-stream admission responses use exact protocol codes and classes. WebSocket admission carries the same signed
-rejection as an unpadded base64url `WireHop-Rejection` response header because rejection occurs before the upgrade. Its
-HTTP status remains a conventional summary for intermediaries. In-session error frames carry the full code, class,
+When WireHop rejects a parsed WebSocket request, the HTTP response carries the server hello in the `WireHop-Rejection`
+header. The HTTP status summarizes the rejection for intermediaries. In-session error frames carry the full code, class,
 scope, lane ID, generation, and bounded diagnostic. The lane ID and generation fields remain present with zero values
 for session scope.
 
 Each binary hello uses an eight-byte preface followed by a bounded authenticated body. The preface contains four magic
 bytes, a big-endian `u16` version, and a big-endian `u16` body length. The body length includes the HMAC tag and
 excludes the preface. Raw stream readers reject an unknown preface or an out-of-bounds body length before reading or
-allocating the body. WebSocket readers bound the encoded header before decoding and validating the binary message.
-Fixed-width timestamps use network byte order. Lane IDs, generations, and path group IDs use canonical `uvarint`
-encoding. Raw rejection error codes use one byte.
+allocating the body. WebSocket readers bound each encoded admission header before decoding it and limit the first server
+message to the maximum server hello size. Fixed-width timestamps use network byte order. Lane IDs, generations, and path
+group IDs use canonical `uvarint` encoding. Rejection error codes use one byte.
 
 All carriers use the same client hello. `V` is the combined size of its three variable integers, and `N` is the length
 of the mode-specific suffix.
@@ -1616,7 +1625,7 @@ ordinary join with single-byte lane, generation, and group values occupies 80 by
 the tag, including the preface and body length. WebSocket admission prepends the method and path binding described in
 [Authentication for WebSocket lanes](#authentication-for-websocket-lanes) to the HMAC input.
 
-The raw server hello starts with the following common prefix. `U(x)` denotes the shortest unsigned LEB128 size of `x`:
+The following prefix is common to all server hellos. `U(x)` denotes the shortest unsigned LEB128 size of `x`.
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
@@ -1629,7 +1638,7 @@ The raw server hello starts with the following common prefix. `U(x)` denotes the
 | 29 | Variable | Result-specific suffix |
 | After suffix | 32 | HMAC-SHA256 tag |
 
-The suffix contains exactly the fields belonging to its result:
+Each result has a distinct suffix.
 
 | Result | Suffix | Complete size |
 | --- | --- | --- |
@@ -1637,10 +1646,10 @@ The suffix contains exactly the fields belonging to its result:
 | Accepted | Receive and send times (two `u64`), session ID (16 bytes), path group ID (`uvarint`) | `93 + U(group)` |
 | Rejected | Error class (`u8`), error scope (`u8`), error code (`u8`), remaining diagnostic | `64 + diagnostic length` |
 
-An ordinary creation response occupies 126 bytes, and a lane-accepted response occupies 94 bytes. A rejection omits
-unused credentials, path group fields, and monotonic bootstrap timestamps. Its diagnostic is bounded to 512 bytes,
-giving the exact maximum server hello size of 576 bytes. Error codes are the defined one-byte enumeration, and unknown
-values are rejected.
+An ordinary creation response occupies 126 bytes, and a join acceptance occupies 94 bytes. A rejection omits unused
+credentials, path group fields, and monotonic bootstrap timestamps. Its diagnostic is bounded to 512 bytes, giving the
+exact maximum server hello size of 576 bytes. Error codes are the defined one-byte enumeration, and unknown values are
+rejected.
 
 Both hellos require a positive signed 64-bit Unix timestamp in seconds. The client nonce, lane ID, generation, and path
 group ID must be nonzero. All session IDs and session secrets must be nonzero when present.
@@ -1651,14 +1660,20 @@ than the send time. Rejections use only the authenticated Unix time for admissio
 
 ### Carrier mapping
 
-TCP and TLS carry length-prefixed frames on an ordered byte stream. Each WebSocket binary message carries one or more
-complete WireHop frames. A frame cannot span messages. Text messages, empty messages, and trailing partial frames are
-protocol violations.
+TCP and TLS carry the binary hellos directly on the ordered stream, followed by length-prefixed frames on success.
+
+WebSocket clients send the client hello in the Upgrade request as specified in
+[Authentication for WebSocket lanes](#authentication-for-websocket-lanes). HTTP 101 completes the Upgrade. The first
+server message must be binary and contain exactly one complete successful server hello without a WireHop frame header.
+It can span WebSocket fragments. The client reads the entire message before accepting it. A rejection after Upgrade, a
+partial hello, trailing bytes, or a repeated hello violates the protocol.
+
+Each subsequent server message and every client message carries one or more complete WireHop frames. A frame cannot span
+messages. Text messages, empty messages, and trailing partial frames are protocol violations.
 
 ### Frame format
 
-Every WireHop frame, including successful WebSocket admission responses and all post-admission traffic, uses this
-envelope:
+Every in-session frame has a common header followed by a type-specific payload.
 
 | Order | Encoding | Field |
 | ---: | --- | --- |
@@ -1669,32 +1684,34 @@ envelope:
 `E` is a one-bit presence flag. A value of `0` omits the high length byte, and `1` requires that byte. It does not
 negotiate a protocol extension or change the frame type.
 
-Types zero and 12 through 15 are invalid. The content length excludes the common header and cannot exceed 65,551 bytes.
-The common header occupies two bytes through content length 2047 and three bytes thereafter. When present, the extension
-byte must be nonzero, and the content length is `(base >> 4 & 0x7ff) | (extension << 11)`. An absent extension has value
-zero. For example, Data content lengths 32, 1452, 2048, and 65,551 have headers `03 02`, `c3 5a`, `03 80 01`, and
-`f3 80 20`. The maximum encoded frame is 65,554 bytes. A reader validates the bounded header before allocating content
-storage.
+Type zero is invalid. Types 10 through 15 are reserved and must be rejected. The content length excludes the common
+header and cannot exceed 65,551 bytes. The common header occupies two bytes through content length 2047 and three bytes
+thereafter. When present, the extension byte must be nonzero, and the content length is
+`(base >> 4 & 0x7ff) | (extension << 11)`. An absent extension has value zero. For example, Data content lengths 32,
+1452, 2048, and 65,551 have headers `02 02`, `c2 5a`, `02 80 01`, and `f2 80 20`. The maximum encoded frame is 65,554
+bytes. Readers check the frame type and its payload size limit from the header before waiting for or allocating the
+payload. Each payload parser then validates the required fields and their values.
 
 ### Frame types
 
-Protocol version 1 frame types are grouped by purpose: admission responses, Data and delivery feedback, clock mapping
-and timing measurements, then lane and session termination and errors. The registry and payload descriptions use the
-same order:
+V1 groups frames by clock initialization, data and progress, timing, and termination. The registry and payload
+descriptions use the same order.
+
+Frame names use nouns or noun phrases for information, state, and processes. In `CLOCK_SYNC`, `SYNC` stands for
+synchronization. Commands use a verb followed by its object, as in `CLOSE_SESSION`. `PING` and `PONG` keep their
+conventional names.
 
 | ID | Frame | Payload size | Allowed use |
 | ---: | --- | ---: | --- |
-| 1 | Session created | 51 to 78 bytes | Server to client, first WebSocket create response |
-| 2 | Lane accepted | 19 to 46 bytes | Server to client, first WebSocket join response |
-| 3 | Data | 32 to 65,551 bytes | Both directions after admission |
-| 4 | Delivery report | 5 to 50 bytes | Both directions after admission |
-| 5 | Clock sync | 2 to 20 bytes | Client to server, first post-admission frame |
-| 6 | Ping | 1 to 10 bytes | Both directions after admission |
-| 7 | Pong | 3 to 30 bytes | Both directions after admission |
-| 8 | Measurement | 1 to 35 bytes | Direction and phase depend on the measurement operation |
-| 9 | Lane abandon | 2 to 20 bytes | Both directions after admission |
-| 10 | Session close | 1 byte | Client to server after admission |
-| 11 | Error | 5 to 535 bytes | Both directions after admission |
+| 1 | `CLOCK_SYNC` | 2 to 20 bytes | Client to server, first post-admission frame |
+| 2 | `DATA` | 32 to 65,551 bytes | Both directions after admission |
+| 3 | `LANE_PROGRESS` | 5 to 50 bytes | Both directions after admission |
+| 4 | `PING` | 1 to 10 bytes | Both directions after admission |
+| 5 | `PONG` | 3 to 30 bytes | Both directions after admission |
+| 6 | `RTT_CALIBRATION` | 1 to 35 bytes | Direction and phase depend on the calibration operation |
+| 7 | `ABANDON_LANE` | 2 to 20 bytes | Both directions after admission |
+| 8 | `CLOSE_SESSION` | 1 byte | Client to server after admission |
+| 9 | `ERROR` | 5 to 535 bytes | Both directions after admission |
 
 Frame IDs identify message types and do not define sending order or scheduling priority. In the client-to-server
 direction, no other in-session frame may precede the generation's clock-sync frame. The server-to-client direction may
@@ -1708,21 +1725,14 @@ The following payload layouts omit the shared frame header. Integers use `uvarin
 specified. Named Boolean fields accept only `0` and `1`. Fixed field sequences end after their final field, while Data
 and Error consume their remaining content as specified below.
 
-#### Session created
+#### Clock sync
 
-Payload, in wire order: session ID (16 bytes), session secret (32 bytes), path group ID, server receive time, and server
-send time. Both times are in microseconds.
+The payload contains the client's request send time and response receive time in monotonic microseconds, in that order.
+The receive time must be at least the send time.
 
-This frame is the server's first WebSocket create response. The session ID, secret, and path group ID must be nonzero,
-and receive time cannot exceed send time. It is invalid on an already admitted lane.
-
-#### Lane accepted
-
-Payload, in wire order: session ID (16 bytes), path group ID, server receive time, and server send time. Both times are
-in microseconds.
-
-This frame is the server's first WebSocket join response. The session and path group IDs must be nonzero, and receive
-time cannot exceed send time. It is invalid on an already admitted lane.
+The client must send exactly one `CLOCK_SYNC` as its first in-session frame on each accepted generation. The server
+combines those two fields with the receive and send times from its admission response on the same generation. Clock
+mapping and its uncertainty determine whether the sample is usable.
 
 #### Data
 
@@ -1753,50 +1763,42 @@ otherwise. Overhead ranges from 2 to 15 bytes with an implicit prefix and from 6
 For example, layout byte `c4` selects a four-byte packet ID, a four-byte deadline, and an implicit prefix. A 1452-byte
 datagram then occupies 1459 bytes.
 
-The layout byte `00` followed by exactly 4092 opaque padding bytes denotes a capacity probe. No other Data content
-starting with zero is valid. A probe represents a zero ID and deadline. Its three-byte frame header, marker and padding
-total 4096 bytes, so four probes fit one full-sized TLS record and eight fit the carrier read buffer. Each probe counts
-toward cumulative Data feedback and encoded-byte thresholds. Padding never enters UDP, deduplication or migration.
+The `CAPACITY_PROBE` variant of Data uses layout byte `00` followed by exactly 4092 opaque padding bytes. No other Data
+content starting with zero is valid. A probe represents a zero ID and deadline. Its three-byte frame header, marker and
+padding total 4096 bytes, so four probes fit one full-sized TLS record and eight fit the carrier read buffer. Each probe
+counts toward cumulative Data feedback and encoded-byte thresholds. Padding never enters UDP, deduplication or
+migration.
 
 The WireHop protocol accepts at most 65,535 bytes of UDP payload for one datagram. UDP ingress reserves one additional
 receive-buffer byte and drops any larger datagram, so an unsupported IPv6 UDP jumbogram cannot be truncated into an
 apparently valid frame.
 
-#### Delivery report
+#### Lane progress
 
-Payload, in wire order: lane ID, generation, cumulative parsed Data-frame count, latest parsed Ping ID, and report delay
-in microseconds.
+The payload contains the lane ID, generation, cumulative parsed Data-frame count, latest parsed Ping ID, and report
+delay in microseconds, in that order.
 
-The lane ID and generation must be nonzero. The Data-frame count includes capacity padding and counts parsed frames, not
-unique WireGuard packet IDs or successful UDP writes. The Data-frame count and latest parsed Ping ID start at zero for
-each generation. The report identifies the generation being acknowledged independently of the lane carrying it.
-
-#### Clock sync
-
-The payload contains the client's request send time and response receive time in monotonic microseconds, in that order.
-The receive time must be at least the send time.
-
-Each accepted generation requires exactly one client-to-server Clock sync as its first in-session frame. The server
-combines those two fields with the receive and send times from its admission response on the same generation. Clock
-mapping and its uncertainty determine whether the sample is usable.
+The lane ID and generation must be nonzero. The Data-frame count includes capacity probes. It counts each parsed frame
+regardless of later deduplication or UDP delivery. The Data-frame count and latest parsed Ping ID start at zero for each
+generation. The report identifies the generation being acknowledged independently of the lane carrying it.
 
 #### Ping
 
-Payload: Ping ID.
+The payload contains only the Ping ID.
 
 Ping IDs are nonzero, start at 1 for each connection generation, and never wrap. Exhausting the counter ends that
 generation. Each lane permits one outstanding Ping in each direction. The sender retains its send time locally.
 
 #### Pong
 
-Payload, in wire order: Ping ID, receive time, and send time. Both times are in microseconds.
+The payload contains the Ping ID, receive time, and send time, in that order. Both times are in microseconds.
 
 The ID must match the sole outstanding Ping on the carrying lane after its writer has recorded the local send time.
 Receive time cannot exceed send time. Ping and Pong have no Data-pause semantics.
 
-#### Measurement
+#### RTT calibration
 
-Every Measurement starts with a kind. All remaining fields depend on that kind, with no unused fields on the wire:
+Every RTT calibration frame starts with a kind that determines the remaining fields. The sender omits unused fields.
 
 | Value | Kind | Direction | Remaining payload, in wire order |
 | ---: | --- | --- | --- |
@@ -1807,20 +1809,19 @@ Every Measurement starts with a kind. All remaining fields depend on that kind, 
 | 5 | Reply | Server to client | Operation ID, receive time `t2`, reply send time `t3`, remaining hold in microseconds |
 | 6 | Result | Client to server | Operation ID, `valid`, reply receive time `t4` |
 
-Request asks the client to consider a measurement without promising a pause. Only the client allocates operation IDs.
+Request asks the client to consider RTT calibration without promising a pause. Only the client allocates operation IDs.
 IDs are nonzero session counters independent of Ping IDs. Request has no operation ID. Exhausting the operation counter
-disables further measurements without disrupting Data. Concurrent targets share the operation ID and session pause,
-while each exchange uses its actual carrier generation.
+disables further calibration without disrupting Data. Concurrent targets share the operation ID and session pause, while
+each exchange uses its actual carrier generation.
 
 In Ready, `accepted = 1` confirms completed server preparation and prefix proof. A value of `0` rejects preparation
 without acquiring a pause for that request. In Result, `valid = 1` reports a client-validated and applied timing sample.
 A value of `0` rejects the result and requires `t4 = 0`. A valid result may have a zero timestamp. The server
 independently validates the sample before applying it. The readiness and result Booleans describe different facts.
 
-Measurement holds cannot exceed 4,000,000 microseconds. Probe requires a positive hold, and a zero Reply hold rejects
-the measurement. Receive time `t2` cannot exceed reply send time `t3`. The maximum content is a 35-byte Reply with
-full-width operation ID and timestamps and a four-byte hold. Readers reject larger Measurement content from its frame
-header before allocating payload storage.
+Calibration holds cannot exceed 4,000,000 microseconds. Probe requires a positive hold, and a zero Reply hold rejects
+the calibration. Receive time `t2` cannot exceed reply send time `t3`. The maximum content is a 35-byte Reply with a
+full-width operation ID and timestamps and a four-byte hold.
 
 Frames from retired connection generations are ignored. On a current generation, direction is checked before operation
 identity, so a wrong-direction message is a protocol violation even when its operation ID is stale. Request is a
@@ -1834,23 +1835,21 @@ lower or higher. Messages for unenrolled or completed targets are also ignored a
 enrolled target of the matching operation, these phases must match its expected phase, otherwise they are protocol
 violations. Every payload must end at its kind's final field.
 
-#### Lane abandon
+#### Abandon lane
 
-Payload, in wire order: lane ID and generation. Both must be nonzero.
+The payload contains the lane ID followed by the generation. Both must be nonzero. Either endpoint can request
+abandonment of that exact generation over any active lane.
 
-Either endpoint can request abandonment of that exact generation. The message identifies its target explicitly rather
-than assuming it is the carrying lane.
+#### Close session
 
-#### Session close
-
-Payload: close reason (`u8`).
+The payload contains one close reason (`u8`).
 
 | Value | Close reason |
 | ---: | --- |
 | 1 | `client_shutdown` |
 
-Only the client sends Session close after admission. The carrying lane binds it to the session, so it carries no session
-ID. Unknown reasons are protocol violations.
+Only the client can send `CLOSE_SESSION` after admission. The carrying lane binds it to the session, so it carries no
+session ID. Unknown reasons are protocol violations.
 
 #### Error
 
@@ -1913,7 +1912,7 @@ does not estimate capacity.
 Feedback is due immediately after idle or when unreported progress reaches 256 Data frames or 256 KiB of encoded Data.
 For smaller bursts the interval is the shorter of 25 milliseconds and one quarter of the latest usable RTT, with a
 1-millisecond minimum. The client seeds this interval from the admission exchange. The server completes the same
-exchange on receipt of Clock sync. Without a usable sample, the interval is 25 milliseconds. The timer starts at the
+exchange on receipt of `CLOCK_SYNC`. Without a usable sample, the interval is 25 milliseconds. The timer starts at the
 first parse beyond the most recent report snapshot, including progress during its write. While a snapshot is pending,
 further reports wait for a copy to complete or for four report intervals to elapse. The next report includes all
 progress to date. The timer stops when all progress is reported.
@@ -2029,16 +2028,16 @@ Parsing a matching Pong completes that lane-local exchange without waiting for s
 clock mapping and ordinary RTT, but it cannot raise the minimum or acquire a Data pause. A separate one-slot Pong queue
 preserves responses when the ordinary control queue is full. The writer prefers Pong at the start of each eight-control
 burst and ordinary controls within the remaining budget. Ready Data gets a turn after eight controls. A paused store
-remains gated without blocking control writes. Measurement phases end a control batch so their timestamps are sampled
-near carrier exposure. A phase that expired while queued is skipped without failing the lane.
+remains gated without blocking control writes. RTT calibration phases end a control batch so their timestamps are
+sampled near carrier exposure. A phase that expired while queued is skipped without failing the lane.
 
 A peer cannot issue its next Ping until it receives the previous Pong. That response has already left the reserved queue
 even if the local write has not returned. Another Ping while the queue is occupied violates the one-outstanding request
 rule and fails the generation instead of silently discarding a response.
 
-#### Coordinated RTT measurement
+#### Coordinated RTT calibration
 
-Coordinated RTT measurement uses an independent, client-owned session transaction. At most one operation owns Data gates
+Coordinated RTT calibration uses an independent, client-owned session transaction. At most one operation owns Data gates
 across all lanes. Repeated requests for the same generation coalesce. When preparation starts, each endpoint enrolls its
 current directional primary. The client includes its primary directly, and the server requests its primary without
 waiting for a separate timing-refresh decision. Every target sends its own Begin, Ready, Probe, Reply, and Result on its
@@ -2050,31 +2049,31 @@ out of order. The cohort cannot grow after timing begins. An empty unrequested s
 exchange. Every session lane's committed Data prefix must still drain to remove the session's own load from shared
 bottlenecks.
 
-##### Measurement exchange
+##### Calibration exchange
 
-The measurement exchange proceeds as follows:
+The calibration exchange proceeds as follows.
 
-1. The client reserves the session operation, requests its local ingress cut, and sends Measurement Begin immediately on
-   each enrolled carrier. Begin requests preparation without asserting that the client's prefix has already drained
+1. The client reserves the session operation, requests its local ingress cut, and sends Begin immediately on each
+   enrolled carrier. Begin requests preparation without asserting that the client's prefix has already drained
 2. Each endpoint pauses new ingress admission and drains accepted ingress, scheduler-held packets, and queued
-   application Data. It then closes its Data gates and awaits cumulative Delivery reports covering every committed
+   application Data. It then closes its Data gates and awaits cumulative lane progress reports covering every committed
    prefix. The server also requests any different directional primary and waits for Begin on every enrolled carrier
-   before sending Measurement Ready on each target's actual carrier. Client preparation proceeds concurrently
+   before sending Ready on each target's actual carrier. Client preparation proceeds concurrently
 3. Only after its local prefix proof and every target's Ready arrive does the client seal the cohort and queue each
-   target's Probe. Each target's writer samples `t1` and sends Measurement Probe on that actual carrier
+   target's Probe. Each target's writer samples `t1` and sends Probe on that actual carrier
 4. The server samples `t2` when parsing Probe and `t3` when its writer builds the corresponding Reply. A positive Reply
    hold promises continued session Data quiescence from `t3` until that fixed remaining budget expires
-5. The client samples `t4`, validates `RTT = (t4 - t1) - (t3 - t2)`, applies the result, and sends Measurement Result on
-   that same carrier. The server reconstructs and independently checks the sample before applying it. Client Data
-   resumes after every target's Result completes its carrier write. Server Data resumes after every target's Result is
-   applied or rejected
+5. The client samples `t4`, validates `RTT = (t4 - t1) - (t3 - t2)`, applies the result, and sends Result on that same
+   carrier. The server reconstructs and independently checks the sample before applying it. Client Data resumes after
+   every target's Result completes its carrier write. Server Data resumes after every target's Result is applied or
+   rejected
 
 Concurrent targets sample their actual carriers independently within the original fixed pause. One target's completion
 cannot release another target's quiet promise, and adding a target during preparation cannot extend the operation or its
 captured pause deadline. An unsolicited carrier cannot supply another target's timestamps or inherit its RTT.
 
-Each endpoint retains `t1` from its own Probe transaction. Reply carries only `t2` and `t3` and uses the operation ID,
-actual carrier generation, and expected phase to identify that retained sample.
+The client retains `t1` when sending Probe, and the server records it from that Probe. Reply carries only `t2` and `t3`.
+The operation ID, carrier generation, and expected phase identify the retained sample.
 
 A server that is busy, cooling down, or unable to queue a new drain sends a negative Ready on each requesting lane while
 the rejected ID remains the latest. Each lane needs its own response so the client can release the pause without waiting
@@ -2152,14 +2151,13 @@ phases cannot extend a pause. Deadline expiry resumes Data, and session shutdown
 completions cannot release a newer operation. Failure to measure is not a connection-liveness failure. Ordinary carrier
 errors still follow normal lane teardown.
 
-A server that wants a refresh sends a throttled Measurement Request without pausing Data. The client decides when to
-start. Every local attempt is followed by at least five seconds without another attempt and a quiet interval of at least
-49 times its actual supply pause duration, measured from pausing ingress admission until every current store and ingress
-reopen. Waiting for discovery does not incur pause cost. This bounds recurring pause cost to at most two percent in the
-runtime clock. End-to-end throughput loss can be higher. An inner transport can time out while feedback waits behind the
-pause and may need additional time to rebuild its congestion window after Data resumes. This is a local controller
-policy, not a wire requirement. Natural low RTT observations can still lower the minimum without any measurement
-transaction.
+A server that wants a refresh sends a throttled Request without pausing Data. The client decides when to start. Every
+local attempt is followed by at least five seconds without another attempt and a quiet interval of at least 49 times its
+actual supply pause duration, measured from pausing ingress admission until every current store and ingress reopen.
+Waiting for discovery does not incur pause cost. This bounds recurring pause cost to at most two percent in the runtime
+clock. End-to-end throughput loss can be higher. An inner transport can time out while feedback waits behind the pause
+and may need additional time to rebuild its congestion window after Data resumes. This is a local controller policy, not
+a wire requirement. Low RTT samples from ordinary traffic can still lower the minimum between calibrations.
 
 Requests for another carrier can join during preparation without acquiring another pause or consuming another operation
 ID. Including both directional primaries lets them calibrate independently before the shared cost governor starts its
@@ -2195,9 +2193,9 @@ same ingress owner across session replacements.
 Data commitment and Data gate closure use the same store mutex. A carrier registered during preparation inherits supply
 provenance and drain credit before becoming eligible. Once the operation is quiet, a new carrier also inherits its
 closed Data gate. Replacing, removing, or abandoning any generation revokes prefix proof because discarding a prefix
-does not prove that the peer parsed it. Revocation does not retract an exposed quiet promise. Expiry maintenance,
-Delivery reports, Ping/Pong, and other controls continue independently. Drain preparation runs outside the carrier
-writer, so it cannot prevent control progress. Measurement phases use the ordinary bounded control queue. Saturation
+does not prove that the peer parsed it. Revocation does not retract an exposed quiet promise. Expiry maintenance, Lane
+progress reports, Ping/Pong, and other controls continue independently. Drain preparation runs outside the carrier
+writer, so it cannot prevent control progress. RTT calibration phases use the ordinary bounded control queue. Saturation
 before exposure drops the attempt. Saturation after a promise leaves expiry responsible for bounded recovery.
 
 WireGuard handshake and cookie packets use Data frames and therefore share this bounded supply pause. No packet lifetime
@@ -2281,10 +2279,10 @@ expiry while allowing bounded uncertainty between endpoint clocks.
 
 ### Feedback and timing
 
-Delivery reports acknowledge peer parsing and release an exact retained FIFO prefix. The same feedback supplies flight
-credit, delivery-rate samples, and proof that a measurement's committed Data prefix has drained. Local write completion
-and kernel TCP acknowledgments cannot establish these application-level facts. A cumulative byte field is unnecessary
-because retained descriptors reconstruct the acknowledged bytes from the cumulative Data count.
+Lane progress reports acknowledge peer parsing and release an exact retained FIFO prefix. The same feedback supplies
+flight credit, delivery-rate samples, and proof that a measurement's committed Data prefix has drained. Local write
+completion and kernel TCP acknowledgments cannot establish these application-level facts. A cumulative byte field is
+unnecessary because retained descriptors reconstruct the acknowledged bytes from the cumulative Data count.
 
 Report delay records receiver-side waiting before the carrier write. The scheduler discounts that wait and estimated
 return propagation when scoring retained work. Reports may travel over an alternate lane, so they explicitly identify
@@ -2304,11 +2302,11 @@ clock mapping without sending a timestamp merely to have it echoed. The calculat
 [RFC 5905](https://www.rfc-editor.org/rfc/rfc5905.html#section-8).
 
 Only the Ping initiator completes the ordinary sample. The responder obtains its own ordinary samples by initiating its
-own Ping. In a coordinated Measurement, the server also validates the complete sample after receiving the Result's `t4`,
-so Probe carries `t1` and both endpoints retain it under the operation's ID, carrier generation, and phase. Reply does
-not repeat that timestamp.
+own Ping. During RTT calibration, the server also validates the complete sample after receiving the Result's `t4`, so
+Probe carries `t1` and both endpoints retain it under the operation's ID, carrier generation, and phase. Reply does not
+repeat that timestamp.
 
-Ping maintains liveness and ordinary timing without pausing Data. Dedicated Measurement phases coordinate a bounded
+Ping maintains liveness and ordinary timing without pausing Data. Dedicated RTT calibration phases coordinate a bounded
 session-wide drain before raising the minimum RTT. Raising that minimum from queued samples would enlarge flight credit
 and could reinforce the same queueing. Draining only one lane would leave other lanes in the session able to load a
 shared bottleneck. The operation therefore retains explicit preparation, prefix proof, generation ownership, and fixed
@@ -2336,7 +2334,7 @@ WebSocket client masking remains mandatory over TLS under
 [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455.html#section-5.3). WireHop disables compression and coalesces only
 frames already ready for writing. Complete frames buffered within the current WebSocket message require no blocking
 operation or per-call cancellation callback. Reads that need more bytes retain cancellation for that call, including
-when admission and runtime use different contexts.
+when the initial `CLOCK_SYNC` and later frames use different contexts.
 
 ## CLI model
 
@@ -2450,7 +2448,7 @@ WireHop uses built-in defaults for resource limits and timing policies. The CLI 
 | Raw request writing, raw joins, and HTTP request writing | 10 seconds |
 | HTTP header reading and first clock-sync frame | 10 seconds |
 | Authenticated creation response including target preparation | 30-second target lookup plus 10-second response budget |
-| WebSocket first admission frame after Upgrade | 10 seconds |
+| WebSocket server hello after Upgrade | 10 seconds |
 | Session creation attempt per candidate lane | 2 minutes, covering dial, target lookup, and six handshake budgets |
 | Server listener preparation, shared across all listeners | 30 seconds |
 | Initial and runtime target DNS lookup | 30 seconds |
@@ -2460,7 +2458,7 @@ WireHop uses built-in defaults for resource limits and timing policies. The CLI 
 | WireGuard handshake and cookie packet lifetime | 5 seconds |
 | WireGuard transport packet lifetime | 5 seconds |
 | UDP delivery operation | 1 second |
-| Delivery-report trigger | 256 Data frames, 256 KiB, or RTT/4 clamped to 1 to 25 milliseconds |
+| Lane progress trigger | 256 Data frames, 256 KiB, or RTT/4 clamped to 1 to 25 milliseconds |
 | Deadline-risk abandonment check while work exists | 25 milliseconds |
 | Ping interval and timeout | 1 second active, idle backoff to 15 seconds, and 10-second receive inactivity timeout |
 | Complete carrier write operation | 10 seconds |
@@ -2470,7 +2468,7 @@ WireHop uses built-in defaults for resource limits and timing policies. The CLI 
 | Pending preparation resume check | 1 second, only while dialing or admitting |
 | Initial lane RTT and delivery rate | 100 milliseconds and 1,000,000 bytes per second |
 | Reconnect backoff and stability reset | 100 milliseconds initial, 5 seconds maximum, reset after 30 seconds healthy |
-| Graceful client session-close attempt | 200 milliseconds |
+| Graceful `CLOSE_SESSION` attempt | 200 milliseconds |
 | TCP keepalive | Disabled on carrier sockets. WireHop owns lane liveness |
 
 The ping timeout starts after the request is written. Valid data and control frames extend its receive inactivity budget
@@ -2488,7 +2486,7 @@ recoverable carrier failure. Reverse-proxy idle and read/write limits are indepe
 
 Raw TLS handshakes finish before the server starts a fresh request-reading budget. Client WebSocket preparation has
 separate limits for proxy TLS, CONNECT or SOCKS tunneling, origin TLS, HTTP request writing, response headers, and the
-first admission frame. Response-header timing starts after the request is written. Creation permits 40 seconds for
+server hello after Upgrade. Response-header timing starts after the request is written. Creation permits 40 seconds for
 response headers or a raw creation response, while joins permit 10 seconds. A WebSocket attempt also has a combined cap
 covering its actual stages. The slowest supported creation route, WSS through an HTTPS proxy, fits the 2-minute
 candidate cap including the first-hop dial. Faster routes retain their smaller phase-derived cap. Successful request

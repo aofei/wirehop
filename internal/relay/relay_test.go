@@ -34,13 +34,13 @@ func (c *testClock) NowMicros() uint64 {
 type testLaneObserver struct {
 	lane          *Lane
 	source        protocol.LaneGeneration
-	report        protocol.DeliveryReport
+	report        protocol.LaneProgress
 	receiveMicros uint64
 	result        chan error
 }
 
-func (o *testLaneObserver) ObserveDeliveryReport(_ context.Context, source protocol.LaneGeneration,
-	report protocol.DeliveryReport, receiveMicros uint64, result chan error) error {
+func (o *testLaneObserver) ObserveLaneProgress(_ context.Context, source protocol.LaneGeneration,
+	report protocol.LaneProgress, receiveMicros uint64, result chan error) error {
 	o.source = source
 	o.report = report
 	o.receiveMicros = receiveMicros
@@ -48,7 +48,7 @@ func (o *testLaneObserver) ObserveDeliveryReport(_ context.Context, source proto
 	return nil
 }
 
-func TestLaneReadControlDeliveryReportSource(t *testing.T) {
+func TestLaneReadControlLaneProgressSource(t *testing.T) {
 	observer := &testLaneObserver{}
 	lane := &Lane{
 		clock:      &testClock{now: 12345},
@@ -56,12 +56,12 @@ func TestLaneReadControlDeliveryReportSource(t *testing.T) {
 		laneID:     protocol.LaneID(2),
 		generation: 7,
 	}
-	report := protocol.DeliveryReport{
+	report := protocol.LaneProgress{
 		LaneID:     protocol.LaneID(3),
 		Generation: 9,
 		DataFrames: 1,
 	}
-	frame, err := protocol.MarshalDeliveryReport(report)
+	frame, err := protocol.MarshalLaneProgress(report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestLaneReadControlDeliveryReportSource(t *testing.T) {
 	}
 }
 
-func TestLaneReadDeliveryReports(t *testing.T) {
+func TestLaneReadLaneProgresss(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		invalid   bool
@@ -107,7 +107,7 @@ func TestLaneReadDeliveryReports(t *testing.T) {
 		want      error
 	}{
 		{name: "SerialResults", completed: 3, want: io.ErrUnexpectedEOF},
-		{name: "ValidationError", invalid: true, completed: 2, want: ErrInvalidDeliveryReport},
+		{name: "ValidationError", invalid: true, completed: 2, want: ErrInvalidLaneProgress},
 		{name: "MalformedReport", malformed: true, completed: 1, want: protocol.ErrInvalidControlFrame},
 		{name: "CanceledReader", cancel: true, completed: 1, want: context.Canceled},
 	} {
@@ -121,11 +121,11 @@ func TestLaneReadDeliveryReports(t *testing.T) {
 				registered := schedulerLane(t, byte(lane.laneID), 1, 1, 1_000_000)
 				lanes := map[protocol.LaneID]*scheduledLane{lane.laneID: registered}
 				for index := range 3 {
-					report := protocol.DeliveryReport{LaneID: lane.laneID, Generation: lane.generation}
+					report := protocol.LaneProgress{LaneID: lane.laneID, Generation: lane.generation}
 					if tt.invalid && index == 1 {
 						report.DataFrames = 1
 					}
-					frame, err := protocol.MarshalDeliveryReport(report)
+					frame, err := protocol.MarshalLaneProgress(report)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -186,16 +186,16 @@ func TestLaneReadDeliveryReports(t *testing.T) {
 
 func (*testLaneObserver) ObserveTiming(protocol.LaneID, uint64, clockmap.Sample) {}
 
-func (*testLaneObserver) ObserveMeasurement(protocol.LaneGeneration, protocol.Measurement, uint64) error {
+func (*testLaneObserver) ObserveRTTCalibration(protocol.LaneGeneration, protocol.RTTCalibration, uint64) error {
 	return nil
 }
 
-func (*testLaneObserver) ObserveLaneAbandon(context.Context, protocol.LaneGeneration) error {
+func (*testLaneObserver) ObserveAbandonLane(context.Context, protocol.LaneGeneration) error {
 	return nil
 }
 
-func (o *testLaneObserver) RouteDeliveryReport(report protocol.DeliveryReport, _ time.Time, complete func(bool)) bool {
-	frame, err := protocol.MarshalDeliveryReport(report)
+func (o *testLaneObserver) RouteLaneProgress(report protocol.LaneProgress, _ time.Time, complete func(bool)) bool {
+	frame, err := protocol.MarshalLaneProgress(report)
 	if err != nil {
 		return false
 	}
@@ -2010,8 +2010,8 @@ func TestLane(t *testing.T) {
 						t.Fatalf("pong = %+v, %v", pong, err)
 					}
 					sawPong = true
-				case protocol.FrameDeliveryReport:
-					report, err := protocol.ParseDeliveryReport(frame)
+				case protocol.FrameLaneProgress:
+					report, err := protocol.ParseLaneProgress(frame)
 					if err != nil || report.DataFrames > 2 {
 						t.Fatalf("report = %+v, %v", report, err)
 					}
@@ -2019,7 +2019,7 @@ func TestLane(t *testing.T) {
 				}
 			}
 		case <-deadline:
-			t.Fatal("timed out waiting for pong and delivery report")
+			t.Fatal("timed out waiting for pong and lane progress report")
 		}
 	}
 	cancel()
@@ -2063,7 +2063,7 @@ func TestLaneProtocolErrorIsPreserved(t *testing.T) {
 	}
 }
 
-func TestLaneAbandonUsesAbortiveClose(t *testing.T) {
+func TestAbandonLaneUsesAbortiveClose(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		cause     error
@@ -2193,8 +2193,8 @@ func TestLaneRejectsUnexpectedClockSync(t *testing.T) {
 	}
 }
 
-func TestLaneAcceptsSessionCloseOnlyWhenConfigured(t *testing.T) {
-	frame, err := protocol.MarshalSessionClose(protocol.CloseClientShutdown)
+func TestLaneAcceptsCloseSessionOnlyWhenConfigured(t *testing.T) {
+	frame, err := protocol.MarshalCloseSession(protocol.CloseClientShutdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2211,7 +2211,7 @@ func TestLaneAcceptsSessionCloseOnlyWhenConfigured(t *testing.T) {
 			lane := newTestLane(t, carrier, newTestEndpoint())
 			closed := make(chan protocol.CloseReason, 1)
 			if test.configure {
-				lane.sessionClose = func(reason protocol.CloseReason) { closed <- reason }
+				lane.closeSession = func(reason protocol.CloseReason) { closed <- reason }
 			}
 			result := make(chan error, 1)
 			go func() { result <- lane.Run(context.Background()) }()
@@ -2222,11 +2222,11 @@ func TestLaneAcceptsSessionCloseOnlyWhenConfigured(t *testing.T) {
 			select {
 			case reason := <-closed:
 				if !test.configure || reason != protocol.CloseClientShutdown {
-					t.Fatalf("session close reason = %d", reason)
+					t.Fatalf("CloseSession reason = %d", reason)
 				}
 			default:
 				if test.configure {
-					t.Fatal("configured session close was not reported")
+					t.Fatal("CloseSession did not invoke the configured callback")
 				}
 			}
 		})

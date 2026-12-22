@@ -267,8 +267,8 @@ func TestSchedulerRunRetriesSharedBudgetAfterRelease(t *testing.T) {
 				if got := budget.Usage(); got != (retention.Usage{Packets: 1, Bytes: realBytes}) {
 					t.Fatalf("resumed packet retention = %+v", got)
 				}
-				if err := scheduler.ObserveDeliveryReport(ctx, protocol.LaneGeneration{LaneID: 2, Generation: 1},
-					protocol.DeliveryReport{
+				if err := scheduler.ObserveLaneProgress(ctx, protocol.LaneGeneration{LaneID: 2, Generation: 1},
+					protocol.LaneProgress{
 						LaneID:     1,
 						Generation: 1,
 						DataFrames: 1,
@@ -571,7 +571,7 @@ func TestSchedulerFillTransportProbe(t *testing.T) {
 		}
 		releaseDatagrams(ownership[:count])
 		received := now.Add(300 * time.Millisecond)
-		report := protocol.DeliveryReport{DataFrames: uint64(count)}
+		report := protocol.LaneProgress{DataFrames: uint64(count)}
 		if progressed, err := lane.applyReport(report, uint64(received.UnixMicro()), received); err != nil || !progressed {
 			t.Fatalf("probe feedback = %t, %v", progressed, err)
 		}
@@ -626,7 +626,7 @@ func TestSchedulerFillTransportProbeStartupCredit(t *testing.T) {
 			report := func(frames uint64, elapsed time.Duration) {
 				t.Helper()
 				now = now.Add(elapsed)
-				if ok, err := probe.applyReport(protocol.DeliveryReport{DataFrames: frames}, uint64(now.UnixMicro()), now); err != nil || !ok {
+				if ok, err := probe.applyReport(protocol.LaneProgress{DataFrames: frames}, uint64(now.UnixMicro()), now); err != nil || !ok {
 					t.Fatalf("report %d = %t, %v", frames, ok, err)
 				}
 			}
@@ -795,7 +795,7 @@ func TestScheduledLanePingKeepsStartupWriteBudget(t *testing.T) {
 	lane := schedulerLane(t, 1, 1, 10_000, defaultInitialRateBytesPerSecond)
 	lane.rateObserved = false
 	t.Cleanup(func() { releaseTransmissions(lane.registration.Store.drain()) })
-	if progressed, err := lane.applyReport(protocol.DeliveryReport{PingID: 1}, 100_000, time.Unix(1, 0)); err != nil || !progressed {
+	if progressed, err := lane.applyReport(protocol.LaneProgress{PingID: 1}, 100_000, time.Unix(1, 0)); err != nil || !progressed {
 		t.Fatalf("ping feedback = %t, %v", progressed, err)
 	}
 	if lane.rateObserved || lane.registration.Store.writeBudget.Load() != 1024 {
@@ -902,7 +902,7 @@ func TestTransmissionStoreAcknowledgeMixedProbePrefix(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, stale, err := store.acknowledge(tt.packets, uint64(now.UnixMicro()))
-			if stale != tt.stale || tt.malformed && !errors.Is(err, ErrInvalidDeliveryReport) || !tt.malformed && err != nil {
+			if stale != tt.stale || tt.malformed && !errors.Is(err, ErrInvalidLaneProgress) || !tt.malformed && err != nil {
 				t.Fatalf("mixed prefix feedback = stale %t, %v", stale, err)
 			}
 			var bytes int
@@ -1309,7 +1309,7 @@ func TestScheduledLaneDeliveryRateAcceptsFasterFeedbackCarrier(t *testing.T) {
 	}
 	takeOneTransmission(t, lane.registration.Store)
 	now = now.Add(150 * time.Millisecond)
-	if progressed, err := lane.applyReport(protocol.DeliveryReport{
+	if progressed, err := lane.applyReport(protocol.LaneProgress{
 		LaneID:     1,
 		Generation: 1,
 		DataFrames: 1,
@@ -1351,7 +1351,7 @@ func TestSchedulerStalledProbePermitsInitialFailover(t *testing.T) {
 	if got.count != 1 || got.lanes[0] != second {
 		t.Fatal("unmeasured stalled path blocked a measured lower-rate alternative")
 	}
-	if progressed, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed || first.degraded {
+	if progressed, err := first.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed || first.degraded {
 		t.Fatalf("resumed parsing did not restore probe path: %t, %v", progressed, err)
 	}
 }
@@ -1405,7 +1405,7 @@ func TestSchedulerStalledProbeWithQueuedTransport(t *testing.T) {
 			if got := takeOneTransmission(t, second.registration.Store); got.PacketID != 1 || got.DeadlineMicros != uint64(deadline.UnixMicro()) {
 				t.Fatal("rescue changed the packet ID or deadline")
 			}
-			if progressed, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed || first.degraded {
+			if progressed, err := first.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed || first.degraded {
 				t.Fatalf("resumed parsing did not restore the probe path: %t, %v", progressed, err)
 			}
 		})
@@ -1640,7 +1640,7 @@ func TestSchedulerReplacementDiscardsProbeState(t *testing.T) {
 	}
 	takeOneTransmission(t, oldStore)
 	now = now.Add(10 * time.Millisecond)
-	if progressed, err := old.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+	if progressed, err := old.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 		t.Fatalf("old generation's real feedback = %t, %v", progressed, err)
 	}
 	if !old.rateObserved || oldStore.transportReported.Load() != minimumTransportProofBytes {
@@ -1697,7 +1697,7 @@ func TestSchedulerReplacementDiscardsProbeState(t *testing.T) {
 			name: "ProbeReport",
 			event: schedulerEvent{
 				kind: schedulerReport,
-				report: protocol.DeliveryReport{
+				report: protocol.LaneProgress{
 					LaneID:      1,
 					Generation:  1,
 					DataFrames:  2,
@@ -1709,7 +1709,7 @@ func TestSchedulerReplacementDiscardsProbeState(t *testing.T) {
 			name: "ImpossibleOldReport",
 			event: schedulerEvent{
 				kind:   schedulerReport,
-				report: protocol.DeliveryReport{LaneID: 1, Generation: 1, DataFrames: 99},
+				report: protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: 99},
 			},
 		},
 		{
@@ -1751,7 +1751,7 @@ func TestSchedulerReplacementDiscardsProbeState(t *testing.T) {
 		kind:          schedulerReport,
 		laneID:        1,
 		generation:    2,
-		report:        protocol.DeliveryReport{LaneID: 1, Generation: 2, DataFrames: 1},
+		report:        protocol.LaneProgress{LaneID: 1, Generation: 2, DataFrames: 1},
 		receiveMicros: uint64(now.UnixMicro()),
 		result:        result,
 	}, now, false)
@@ -1826,7 +1826,7 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 			}
 			assertFlightCreditTake(t, store, 1)
 			now = now.Add(1250 * time.Millisecond)
-			if progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+			if progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 				t.Fatalf("seed report = %t, %v", progressed, err)
 			}
 			// At 30 bytes/s, four 35 ms feedback cycles provide four bytes beyond the floor.
@@ -1861,7 +1861,7 @@ func TestSchedulerSmallRateIdleProbe(t *testing.T) {
 			}
 			assertFlightCreditTake(t, store, 0)
 			now = now.Add((protocol.ProbeFrameSize + 35_000) * time.Microsecond)
-			if progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 2}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+			if progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: 2}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 				t.Fatalf("probe report = %t, %v", progressed, err)
 			}
 			if lane.deliveryRate <= 100_000 || store.transportReported.Load() != wgpacket.TransportKeepaliveLength {

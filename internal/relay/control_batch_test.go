@@ -40,7 +40,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 				carrier := newTestCarrier()
 				carrier.writes = make(chan []protocol.Frame, 2*maximumConsecutiveControlFrames)
 				lane := newTestLane(t, carrier, newTestEndpoint())
-				control, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: protocol.LaneID(1), Generation: 1})
+				control, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: protocol.LaneID(1), Generation: 1})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -108,7 +108,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 	t.Run("TimingBoundary", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
-		report, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: 1, Generation: 1})
+		report, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: 1, Generation: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +132,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 	t.Run("NoWaitAndSuccessfulCallback", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
-		frame, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: protocol.LaneID(1), Generation: 1})
+		frame, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: protocol.LaneID(1), Generation: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +147,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 	t.Run("FailedWriteSuppressesCallbacks", func(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
-		frame, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: protocol.LaneID(1), Generation: 1})
+		frame, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: protocol.LaneID(1), Generation: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +173,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 			control:      make(chan controlWrite, maximumConsecutiveControlFrames),
 			writeTimeout: time.Second,
 		}
-		frame, err := protocol.MarshalDeliveryReport(protocol.DeliveryReport{LaneID: protocol.LaneID(1), Generation: 1})
+		frame, err := protocol.MarshalLaneProgress(protocol.LaneProgress{LaneID: protocol.LaneID(1), Generation: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,12 +209,19 @@ func TestLaneWriteControlBatch(t *testing.T) {
 	})
 
 	t.Run("Boundaries", func(t *testing.T) {
-		for _, boundary := range []protocol.FrameType{protocol.FramePing, protocol.FramePong, protocol.FrameMeasurement, protocol.FrameClockSync,
-			protocol.FrameSessionClose, protocol.FrameLaneAbandon, protocol.FrameError} {
+		for _, boundary := range []protocol.FrameType{
+			protocol.FrameClockSync,
+			protocol.FramePing,
+			protocol.FramePong,
+			protocol.FrameRTTCalibration,
+			protocol.FrameAbandonLane,
+			protocol.FrameCloseSession,
+			protocol.FrameError,
+		} {
 			for _, preceding := range []bool{false, true} {
 				carrier := newTestCarrier()
 				lane := newTestLane(t, carrier, newTestEndpoint())
-				ordinary := protocol.Frame{Type: protocol.FrameDeliveryReport}
+				ordinary := protocol.Frame{Type: protocol.FrameLaneProgress}
 				if preceding {
 					lane.SendControl(ordinary, nil)
 				}
@@ -241,7 +248,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 		lane := newTestLane(t, carrier, newTestEndpoint())
 		var order []int
 		for index := range 3 {
-			lane.SendControl(protocol.Frame{Type: protocol.FrameDeliveryReport}, func() {
+			lane.SendControl(protocol.Frame{Type: protocol.FrameLaneProgress}, func() {
 				if len(carrier.writes) != 1 {
 					t.Fatal("callback ran before carrier write completion")
 				}
@@ -268,7 +275,7 @@ func TestLaneWriteControlBatch(t *testing.T) {
 		carrier := newTestCarrier()
 		lane := newTestLane(t, carrier, newTestEndpoint())
 		called := false
-		lane.SendControl(protocol.Frame{Type: protocol.FrameDeliveryReport}, func() { called = true })
+		lane.SendControl(protocol.Frame{Type: protocol.FrameLaneProgress}, func() { called = true })
 		want := errors.New("scripted builder failure")
 		lane.control <- controlWrite{build: func(uint64) (protocol.Frame, error) { return protocol.Frame{}, want }}
 		count, err := lane.writeControlBatch(context.Background(), <-lane.control, maximumConsecutiveControlFrames)

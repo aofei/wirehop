@@ -147,7 +147,7 @@ func BenchmarkStreamConnReadFrame(b *testing.B) {
 	}
 	stream := NewStreamConn(connection)
 	peer := <-accepted
-	expected := protocol.Frame{Type: protocol.FramePing, Payload: make([]byte, 16)}
+	expected := protocol.Frame{Type: protocol.FramePing, Payload: []byte{1}}
 	encoded, err := protocol.MarshalFrame(expected)
 	if err != nil {
 		b.Fatal(err)
@@ -193,7 +193,7 @@ func BenchmarkWebSocketConnReadFrames(b *testing.B) {
 					for range frameCount {
 						var err error
 						message, err = protocol.AppendFrame(message, protocol.Frame{
-							Type:    protocol.FrameDeliveryReport,
+							Type:    protocol.FrameData,
 							Payload: make([]byte, 1420),
 						})
 						if err != nil {

@@ -10,64 +10,39 @@ import (
 )
 
 func TestControlFrameWireLayout(t *testing.T) {
-	const (
-		id1     = "01000000000000000000000000000000"
-		secret2 = "0200000000000000000000000000000000000000000000000000000000000000"
-	)
 	for _, tt := range []struct {
 		name    string
 		value   any
 		encoded string
 	}{
 		{
-			name: "SessionCreated",
-			value: SessionCreated{
-				SessionID:     testSessionID(1),
-				SessionSecret: testSessionSecret(2),
-				PathGroupID:   testPathGroupID(3),
-				ReceiveMicros: 128,
-				SendMicros:    16384,
-			},
-			encoded: "6103" + id1 + secret2 + "038001808001",
+			name:    "ClockSync",
+			value:   ClockSync{ClientSendMicros: 127, ClientReceiveMicros: 16384},
+			encoded: "41007f808001",
 		},
 		{
-			name: "LaneAccepted",
-			value: LaneAccepted{
-				SessionID:     testSessionID(1),
-				PathGroupID:   testPathGroupID(3),
-				ReceiveMicros: 128,
-				SendMicros:    16384,
-			},
-			encoded: "6201" + id1 + "038001808001",
-		},
-		{
-			name: "DeliveryReport",
-			value: DeliveryReport{
+			name: "LaneProgress",
+			value: LaneProgress{
 				LaneID:      testLaneID(1),
 				Generation:  128,
 				DataFrames:  127,
 				PingID:      1,
 				DelayMicros: 16383,
 			},
-			encoded: "74000180017f01ff7f",
+			encoded: "73000180017f01ff7f",
 		},
-		{
-			name:    "ClockSync",
-			value:   ClockSync{ClientSendMicros: 127, ClientReceiveMicros: 16384},
-			encoded: "45007f808001",
-		},
-		{name: "Ping", value: TimingPing{ID: 128}, encoded: "26008001"},
+		{name: "Ping", value: TimingPing{ID: 128}, encoded: "24008001"},
 		{
 			name:    "Pong",
 			value:   TimingPong{ID: 1, ReceiveMicros: 128, SendMicros: 16384},
-			encoded: "6700018001808001",
+			encoded: "6500018001808001",
 		},
 		{
-			name:    "LaneAbandon",
+			name:    "AbandonLane",
 			value:   LaneGeneration{LaneID: testLaneID(1), Generation: 128},
-			encoded: "3900018001",
+			encoded: "3700018001",
 		},
-		{name: "SessionClose", value: CloseClientShutdown, encoded: "1a0001"},
+		{name: "CloseSession", value: CloseClientShutdown, encoded: "180001"},
 		{
 			name: "LaneError",
 			value: ErrorFrame{
@@ -78,7 +53,7 @@ func TestControlFrameWireLayout(t *testing.T) {
 				Generation: 128,
 				Diagnostic: "ok",
 			},
-			encoded: "8b000a02010180016f6b",
+			encoded: "89000a02010180016f6b",
 		},
 		{
 			name: "SessionError",
@@ -88,7 +63,7 @@ func TestControlFrameWireLayout(t *testing.T) {
 				Scope:      ErrorScopeSession,
 				Diagnostic: "bad",
 			},
-			encoded: "8b000304020000626164",
+			encoded: "89000304020000626164",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,18 +79,12 @@ func TestControlFrameWireLayout(t *testing.T) {
 			var parsed any
 			var parseErr error
 			switch value := tt.value.(type) {
-			case SessionCreated:
-				encoded, err = MarshalSessionCreated(value)
-				parsed, parseErr = ParseSessionCreated(frames[0])
-			case LaneAccepted:
-				encoded, err = MarshalLaneAccepted(value)
-				parsed, parseErr = ParseLaneAccepted(frames[0])
-			case DeliveryReport:
-				encoded, err = MarshalDeliveryReport(value)
-				parsed, parseErr = ParseDeliveryReport(frames[0])
 			case ClockSync:
 				encoded, err = MarshalClockSync(value)
 				parsed, parseErr = ParseClockSync(frames[0])
+			case LaneProgress:
+				encoded, err = MarshalLaneProgress(value)
+				parsed, parseErr = ParseLaneProgress(frames[0])
 			case TimingPing:
 				encoded, err = MarshalTimingPing(value)
 				parsed, parseErr = ParseTimingPing(frames[0])
@@ -123,11 +92,11 @@ func TestControlFrameWireLayout(t *testing.T) {
 				encoded, err = MarshalTimingPong(value)
 				parsed, parseErr = ParseTimingPong(frames[0])
 			case LaneGeneration:
-				encoded, err = MarshalLaneAbandon(value)
-				parsed, parseErr = ParseLaneAbandon(frames[0])
+				encoded, err = MarshalAbandonLane(value)
+				parsed, parseErr = ParseAbandonLane(frames[0])
 			case CloseReason:
-				encoded, err = MarshalSessionClose(value)
-				parsed, parseErr = ParseSessionClose(frames[0])
+				encoded, err = MarshalCloseSession(value)
+				parsed, parseErr = ParseCloseSession(frames[0])
 			case ErrorFrame:
 				encoded, err = MarshalErrorFrame(value)
 				parsed, parseErr = ParseErrorFrame(frames[0])
@@ -177,71 +146,42 @@ func TestTimingFrames(t *testing.T) {
 	}
 }
 
-func TestDeliveryReport(t *testing.T) {
-	report := DeliveryReport{
+func TestLaneProgress(t *testing.T) {
+	report := LaneProgress{
 		LaneID:      1,
 		Generation:  2,
 		DataFrames:  5,
 		PingID:      7,
 		DelayMicros: 25,
 	}
-	frame, err := MarshalDeliveryReport(report)
+	frame, err := MarshalLaneProgress(report)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(frame.Payload) != 5 {
-		t.Fatalf("delivery report payload length = %d, want 5", len(frame.Payload))
+		t.Fatalf("lane progress report payload length = %d, want 5", len(frame.Payload))
 	}
-	if got, err := ParseDeliveryReport(frame); err != nil || got != report {
-		t.Fatalf("ParseDeliveryReport() = %#v, %v", got, err)
+	if got, err := ParseLaneProgress(frame); err != nil || got != report {
+		t.Fatalf("ParseLaneProgress() = %#v, %v", got, err)
 	}
 }
 
 func TestSessionControlFrames(t *testing.T) {
-	created := SessionCreated{
-		SessionID:     testSessionID(1),
-		SessionSecret: testSessionSecret(2),
-		PathGroupID:   testPathGroupID(3),
-		ReceiveMicros: 100,
-		SendMicros:    110,
-	}
-	createdFrame, err := MarshalSessionCreated(created)
+	closeFrame, err := MarshalCloseSession(CloseClientShutdown)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ParseSessionCreated(createdFrame); err != nil || got != created {
-		t.Fatalf("ParseSessionCreated() = %#v, %v", got, err)
-	}
-
-	accepted := LaneAccepted{
-		SessionID:     testSessionID(1),
-		PathGroupID:   testPathGroupID(3),
-		ReceiveMicros: 100,
-		SendMicros:    110,
-	}
-	acceptedFrame, err := MarshalLaneAccepted(accepted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := ParseLaneAccepted(acceptedFrame); err != nil || got != accepted {
-		t.Fatalf("ParseLaneAccepted() = %#v, %v", got, err)
-	}
-
-	closeFrame, err := MarshalSessionClose(CloseClientShutdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := ParseSessionClose(closeFrame); err != nil || got != CloseClientShutdown {
-		t.Fatalf("ParseSessionClose() = %d, %v", got, err)
+	if got, err := ParseCloseSession(closeFrame); err != nil || got != CloseClientShutdown {
+		t.Fatalf("ParseCloseSession() = %d, %v", got, err)
 	}
 
 	lane := LaneGeneration{LaneID: testLaneID(1), Generation: 2}
-	abandonFrame, err := MarshalLaneAbandon(lane)
+	abandonFrame, err := MarshalAbandonLane(lane)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ParseLaneAbandon(abandonFrame); err != nil || got != lane {
-		t.Fatalf("ParseLaneAbandon() = %#v, %v", got, err)
+	if got, err := ParseAbandonLane(abandonFrame); err != nil || got != lane {
+		t.Fatalf("ParseAbandonLane() = %#v, %v", got, err)
 	}
 }
 
@@ -301,17 +241,17 @@ func TestControlFrameErrors(t *testing.T) {
 	if _, err := ParseTimingPong(Frame{Type: FramePong, Payload: []byte{0, 1, 2}}); err == nil {
 		t.Fatal("ParseTimingPong() accepted zero ID")
 	}
-	if _, err := MarshalDeliveryReport(DeliveryReport{}); err == nil {
-		t.Fatal("MarshalDeliveryReport() succeeded without lane generation")
+	if _, err := MarshalLaneProgress(LaneProgress{}); err == nil {
+		t.Fatal("MarshalLaneProgress() succeeded without lane generation")
 	}
-	if _, err := MarshalSessionClose(0); err == nil {
-		t.Fatal("MarshalSessionClose() succeeded with unknown reason")
+	if _, err := MarshalCloseSession(0); err == nil {
+		t.Fatal("MarshalCloseSession() succeeded with unknown reason")
 	}
-	if _, err := MarshalSessionClose(2); err == nil {
-		t.Fatal("MarshalSessionClose() succeeded with an unsupported reason")
+	if _, err := MarshalCloseSession(2); err == nil {
+		t.Fatal("MarshalCloseSession() succeeded with an unsupported reason")
 	}
-	if _, err := ParseSessionClose(Frame{Type: FrameSessionClose, Payload: []byte{2}}); err == nil {
-		t.Fatal("ParseSessionClose() succeeded with an unsupported reason")
+	if _, err := ParseCloseSession(Frame{Type: FrameCloseSession, Payload: []byte{2}}); err == nil {
+		t.Fatal("ParseCloseSession() succeeded with an unsupported reason")
 	}
 	if _, err := MarshalErrorFrame(ErrorFrame{
 		Code:   ErrorAuthentication,
@@ -375,25 +315,12 @@ func FuzzParseControlFrame(f *testing.F) {
 		}
 		f.Add(uint8(frame.Type), frame.Payload)
 	}
+	add(MarshalClockSync(ClockSync{ClientSendMicros: 1, ClientReceiveMicros: 4}))
+	add(MarshalLaneProgress(LaneProgress{LaneID: testLaneID(1), Generation: 1}))
 	add(MarshalTimingPing(TimingPing{ID: 1}))
 	add(MarshalTimingPong(TimingPong{ID: 1, ReceiveMicros: 3, SendMicros: 4}))
-	add(MarshalClockSync(ClockSync{ClientSendMicros: 1, ClientReceiveMicros: 4}))
-	add(MarshalDeliveryReport(DeliveryReport{LaneID: testLaneID(1), Generation: 1}))
-	add(MarshalSessionCreated(SessionCreated{
-		SessionID:     testSessionID(1),
-		SessionSecret: testSessionSecret(2),
-		PathGroupID:   testPathGroupID(3),
-		ReceiveMicros: 1,
-		SendMicros:    2,
-	}))
-	add(MarshalLaneAccepted(LaneAccepted{
-		SessionID:     testSessionID(1),
-		PathGroupID:   testPathGroupID(3),
-		ReceiveMicros: 1,
-		SendMicros:    2,
-	}))
-	add(MarshalSessionClose(CloseClientShutdown))
-	add(MarshalLaneAbandon(LaneGeneration{LaneID: testLaneID(1), Generation: 1}))
+	add(MarshalAbandonLane(LaneGeneration{LaneID: testLaneID(1), Generation: 1}))
+	add(MarshalCloseSession(CloseClientShutdown))
 	add(MarshalErrorFrame(ErrorFrame{
 		Code:  ErrorAuthentication,
 		Class: ErrorSessionRejected,
@@ -405,6 +332,18 @@ func FuzzParseControlFrame(f *testing.F) {
 		valid := false
 		var encoded Frame
 		switch frame.Type {
+		case FrameClockSync:
+			var value ClockSync
+			if value, err = ParseClockSync(frame); err == nil {
+				valid = true
+				encoded, err = MarshalClockSync(value)
+			}
+		case FrameLaneProgress:
+			var value LaneProgress
+			if value, err = ParseLaneProgress(frame); err == nil {
+				valid = true
+				encoded, err = MarshalLaneProgress(value)
+			}
 		case FramePing:
 			var value TimingPing
 			if value, err = ParseTimingPing(frame); err == nil {
@@ -417,41 +356,17 @@ func FuzzParseControlFrame(f *testing.F) {
 				valid = true
 				encoded, err = MarshalTimingPong(value)
 			}
-		case FrameClockSync:
-			var value ClockSync
-			if value, err = ParseClockSync(frame); err == nil {
-				valid = true
-				encoded, err = MarshalClockSync(value)
-			}
-		case FrameDeliveryReport:
-			var value DeliveryReport
-			if value, err = ParseDeliveryReport(frame); err == nil {
-				valid = true
-				encoded, err = MarshalDeliveryReport(value)
-			}
-		case FrameSessionCreated:
-			var value SessionCreated
-			if value, err = ParseSessionCreated(frame); err == nil {
-				valid = true
-				encoded, err = MarshalSessionCreated(value)
-			}
-		case FrameLaneAccepted:
-			var value LaneAccepted
-			if value, err = ParseLaneAccepted(frame); err == nil {
-				valid = true
-				encoded, err = MarshalLaneAccepted(value)
-			}
-		case FrameSessionClose:
-			var value CloseReason
-			if value, err = ParseSessionClose(frame); err == nil {
-				valid = true
-				encoded, err = MarshalSessionClose(value)
-			}
-		case FrameLaneAbandon:
+		case FrameAbandonLane:
 			var value LaneGeneration
-			if value, err = ParseLaneAbandon(frame); err == nil {
+			if value, err = ParseAbandonLane(frame); err == nil {
 				valid = true
-				encoded, err = MarshalLaneAbandon(value)
+				encoded, err = MarshalAbandonLane(value)
+			}
+		case FrameCloseSession:
+			var value CloseReason
+			if value, err = ParseCloseSession(frame); err == nil {
+				valid = true
+				encoded, err = MarshalCloseSession(value)
 			}
 		case FrameError:
 			var value ErrorFrame
@@ -473,7 +388,6 @@ func TestControlIntegerBoundaries(t *testing.T) {
 		marshal func() (Frame, error)
 		parse   func(Frame) error
 		size    int
-		prefix  int
 	}{
 		{
 			name:    "Ping",
@@ -498,9 +412,9 @@ func TestControlIntegerBoundaries(t *testing.T) {
 			size:  20,
 		},
 		{
-			name: "DeliveryReport",
+			name: "LaneProgress",
 			marshal: func() (Frame, error) {
-				return MarshalDeliveryReport(DeliveryReport{
+				return MarshalLaneProgress(LaneProgress{
 					LaneID:      LaneID(maximum),
 					Generation:  maximum,
 					DataFrames:  maximum,
@@ -508,44 +422,15 @@ func TestControlIntegerBoundaries(t *testing.T) {
 					DelayMicros: maximum,
 				})
 			},
-			parse: func(f Frame) error { _, err := ParseDeliveryReport(f); return err },
+			parse: func(f Frame) error { _, err := ParseLaneProgress(f); return err },
 			size:  50,
 		},
 		{
-			name: "SessionCreated",
+			name: "AbandonLane",
 			marshal: func() (Frame, error) {
-				return MarshalSessionCreated(SessionCreated{
-					SessionID:     testSessionID(1),
-					SessionSecret: testSessionSecret(2),
-					PathGroupID:   PathGroupID(maximum),
-					ReceiveMicros: maximum,
-					SendMicros:    maximum,
-				})
+				return MarshalAbandonLane(LaneGeneration{LaneID: LaneID(maximum), Generation: maximum})
 			},
-			parse:  func(f Frame) error { _, err := ParseSessionCreated(f); return err },
-			size:   78,
-			prefix: 48,
-		},
-		{
-			name: "LaneAccepted",
-			marshal: func() (Frame, error) {
-				return MarshalLaneAccepted(LaneAccepted{
-					SessionID:     testSessionID(1),
-					PathGroupID:   PathGroupID(maximum),
-					ReceiveMicros: maximum,
-					SendMicros:    maximum,
-				})
-			},
-			parse:  func(f Frame) error { _, err := ParseLaneAccepted(f); return err },
-			size:   46,
-			prefix: 16,
-		},
-		{
-			name: "LaneAbandon",
-			marshal: func() (Frame, error) {
-				return MarshalLaneAbandon(LaneGeneration{LaneID: LaneID(maximum), Generation: maximum})
-			},
-			parse: func(f Frame) error { _, err := ParseLaneAbandon(f); return err },
+			parse: func(f Frame) error { _, err := ParseAbandonLane(f); return err },
 			size:  20,
 		},
 	} {
@@ -571,8 +456,7 @@ func TestControlIntegerBoundaries(t *testing.T) {
 			if tt.parse(trailing) == nil {
 				t.Fatal("accepted trailing content")
 			}
-			nonminimal := append(bytes.Clone(frame.Payload[:tt.prefix]), 0x81, 0)
-			nonminimal = append(nonminimal, frame.Payload[tt.prefix+10:]...)
+			nonminimal := append([]byte{0x81, 0}, frame.Payload[10:]...)
 			if tt.parse(Frame{Type: frame.Type, Payload: nonminimal}) == nil {
 				t.Fatal("accepted nonminimal integer")
 			}

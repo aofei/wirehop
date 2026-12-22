@@ -20,7 +20,7 @@ func IsProtocolViolation(err error) bool {
 		errors.Is(err, protocol.ErrInvalidControlFrame) ||
 		errors.Is(err, clockmap.ErrInvalidSample) || errors.Is(err, clockmap.ErrTimestampOverflow) ||
 		errors.Is(err, ErrInvalidWireGuardPacket) || errors.Is(err, ErrInvalidPacketDeadline) ||
-		errors.Is(err, ErrInvalidDeliveryReport) || errors.Is(err, ErrUnexpectedPong) ||
+		errors.Is(err, ErrInvalidLaneProgress) || errors.Is(err, ErrUnexpectedPong) ||
 		errors.Is(err, ErrClockSyncRequired) || errors.Is(err, ErrUnexpectedFrame)
 }
 

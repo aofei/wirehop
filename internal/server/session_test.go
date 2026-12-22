@@ -23,11 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aofei/wirehop/internal/datagram"
-
 	"github.com/aofei/wirehop/internal/auth"
 	"github.com/aofei/wirehop/internal/carrier"
 	"github.com/aofei/wirehop/internal/client"
+	"github.com/aofei/wirehop/internal/datagram"
 	"github.com/aofei/wirehop/internal/lanespec"
 	"github.com/aofei/wirehop/internal/packetqueue"
 	"github.com/aofei/wirehop/internal/policy"
@@ -233,7 +232,11 @@ func TestSessionLaneCancellationClosesNormally(t *testing.T) {
 	}
 	connection := newCloseModeCarrier()
 	result := make(chan error, 1)
-	go func() { result <- session.runLane(connection, laneID, 1, pathGroupID, relay.AdmissionTiming{}) }()
+	go func() {
+		err := session.runLane(connection, laneID, 1, pathGroupID, relay.AdmissionTiming{})
+		session.releaseLaneReservation()
+		result <- err
+	}()
 	waitSessionCondition(t, func() bool {
 		session.mu.Lock()
 		defer session.mu.Unlock()
@@ -267,7 +270,11 @@ func TestSessionCloseRacesLaneAttachment(t *testing.T) {
 		}
 		connection := newCloseModeCarrier()
 		result := make(chan error, 1)
-		go func() { result <- session.runLane(connection, laneID, 1, pathGroupID, relay.AdmissionTiming{}) }()
+		go func() {
+			err := session.runLane(connection, laneID, 1, pathGroupID, relay.AdmissionTiming{})
+			session.releaseLaneReservation()
+			result <- err
+		}()
 		session.close()
 		if err := <-result; err == nil {
 			t.Fatal("runLane() succeeded after concurrent session closure")
@@ -410,7 +417,7 @@ func TestSessionCloseReleasesRetainedCapacity(t *testing.T) {
 	})
 }
 
-func TestCreationCredentials(t *testing.T) {
+func TestAdmissionSecret(t *testing.T) {
 	target, stopTarget := startSessionEchoTarget(t)
 	defer stopTarget()
 	instance := newSessionTestServer(t, []byte("test-token"), target, time.Second)
@@ -418,14 +425,13 @@ func TestCreationCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionID, secret, ok := session.creationCredentials()
-	if !ok || sessionID != session.id || secret == (protocol.SessionSecret{}) {
-		t.Fatalf("creationCredentials() = %v, %x, %t", sessionID, secret, ok)
+	secret, ok := session.admissionSecret()
+	if !ok || secret == (protocol.SessionSecret{}) {
+		t.Fatal("live session did not supply an admission secret")
 	}
 	session.close()
-	if sessionID, secret, ok := session.creationCredentials(); ok || !sessionID.IsZero() ||
-		secret != (protocol.SessionSecret{}) {
-		t.Fatalf("closed creationCredentials() = %v, %x, %t", sessionID, secret, ok)
+	if secret, ok := session.admissionSecret(); ok || secret != (protocol.SessionSecret{}) {
+		t.Fatal("closed session supplied an admission secret")
 	}
 }
 
@@ -455,8 +461,7 @@ func TestWebSocketCreationReplayCapacityIsRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://relay.example/_wirehop", nil)
-	request.Header = headers
+	request := webSocketAdmissionRequest(headers)
 	response := httptest.NewRecorder()
 	instance.WebSocketHandler(context.Background()).ServeHTTP(response, request)
 	if response.Code != http.StatusTooManyRequests {
@@ -498,8 +503,7 @@ func TestWebSocketCreationReplayIsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://relay.example/_wirehop", nil)
-	request.Header = headers
+	request := webSocketAdmissionRequest(headers)
 	response := httptest.NewRecorder()
 	instance.WebSocketHandler(context.Background()).ServeHTTP(response, request)
 	if response.Code != http.StatusConflict {
@@ -537,8 +541,7 @@ func TestWebSocketClockSkewIsRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://relay.example/_wirehop", nil)
-	request.Header = headers
+	request := webSocketAdmissionRequest(headers)
 	response := httptest.NewRecorder()
 	instance.WebSocketHandler(context.Background()).ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized {
@@ -595,6 +598,7 @@ func TestWebSocketRejectionSurvivesReverseProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header = headers
+	setWebSocketUpgradeHeaders(request.Header)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -605,6 +609,9 @@ func TestWebSocketRejectionSurvivesReverseProxy(t *testing.T) {
 	}
 	if got := response.Header.Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("proxy Cache-Control = %q, want %q", got, "no-store")
+	}
+	if got := response.Header.Get("WWW-Authenticate"); got != wsheader.Scheme {
+		t.Fatalf("proxy authentication challenge = %q, want %q", got, wsheader.Scheme)
 	}
 	rejection, err := wsheader.ParseRejection(response.Header)
 	if err != nil {
@@ -644,8 +651,7 @@ func TestWebSocketLaneLimitIsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://relay.example/_wirehop", nil)
-	request.Header = headers
+	request := webSocketAdmissionRequest(headers)
 	response := httptest.NewRecorder()
 	instance.WebSocketHandler(context.Background()).ServeHTTP(response, request)
 	if response.Code != http.StatusConflict {
@@ -691,37 +697,6 @@ func TestWebSocketRejectionStatus(t *testing.T) {
 	}
 	if got := webSocketRejectionStatus(0); got != http.StatusInternalServerError {
 		t.Fatalf("webSocketRejectionStatus(0) = %d, want %d", got, http.StatusInternalServerError)
-	}
-}
-
-func TestAcceptWebSocketRejectsMissingSubprotocolPromptly(t *testing.T) {
-	result := make(chan error, 1)
-	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		connection, err := acceptWebSocket(writer, request)
-		if connection != nil {
-			connection.Close()
-		}
-		result <- err
-	}))
-	defer target.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	connection, response, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(target.URL, "http"),
-		&websocket.DialOptions{Subprotocols: []string{"other.v1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.CloseNow()
-	if response == nil || response.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("WebSocket response = %v", response)
-	}
-	select {
-	case err := <-result:
-		if !errors.Is(err, wsheader.ErrInvalid) {
-			t.Fatalf("acceptWebSocket() error = %v, want %v", err, wsheader.ErrInvalid)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing-subprotocol rejection did not return promptly")
 	}
 }
 
@@ -895,6 +870,19 @@ func TestWebSocketListenerPreservesTLSStateAndAdmission(t *testing.T) {
 }
 
 func TestWebSocketUpgradeClearsHTTPDeadline(t *testing.T) {
+	hello := protocol.ServerHello{
+		Result:            protocol.ServerLaneAccepted,
+		RequestNonce:      protocol.Nonce{1},
+		ServerUnixSeconds: 123,
+		SessionID:         protocol.SessionID{2},
+		PathGroupID:       1,
+		ReceiveMicros:     4,
+		SendMicros:        5,
+	}
+	secret := protocol.SessionSecret{3}
+	if err := protocol.SignServerHello(&hello, secret[:]); err != nil {
+		t.Fatal(err)
+	}
 	result := make(chan error, 1)
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		connection, err := acceptWebSocket(writer, request)
@@ -904,11 +892,7 @@ func TestWebSocketUpgradeClearsHTTPDeadline(t *testing.T) {
 		}
 		defer connection.Close()
 		time.Sleep(50 * time.Millisecond)
-		frame, err := protocol.MarshalTimingPing(protocol.TimingPing{ID: 1})
-		if err == nil {
-			err = connection.WriteFrames(request.Context(), []protocol.Frame{frame})
-		}
-		result <- err
+		result <- connection.WriteServerHello(request.Context(), hello)
 	})
 	httpServer := httptest.NewUnstartedServer(handler)
 	httpServer.Config.WriteTimeout = 10 * time.Millisecond
@@ -929,9 +913,8 @@ func TestWebSocketUpgradeClearsHTTPDeadline(t *testing.T) {
 	if messageType != websocket.MessageBinary {
 		t.Fatalf("message type = %d, want binary", messageType)
 	}
-	frames, err := protocol.ParseFrames(message)
-	if err != nil || len(frames) != 1 || frames[0].Type != protocol.FramePing {
-		t.Fatalf("frames = %+v, error = %v", frames, err)
+	if got, err := protocol.ParseServerHello(message); err != nil || got != hello {
+		t.Fatalf("server hello = %+v, error = %v", got, err)
 	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
@@ -953,31 +936,6 @@ func TestLanePathGroupIsStable(t *testing.T) {
 	}
 	if err := session.reserveLane(laneID, 2, protocol.PathGroupID(2)); err != ErrPathGroupMismatch {
 		t.Fatalf("reserveLane() error = %v, want %v", err, ErrPathGroupMismatch)
-	}
-}
-
-func TestRawJoinRejectionUsesLaneScope(t *testing.T) {
-	instance := newSessionTestServer(t, []byte("test-token"), targetpkg.MustParse("192.0.2.1:51820"), time.Second)
-	serverConnection, clientConnection := net.Pipe()
-	defer clientConnection.Close()
-	result := make(chan error, 1)
-	go func() {
-		defer serverConnection.Close()
-		result <- instance.rejectWithKey(serverConnection, protocol.Nonce{1}, protocol.ErrorStaleGeneration,
-			protocol.ErrorLaneRejected, protocol.ErrorScopeLane, "lane generation rejected", []byte("join-secret"))
-	}()
-	response, err := protocol.ReadServerHello(clientConnection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-result; err != nil {
-		t.Fatal(err)
-	}
-	if response.ErrorClass != protocol.ErrorLaneRejected || response.ErrorScope != protocol.ErrorScopeLane {
-		t.Fatalf("raw rejection class and scope = %d, %d", response.ErrorClass, response.ErrorScope)
-	}
-	if err := protocol.VerifyServerHello(response, []byte("join-secret")); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1096,8 +1054,7 @@ func TestAdmissionReplayAfterClockRollback(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					request := httptest.NewRequest(http.MethodGet, "http://relay.example/_wirehop", nil)
-					request.Header = headers
+					request := webSocketAdmissionRequest(headers)
 					writer := httptest.NewRecorder()
 					instance.WebSocketHandler(t.Context()).ServeHTTP(writer, request)
 					response, err = wsheader.ParseRejection(writer.Header())

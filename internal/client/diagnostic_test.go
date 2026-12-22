@@ -70,10 +70,18 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 		for _, tt := range []struct {
 			name     string
 			response string
+			wantErr  error
+			want     failureDisposition
 		}{
-			{name: "InvalidUpgrade", response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: private diagnostic\r\n\r\n"},
-			{name: "MalformedStatus", response: "HTTP/1.1 private diagnostic\r\n\r\n"},
-			{name: "MalformedHeader", response: "HTTP/1.1 502 Bad Gateway\r\nprivate diagnostic\r\n\r\n"},
+			{
+				name: "InvalidUpgrade",
+				response: "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+					"Sec-WebSocket-Accept: private diagnostic\r\n\r\n",
+				wantErr: ErrUnexpectedServerResponse,
+				want:    failureCloseLane,
+			},
+			{name: "MalformedStatus", response: "HTTP/1.1 private diagnostic\r\n\r\n", want: failureRetry},
+			{name: "MalformedHeader", response: "HTTP/1.1 502 Bad Gateway\r\nprivate diagnostic\r\n\r\n", want: failureRetry},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -110,6 +118,12 @@ func TestClientCreateCandidateDiagnostics(t *testing.T) {
 				}
 				if strings.Contains(candidate.err.Error(), "private") {
 					t.Fatalf("HTTP error exposed peer text: %v", candidate.err)
+				}
+				if tt.wantErr != nil && !errors.Is(candidate.err, tt.wantErr) {
+					t.Fatalf("HTTP error = %v, want %v", candidate.err, tt.wantErr)
+				}
+				if got := classifyLaneFailure(candidate.err); got != tt.want {
+					t.Fatalf("HTTP failure disposition = %v, want %v", got, tt.want)
 				}
 			})
 		}

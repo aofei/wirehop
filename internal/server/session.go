@@ -181,8 +181,8 @@ func (s *serverSession) releaseLaneReservation() {
 	s.startDetachTimerLocked()
 }
 
-// joinSecret returns a copy of the ephemeral secret while the session remains available.
-func (s *serverSession) joinSecret() (protocol.SessionSecret, bool) {
+// admissionSecret returns a copy of the ephemeral secret while the session remains available.
+func (s *serverSession) admissionSecret() (protocol.SessionSecret, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
@@ -191,20 +191,9 @@ func (s *serverSession) joinSecret() (protocol.SessionSecret, bool) {
 	return s.secret, true
 }
 
-// creationCredentials returns immutable response credentials while the session remains available.
-func (s *serverSession) creationCredentials() (protocol.SessionID, protocol.SessionSecret, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
-		return protocol.SessionID{}, protocol.SessionSecret{}, false
-	}
-	return s.id, s.secret, true
-}
-
-// runLane registers and serves one reserved lane generation.
+// runLane registers and serves a generation while the caller holds its reservation.
 func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID, generation uint64,
 	pathGroupID protocol.PathGroupID, timing relay.AdmissionTiming) error {
-	defer s.releaseLaneReservation()
 	store, err := relay.NewTransmissionStoreWithBudget(s.owner.config.LaneLimits, s.owner.retention, s.ingressQueue.Now)
 	if err != nil {
 		return reportLaneError(err)
@@ -218,7 +207,7 @@ func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID,
 		Store:            store,
 		Clock:            s.owner.config.Clock,
 		Observer:         s.scheduler,
-		SessionClose:     func(protocol.CloseReason) { s.close() },
+		CloseSession:     func(protocol.CloseReason) { s.close() },
 		SessionFailure:   s.close,
 		LaneID:           laneID,
 		Generation:       generation,
@@ -238,8 +227,8 @@ func (s *serverSession) runLane(connection carrier.Conn, laneID protocol.LaneID,
 		Abandon:              abandon,
 		SendControl:          lane.SendControl,
 		ValidatePingProgress: lane.ValidatePingProgress,
-		SendDeliveryReport:   lane.SendDeliveryReport,
-		SendMeasurement:      lane.SendMeasurement,
+		SendLaneProgress:     lane.SendLaneProgress,
+		SendRTTCalibration:   lane.SendRTTCalibration,
 	}); err != nil {
 		cancelLane(context.Canceled)
 		return err

@@ -155,6 +155,8 @@ func TestServerJoinNonceReuse(t *testing.T) {
 				wantAccepted := attempt < 2
 				hello.Generation = generation
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				var result protocol.ServerHello
+				var readErr error
 				if tt.webSocket {
 					headers, err := wsheader.Headers("/_wirehop", hello, session.secret[:])
 					if err != nil {
@@ -168,23 +170,10 @@ func TestServerJoinNonceReuse(t *testing.T) {
 						if wantAccepted || response == nil {
 							t.Fatalf("join generation %d failed: %v", generation, err)
 						}
-						rejection, err := wsheader.ParseRejection(response.Header)
-						if err != nil || protocol.VerifyServerHello(rejection, session.secret[:]) != nil ||
-							rejection.RequestNonce != hello.Nonce || rejection.ErrorCode != protocol.ErrorStaleGeneration {
-							t.Fatalf("replayed join rejection = %+v, %v", rejection, err)
-						}
+						result, readErr = wsheader.ParseRejection(response.Header)
 					} else {
-						frame, err := stream.ReadFrame(ctx)
+						result, readErr = stream.ReadServerHello(ctx)
 						stream.Close()
-						if !wantAccepted {
-							t.Fatal("replayed join received a second acceptance")
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						if accepted, err := protocol.ParseLaneAccepted(frame); err != nil || accepted.SessionID != session.id {
-							t.Fatalf("join acceptance = %+v, %v", accepted, err)
-						}
 					}
 				} else {
 					if err := protocol.SignClientHello(&hello, session.secret[:]); err != nil {
@@ -201,18 +190,28 @@ func TestServerJoinNonceReuse(t *testing.T) {
 					if err := protocol.WriteClientHello(clientConnection, hello); err != nil {
 						t.Fatal(err)
 					}
-					response, err := protocol.ReadServerHello(clientConnection)
+					result, readErr = protocol.ReadServerHello(clientConnection)
 					clientConnection.Close()
 					<-finished
-					if err != nil || protocol.VerifyServerHello(response, session.secret[:]) != nil || response.RequestNonce != hello.Nonce {
-						t.Fatalf("join response = %+v, %v", response, err)
-					}
-					if wantAccepted && response.Result != protocol.ServerLaneAccepted ||
-						!wantAccepted && (response.Result != protocol.ServerRejected || response.ErrorCode != protocol.ErrorStaleGeneration) {
-						t.Fatalf("unexpected join response: %+v", response)
-					}
 				}
 				cancel()
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if err := protocol.VerifyServerHello(result, session.secret[:]); err != nil {
+					t.Fatal(err)
+				}
+				if result.RequestNonce != hello.Nonce {
+					t.Fatal("join response did not match the pending request")
+				}
+				if wantAccepted {
+					if result.Result != protocol.ServerLaneAccepted || result.SessionID != session.id || result.PathGroupID != hello.PathGroupID {
+						t.Fatal("join response did not accept the requested session and path group")
+					}
+				} else if result.Result != protocol.ServerRejected || result.ErrorCode != protocol.ErrorStaleGeneration ||
+					result.ErrorClass != protocol.ErrorLaneRejected || result.ErrorScope != protocol.ErrorScopeLane {
+					t.Fatal("replayed generation did not receive a lane-scoped stale generation rejection")
+				}
 				waitSessionCondition(t, func() bool {
 					session.mu.Lock()
 					defer session.mu.Unlock()

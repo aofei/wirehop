@@ -70,7 +70,7 @@ func TestScheduledLaneApplyReportCredit(t *testing.T) {
 			}
 			consumeFlightCreditReady(store)
 			now = now.Add(test.elapsed)
-			progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: test.reported}, uint64(now.UnixMicro()), now)
+			progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: test.reported}, uint64(now.UnixMicro()), now)
 			if err != nil || !progressed {
 				t.Fatalf("applyReport() = %t, %v", progressed, err)
 			}
@@ -91,7 +91,7 @@ func TestScheduledLaneApplyReportCredit(t *testing.T) {
 				assertFlightCreditTake(t, store)
 				assertFlightCreditSilent(t, store)
 				now = now.Add(test.elapsed)
-				if progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: test.committed}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+				if progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: test.committed}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 					t.Fatalf("remaining prefix report = %t, %v", progressed, err)
 				}
 				assertFlightCreditReady(t, store)
@@ -114,9 +114,9 @@ func TestScheduledLaneApplyReportCreditUnchanged(t *testing.T) {
 	}{
 		{name: "Duplicate", data: 1, ping: 1},
 		{name: "Stale"},
-		{name: "InvalidPrefix", data: 5, ping: 1, want: ErrInvalidDeliveryReport},
-		{name: "InvalidPing", data: 2, ping: 2, want: ErrInvalidDeliveryReport},
-		{name: "MixedDirections", data: 2, want: ErrInvalidDeliveryReport},
+		{name: "InvalidPrefix", data: 5, ping: 1, want: ErrInvalidLaneProgress},
+		{name: "InvalidPing", data: 2, ping: 2, want: ErrInvalidLaneProgress},
+		{name: "MixedDirections", data: 2, want: ErrInvalidLaneProgress},
 		{name: "ClosedStore", data: 2, ping: 1, closed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestScheduledLaneApplyReportCreditUnchanged(t *testing.T) {
 				takeOneTransmission(t, store)
 			}
 			now = now.Add(10 * time.Millisecond)
-			if progressed, err := lane.applyReport(protocol.DeliveryReport{
+			if progressed, err := lane.applyReport(protocol.LaneProgress{
 				DataFrames:  1,
 				PingID:      1,
 				DelayMicros: 1234,
@@ -155,7 +155,7 @@ func TestScheduledLaneApplyReportCreditUnchanged(t *testing.T) {
 			credit := reportCreditSnapshot(store)
 			usage := store.budget.Usage()
 			consumeFlightCreditReady(store)
-			progressed, err := lane.applyReport(protocol.DeliveryReport{
+			progressed, err := lane.applyReport(protocol.LaneProgress{
 				DataFrames:  test.data,
 				PingID:      test.ping,
 				DelayMicros: math.MaxUint64,
@@ -192,7 +192,7 @@ func TestSchedulerApplyReportRoutedCredit(t *testing.T) {
 			source := schedulerLane(t, 2, 2, 200_000, 10_000)
 			source.minimumRTTMicros = 200_000
 			lanes := map[protocol.LaneID]*scheduledLane{1: lane, 2: source}
-			report := protocol.DeliveryReport{
+			report := protocol.LaneProgress{
 				LaneID:      1,
 				Generation:  1,
 				PingID:      1,

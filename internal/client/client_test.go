@@ -411,7 +411,7 @@ func TestWebSocketRuntimeClockSkewRecovery(t *testing.T) {
 				return snapshot.Sessions == 1 && snapshot.AttachedLanes == 1
 			}, serverInstance)
 			sessionID := waitForClientSession(t, instance)
-			initialConnection := receiveAcceptedConnection(t, listener.accepted)
+			connection := receiveAcceptedConnection(t, listener.accepted)
 			peer, err := net.ListenUDP(
 				"udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")),
 			)
@@ -421,20 +421,34 @@ func TestWebSocketRuntimeClockSkewRecovery(t *testing.T) {
 			defer peer.Close()
 			assertRelayExchange(t, peer, instance.LocalAddr())
 
-			wallClockOffset.Store(int64(-8 * time.Hour))
-			if err := initialConnection.Close(); err != nil {
-				t.Fatal(err)
+			// Creation anchors the authentication clock, so rollback freezes the estimate and the first join succeeds.
+			// The accepted join anchors it again at the earlier local time. Restoring the clock then requires a signed
+			// clock-skew rejection and a corrected retry.
+			for _, step := range []struct {
+				offset   time.Duration
+				attempts int
+			}{
+				{offset: -8 * time.Hour, attempts: 1},
+				{offset: 0, attempts: 2},
+			} {
+				wallClockOffset.Store(int64(step.offset))
+				if err := connection.Close(); err != nil {
+					t.Fatal(err)
+				}
+				for range step.attempts {
+					connection = receiveAcceptedConnection(t, listener.accepted)
+				}
+				waitForServer(t, func(snapshot server.Snapshot) bool {
+					return snapshot.Sessions == 1 && snapshot.AttachedLanes == 1
+				}, serverInstance)
+				assertRelayExchange(t, peer, instance.LocalAddr())
+				if got := instance.SessionID(); got != sessionID {
+					t.Fatalf("SessionID() = %v after clock adjustment, want retained %v", got, sessionID)
+				}
+				if len(listener.accepted) != 0 {
+					t.Fatalf("unexpected extra connection after clock offset %v", step.offset)
+				}
 			}
-			receiveAcceptedConnection(t, listener.accepted)
-			receiveAcceptedConnection(t, listener.accepted)
-			waitForServer(t, func(snapshot server.Snapshot) bool {
-				return snapshot.Sessions == 1 && snapshot.AttachedLanes == 1
-			}, serverInstance)
-			if got := instance.SessionID(); got != sessionID {
-				t.Fatalf("SessionID() = %v after clock-skew recovery, want retained %v", got, sessionID)
-			}
-
-			assertRelayExchange(t, peer, instance.LocalAddr())
 		})
 	}
 }

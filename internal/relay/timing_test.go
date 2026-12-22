@@ -674,7 +674,7 @@ type timingReportObserver struct {
 	accept  atomic.Bool
 }
 
-func (o *timingReportObserver) RouteDeliveryReport(_ protocol.DeliveryReport, _ time.Time, complete func(bool)) bool {
+func (o *timingReportObserver) RouteLaneProgress(_ protocol.LaneProgress, _ time.Time, complete func(bool)) bool {
 	o.reports.Add(1)
 	accepted := o.accept.Load()
 	if accepted {

@@ -12,7 +12,7 @@ import (
 const (
 	// measurementPauseLimit bounds the whole transaction, including preparation before the timed exchange. Two
 	// wire-hold intervals leave room for delayed prefix feedback as well as the timed exchange.
-	measurementPauseLimit = 2 * time.Duration(protocol.MaxMeasurementHoldMicros) * time.Microsecond
+	measurementPauseLimit = 2 * time.Duration(protocol.MaxRTTCalibrationHoldMicros) * time.Microsecond
 
 	// measurementRetryInterval bounds unsuccessful attempts and unsolicited peer hints.
 	measurementRetryInterval = 5 * time.Second
@@ -21,10 +21,10 @@ const (
 	measurementQuietRatio = 49
 )
 
-// MeasurementWrite samples a phase at the carrier writer. Build returns false for an expired operation. Sent runs only
-// after a complete successful write. SendMeasurement must queue rather than invoke Build.
-type MeasurementWrite struct {
-	Build func(uint64) (protocol.Measurement, bool)
+// RTTCalibrationWrite samples a phase at the carrier writer. Build returns false for an expired operation. Sent runs only
+// after a complete successful write. SendRTTCalibration must enqueue the request and leave Build to the writer.
+type RTTCalibrationWrite struct {
+	Build func(uint64) (protocol.RTTCalibration, bool)
 	Sent  func()
 }
 
@@ -39,7 +39,7 @@ type measurementAttempt struct {
 	cancel      context.CancelFunc // Only the initial target owns operation cancellation.
 	ready       <-chan struct{}
 	proof       func() (time.Time, bool)
-	stage       protocol.MeasurementKind
+	stage       protocol.RTTCalibrationKind
 	prepared    bool
 	peerReady   bool
 	readyQueued bool
@@ -97,20 +97,20 @@ func (m *measurementCoordinator) request(target protocol.LaneGeneration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	peer, ok := m.peers[target.LaneID]
-	if !ok || peer.Generation != target.Generation || peer.SendMeasurement == nil || m.closed ||
+	if !ok || peer.Generation != target.Generation || peer.SendRTTCalibration == nil || m.closed ||
 		time.Now().Before(m.nextAt) {
 		return
 	}
 	if m.active != nil && m.attempts[target.LaneID] != nil {
 		return
 	}
-	if !peer.MeasurementInitiator {
+	if !peer.RTTCalibrationInitiator {
 		if time.Now().Before(m.nextRequestAt) {
 			return
 		}
 		m.nextRequestAt = time.Now().Add(measurementRetryInterval)
-		peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
-			return protocol.Measurement{Kind: protocol.MeasurementRequest}, true
+		peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
+			return protocol.RTTCalibration{Kind: protocol.RTTCalibrationRequest}, true
 		}})
 		return
 	}
@@ -134,8 +134,8 @@ func (m *measurementCoordinator) startClientLocked(peer LaneRegistration, localR
 func (m *measurementCoordinator) startLocked(peer LaneRegistration, id uint64, localRequest bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), measurementPauseLimit)
 	a := &measurementAttempt{id: id, peer: peer, ctx: ctx, cancel: cancel}
-	if !peer.MeasurementInitiator {
-		a.stage = protocol.MeasurementBegin
+	if !peer.RTTCalibrationInitiator {
+		a.stage = protocol.RTTCalibrationBegin
 	}
 	m.active = a
 	m.attempts = map[protocol.LaneID]*measurementAttempt{peer.LaneID: a}
@@ -165,8 +165,8 @@ func (m *measurementCoordinator) joinLocked(peer LaneRegistration, receivedBegin
 		ready: root.ready,
 		proof: root.proof,
 	}
-	if !peer.MeasurementInitiator && receivedBegin {
-		a.stage = protocol.MeasurementBegin
+	if !peer.RTTCalibrationInitiator && receivedBegin {
+		a.stage = protocol.RTTCalibrationBegin
 	}
 	m.attempts[peer.LaneID] = a
 	m.prepareLocked(a)
@@ -183,11 +183,11 @@ func (m *measurementCoordinator) includePrimary(target protocol.LaneGeneration) 
 		return
 	}
 	a := m.joinLocked(peer, false)
-	if a == nil || peer.MeasurementInitiator {
+	if a == nil || peer.RTTCalibrationInitiator {
 		return
 	}
-	if !peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
-		return protocol.Measurement{Kind: protocol.MeasurementRequest}, true
+	if !peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
+		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationRequest}, true
 	}}) {
 		// An independent client Begin may still enroll this unannounced carrier before timing starts.
 		delete(m.attempts, peer.LaneID)
@@ -202,14 +202,14 @@ func (m *measurementCoordinator) ownsLocked(a *measurementAttempt) bool {
 // prepareLocked queues one target's preparation while all members share the session drain and its deadline.
 func (m *measurementCoordinator) prepareLocked(a *measurementAttempt) {
 	peer := a.peer
-	if peer.MeasurementInitiator && !peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
+	if peer.RTTCalibrationInitiator && !peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if !m.ownsLocked(a) || a.ctx.Err() != nil {
-			return protocol.Measurement{}, false
+			return protocol.RTTCalibration{}, false
 		}
-		a.stage = protocol.MeasurementBegin
-		return protocol.Measurement{Kind: protocol.MeasurementBegin, ID: a.id}, true
+		a.stage = protocol.RTTCalibrationBegin
+		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: a.id}, true
 	}}) {
 		m.finishLocked(a)
 	}
@@ -233,7 +233,7 @@ func (m *measurementCoordinator) prepared(a *measurementAttempt) {
 		return
 	}
 	a.prepared = true
-	if a.peer.MeasurementInitiator {
+	if a.peer.RTTCalibrationInitiator {
 		m.probePreparedLocked()
 	} else {
 		m.readyPreparedLocked()
@@ -258,14 +258,14 @@ func (m *measurementCoordinator) readyPreparedLocked() {
 
 // queueReadyLocked acknowledges one actual carrier's membership and the shared session prefix proof.
 func (m *measurementCoordinator) queueReadyLocked(a *measurementAttempt) {
-	if !a.peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
+	if !a.peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if !m.usableLocked(a) {
-			return protocol.Measurement{}, false
+			return protocol.RTTCalibration{}, false
 		}
-		a.stage = protocol.MeasurementReady
-		return protocol.Measurement{Kind: protocol.MeasurementReady, ID: a.id, Accepted: true}, true
+		a.stage = protocol.RTTCalibrationReady
+		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: a.id, Accepted: true}, true
 	}}) {
 		m.finishLocked(a)
 	}
@@ -291,21 +291,21 @@ func (m *measurementCoordinator) probePreparedLocked() {
 
 // queueProbeLocked samples the requesting carrier while the session remains quiet.
 func (m *measurementCoordinator) queueProbeLocked(a *measurementAttempt) {
-	if !a.peer.SendMeasurement(MeasurementWrite{Build: func(now uint64) (protocol.Measurement, bool) {
+	if !a.peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(now uint64) (protocol.RTTCalibration, bool) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if !m.usableLocked(a) {
-			return protocol.Measurement{}, false
+			return protocol.RTTCalibration{}, false
 		}
 		budget := m.budgetLocked(a)
 		if budget == 0 {
-			return protocol.Measurement{}, false
+			return protocol.RTTCalibration{}, false
 		}
 		a.sample.LocalSendMicros = now
 		a.probeBudget = budget
-		a.stage = protocol.MeasurementProbe
-		return protocol.Measurement{
-			Kind:        protocol.MeasurementProbe,
+		a.stage = protocol.RTTCalibrationProbe
+		return protocol.RTTCalibration{
+			Kind:        protocol.RTTCalibrationProbe,
 			ID:          a.id,
 			ProbeMicros: now,
 			HoldMicros:  budget,
@@ -336,13 +336,13 @@ func (m *measurementCoordinator) budgetLocked(a *measurementAttempt) uint64 {
 	if own, ok := a.ctx.Deadline(); ok && own.Before(deadline) {
 		deadline = own
 	}
-	return min(protocol.MaxMeasurementHoldMicros, uint64(max(0, time.Until(deadline)/time.Microsecond)))
+	return min(protocol.MaxRTTCalibrationHoldMicros, uint64(max(0, time.Until(deadline)/time.Microsecond)))
 }
 
-// ObserveMeasurement dispatches a parsed message on its actual carrier generation. Retired generations are ignored.
+// ObserveRTTCalibration dispatches a parsed message on its actual carrier generation. Retired generations are ignored.
 // Current generations check direction before ignoring nonmatching operations or inactive targets. Repeated Begin is
 // idempotent. Other transaction phases must match an unfinished target's expected phase.
-func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value protocol.Measurement, now uint64) error {
+func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value protocol.RTTCalibration, now uint64) error {
 	if s.measurements == nil {
 		return nil
 	}
@@ -353,11 +353,11 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 	if !ok || peer.Generation != source.Generation || m.closed {
 		return nil
 	}
-	fromServer := value.Kind == protocol.MeasurementRequest || value.Kind == protocol.MeasurementReady || value.Kind == protocol.MeasurementReply
-	if peer.MeasurementInitiator != fromServer {
+	fromServer := value.Kind == protocol.RTTCalibrationRequest || value.Kind == protocol.RTTCalibrationReady || value.Kind == protocol.RTTCalibrationReply
+	if peer.RTTCalibrationInitiator != fromServer {
 		return ErrUnexpectedFrame
 	}
-	if value.Kind == protocol.MeasurementRequest {
+	if value.Kind == protocol.RTTCalibrationRequest {
 		if !time.Now().Before(m.nextAt) {
 			if m.active == nil {
 				m.startClientLocked(peer, false)
@@ -367,13 +367,13 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 		}
 		return nil
 	}
-	if value.Kind == protocol.MeasurementBegin {
+	if value.Kind == protocol.RTTCalibrationBegin {
 		if m.active != nil && m.active.id == value.ID {
 			if member := m.attempts[peer.LaneID]; member == nil {
 				m.joinLocked(peer, true)
 			} else if member != m.active && member.stage == 0 && !member.finished {
 				// An enrolled server primary still requires Begin before accepting its actual Probe.
-				member.stage = protocol.MeasurementBegin
+				member.stage = protocol.RTTCalibrationBegin
 				m.readyPreparedLocked()
 			}
 			return nil
@@ -403,8 +403,8 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 	if source.Generation != a.peer.Generation {
 		return nil
 	}
-	if value.Kind == protocol.MeasurementReady {
-		if a.stage != protocol.MeasurementBegin || a.peerReady {
+	if value.Kind == protocol.RTTCalibrationReady {
+		if a.stage != protocol.RTTCalibrationBegin || a.peerReady {
 			return ErrUnexpectedFrame
 		}
 		if !value.Accepted {
@@ -412,34 +412,34 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 			m.probePreparedLocked()
 			return nil
 		}
-		a.stage = protocol.MeasurementReady
+		a.stage = protocol.RTTCalibrationReady
 		a.peerReady = true
 		m.probePreparedLocked()
 		return nil
 	}
 	switch value.Kind {
-	case protocol.MeasurementProbe:
-		if a.stage != protocol.MeasurementReady {
+	case protocol.RTTCalibrationProbe:
+		if a.stage != protocol.RTTCalibrationReady {
 			return ErrUnexpectedFrame
 		}
 		m.probesStarted = true
 		a.sample.LocalSendMicros = value.ProbeMicros
 		a.sample.RemoteReceiveMicros = now
 		a.probeBudget = value.HoldMicros
-		a.stage = protocol.MeasurementProbe
-		if !peer.SendMeasurement(MeasurementWrite{Build: func(send uint64) (protocol.Measurement, bool) {
+		a.stage = protocol.RTTCalibrationProbe
+		if !peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(send uint64) (protocol.RTTCalibration, bool) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if !m.ownsLocked(a) || a.ctx.Err() != nil {
-				return protocol.Measurement{}, false
+				return protocol.RTTCalibration{}, false
 			}
 			a.sample.RemoteSendMicros = send
 			if m.usableLocked(a) {
 				a.replyBudget = m.budgetLocked(a)
 			}
-			a.stage = protocol.MeasurementReply
-			return protocol.Measurement{
-				Kind:          protocol.MeasurementReply,
+			a.stage = protocol.RTTCalibrationReply
+			return protocol.RTTCalibration{
+				Kind:          protocol.RTTCalibrationReply,
 				ID:            a.id,
 				ReceiveMicros: a.sample.RemoteReceiveMicros,
 				ReplyMicros:   send,
@@ -449,27 +449,27 @@ func (s *Scheduler) ObserveMeasurement(source protocol.LaneGeneration, value pro
 			// No Reply reached the writer, so this target has not exposed a hold promise.
 			m.finishLocked(a)
 		}
-	case protocol.MeasurementReply:
-		if a.stage != protocol.MeasurementProbe {
+	case protocol.RTTCalibrationReply:
+		if a.stage != protocol.RTTCalibrationProbe {
 			return ErrUnexpectedFrame
 		}
 		a.sample.RemoteReceiveMicros = value.ReceiveMicros
 		a.sample.RemoteSendMicros = value.ReplyMicros
 		a.sample.LocalReceiveMicros = now
 		a.replyBudget = value.HoldMicros
-		a.stage = protocol.MeasurementReply
+		a.stage = protocol.RTTCalibrationReply
 		rtt, valid := m.resultLocked(a)
 		if valid {
 			go s.publishMeasurement(a, rtt, func(applied bool) { m.sendResult(a, applied) })
 		} else {
 			go m.sendResult(a, false)
 		}
-	case protocol.MeasurementResult:
-		if a.stage != protocol.MeasurementReply {
+	case protocol.RTTCalibrationResult:
+		if a.stage != protocol.RTTCalibrationReply {
 			return ErrUnexpectedFrame
 		}
 		a.sample.LocalReceiveMicros = value.ReceiveMicros
-		a.stage = protocol.MeasurementResult
+		a.stage = protocol.RTTCalibrationResult
 		rtt, valid := m.resultLocked(a)
 		if value.Valid && valid {
 			go s.publishMeasurement(a, rtt, func(bool) { m.finish(a) })
@@ -486,9 +486,9 @@ func (m *measurementCoordinator) rejectBeginLocked(peer LaneRegistration, id uin
 		m.declined = make(map[protocol.LaneID]bool)
 	}
 	m.declined[peer.LaneID] = true
-	if peer.SendMeasurement != nil {
-		peer.SendMeasurement(MeasurementWrite{Build: func(uint64) (protocol.Measurement, bool) {
-			return protocol.Measurement{Kind: protocol.MeasurementReady, ID: id}, true
+	if peer.SendRTTCalibration != nil {
+		peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
+			return protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: id}, true
 		}})
 	}
 }
@@ -519,22 +519,22 @@ func (m *measurementCoordinator) sendResult(a *measurementAttempt, valid bool) {
 	if !m.ownsLocked(a) || a.ctx.Err() != nil {
 		return
 	}
-	a.peer.SendMeasurement(MeasurementWrite{
-		Build: func(uint64) (protocol.Measurement, bool) {
+	a.peer.SendRTTCalibration(RTTCalibrationWrite{
+		Build: func(uint64) (protocol.RTTCalibration, bool) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if !m.ownsLocked(a) || a.ctx.Err() != nil {
-				return protocol.Measurement{}, false
+				return protocol.RTTCalibration{}, false
 			}
-			value := protocol.Measurement{
-				Kind:  protocol.MeasurementResult,
+			value := protocol.RTTCalibration{
+				Kind:  protocol.RTTCalibrationResult,
 				ID:    a.id,
 				Valid: valid && m.usableLocked(a),
 			}
 			if value.Valid {
 				value.ReceiveMicros = a.sample.LocalReceiveMicros
 			}
-			a.stage = protocol.MeasurementResult
+			a.stage = protocol.RTTCalibrationResult
 			return value, true
 		},
 		Sent: func() { m.finish(a) },

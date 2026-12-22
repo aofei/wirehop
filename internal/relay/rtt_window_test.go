@@ -205,7 +205,7 @@ func TestScheduledLaneRefreshTimingAfterCapacityAndDelayIncrease(t *testing.T) {
 				}
 				now = now.Add(time.Duration(max(uint64(600_000), uint64(queued)*4096)) * time.Microsecond)
 				receive := uint64(now.UnixMicro())
-				progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: store.sentPackets}, receive, now)
+				progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: store.sentPackets}, receive, now)
 				if err != nil || !progressed {
 					t.Fatalf("report: progress %t, error %v", progressed, err)
 				}
@@ -265,7 +265,7 @@ func TestSchedulerApplyMeasurementUpdatesRoutedFeedback(t *testing.T) {
 			kind:       schedulerReport,
 			laneID:     2,
 			generation: 1,
-			report: protocol.DeliveryReport{
+			report: protocol.LaneProgress{
 				LaneID:      1,
 				Generation:  1,
 				PingID:      1,
@@ -410,7 +410,7 @@ func runRTTWindowStorePhase(t *testing.T, lane *scheduledLane, now *time.Time, c
 		if !first.applicationLimited {
 			constrained++
 		}
-		progressed, err := lane.applyReport(protocol.DeliveryReport{
+		progressed, err := lane.applyReport(protocol.LaneProgress{
 			DataFrames:  store.reportedPackets + 1,
 			DelayMicros: 1000 + lane.minimumRTTMicros/2,
 		}, uint64(now.UnixMicro()), *now)

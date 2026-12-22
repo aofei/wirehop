@@ -34,7 +34,7 @@ var (
 	// ErrUnexpectedPong indicates a response that does not match the sole outstanding timing request.
 	ErrUnexpectedPong = errors.New("unexpected lane pong")
 
-	// ErrClockSyncRequired indicates data arrived before the generation's initial clock mapping.
+	// ErrClockSyncRequired indicates that the first client frame was not ClockSync.
 	ErrClockSyncRequired = errors.New("initial clock sync required")
 
 	// ErrUnexpectedFrame indicates a valid frame type used outside its protocol phase.
@@ -63,7 +63,7 @@ const (
 	// defaultControlCapacity bounds pending internally generated control writes.
 	defaultControlCapacity = 64
 
-	// defaultReportInterval bounds changed cumulative delivery-report delay.
+	// defaultReportInterval bounds the delay before reporting new lane progress.
 	defaultReportInterval = 25 * time.Millisecond
 
 	// reportFrameThreshold triggers feedback before the maximum delay under frame-dense load.
@@ -114,8 +114,8 @@ type LaneConfig struct {
 	Clock    Clock
 	Observer LaneObserver
 
-	// SessionClose handles client shutdown frames. A nil callback rejects them in this lane direction.
-	SessionClose func(protocol.CloseReason)
+	// CloseSession handles client shutdown frames. A nil callback rejects them in this lane direction.
+	CloseSession func(protocol.CloseReason)
 
 	SessionFailure func()
 	LaneID         protocol.LaneID
@@ -141,7 +141,7 @@ type Lane struct {
 	store             *TransmissionStore
 	clock             Clock
 	observer          LaneObserver
-	sessionClose      func(protocol.CloseReason)
+	closeSession      func(protocol.CloseReason)
 	sessionFailure    func()
 	laneID            protocol.LaneID
 	generation        uint64
@@ -230,7 +230,7 @@ func NewLane(config LaneConfig) (*Lane, error) {
 		store:            config.Store,
 		clock:            config.Clock,
 		observer:         config.Observer,
-		sessionClose:     config.SessionClose,
+		closeSession:     config.CloseSession,
 		sessionFailure:   config.SessionFailure,
 		laneID:           config.LaneID,
 		generation:       config.Generation,
@@ -645,38 +645,32 @@ func (l *Lane) writeDataBatch(ctx context.Context) error {
 	return err
 }
 
-// writeControlBatch drains ready controls within the remaining fairness budget. Timing and lifecycle frames end
-// the batch. Success callbacks run in queue order after the complete carrier write succeeds.
+// writeControlBatch collects lane progress reports up to the fairness limit. Any other control ends the batch.
+// Success callbacks run in queue order after the complete carrier write succeeds.
 func (l *Lane) writeControlBatch(ctx context.Context, first controlWrite, limit int) (int, error) {
 	frames := l.controlBatch[:]
 	defer clear(frames)
 	var callbacks [maximumConsecutiveControlFrames]func()
 	count := 0
 	request := first
-collect:
 	for {
 		frame, err := request.build(l.clock.NowMicros())
 		if err != nil {
 			return count, err
 		}
 		if frame.Type == 0 {
-			break collect
+			break
 		}
 		frames[count] = frame
 		callbacks[count] = request.sent
 		count++
-		switch frame.Type {
-		case protocol.FramePing, protocol.FramePong, protocol.FrameMeasurement, protocol.FrameClockSync,
-			protocol.FrameSessionClose, protocol.FrameLaneAbandon, protocol.FrameError:
-			break collect
-		}
-		if count == limit {
+		if frame.Type != protocol.FrameLaneProgress || count == limit {
 			break
 		}
 		var ready bool
 		request, ready = l.nextControl(false)
 		if !ready {
-			break collect
+			break
 		}
 	}
 	if count == 0 {
@@ -817,6 +811,27 @@ func (l *Lane) readDataBatch(ctx context.Context, frames []protocol.Frame) error
 // readControl processes one non-data frame and updates clock-sync admission state.
 func (l *Lane) readControl(ctx context.Context, frame protocol.Frame, clockSyncPending *bool) error {
 	switch frame.Type {
+	case protocol.FrameClockSync:
+		if !*clockSyncPending {
+			return ErrUnexpectedFrame
+		}
+		if err := l.readClockSync(frame); err != nil {
+			return err
+		}
+		*clockSyncPending = false
+		return nil
+	case protocol.FrameLaneProgress:
+		report, err := protocol.ParseLaneProgress(frame)
+		if err != nil {
+			return err
+		}
+		if l.reportResult == nil {
+			l.reportResult = make(chan error, 1)
+		}
+		return l.observer.ObserveLaneProgress(ctx, protocol.LaneGeneration{
+			LaneID:     l.laneID,
+			Generation: l.generation,
+		}, report, l.clock.NowMicros(), l.reportResult)
 	case protocol.FramePing:
 		return l.readPing(frame)
 	case protocol.FramePong:
@@ -844,49 +859,31 @@ func (l *Lane) readControl(ctx context.Context, frame protocol.Frame, clockSyncP
 			l.observeTiming(sample)
 		}
 		return nil
-	case protocol.FrameMeasurement:
-		value, err := protocol.ParseMeasurement(frame)
+	case protocol.FrameRTTCalibration:
+		value, err := protocol.ParseRTTCalibration(frame)
 		if err != nil {
 			return err
 		}
-		return l.observer.ObserveMeasurement(protocol.LaneGeneration{LaneID: l.laneID, Generation: l.generation}, value, l.clock.NowMicros())
-	case protocol.FrameClockSync:
-		if !*clockSyncPending {
-			return ErrUnexpectedFrame
-		}
-		if err := l.readClockSync(frame); err != nil {
-			return err
-		}
-		*clockSyncPending = false
-		return nil
-	case protocol.FrameDeliveryReport:
-		report, err := protocol.ParseDeliveryReport(frame)
-		if err != nil {
-			return err
-		}
-		if l.reportResult == nil {
-			l.reportResult = make(chan error, 1)
-		}
-		return l.observer.ObserveDeliveryReport(ctx, protocol.LaneGeneration{
+		return l.observer.ObserveRTTCalibration(protocol.LaneGeneration{
 			LaneID:     l.laneID,
 			Generation: l.generation,
-		}, report, l.clock.NowMicros(), l.reportResult)
-	case protocol.FrameSessionClose:
-		reason, err := protocol.ParseSessionClose(frame)
+		}, value, l.clock.NowMicros())
+	case protocol.FrameAbandonLane:
+		generation, err := protocol.ParseAbandonLane(frame)
 		if err != nil {
 			return err
 		}
-		if l.sessionClose == nil {
+		return l.observer.ObserveAbandonLane(ctx, generation)
+	case protocol.FrameCloseSession:
+		reason, err := protocol.ParseCloseSession(frame)
+		if err != nil {
+			return err
+		}
+		if l.closeSession == nil {
 			return ErrUnexpectedFrame
 		}
-		l.sessionClose(reason)
+		l.closeSession(reason)
 		return ErrRemoteClosed
-	case protocol.FrameLaneAbandon:
-		generation, err := protocol.ParseLaneAbandon(frame)
-		if err != nil {
-			return err
-		}
-		return l.observer.ObserveLaneAbandon(ctx, generation)
 	case protocol.FrameError:
 		value, err := protocol.ParseErrorFrame(frame)
 		if err != nil {
@@ -971,7 +968,7 @@ func (l *Lane) report(ctx context.Context) error {
 		snapshot, next := l.progress.claim(l.laneID, l.generation, time.Now(), l.effectiveReportInterval())
 		if snapshot.revision != 0 {
 			complete := func(sent bool) { l.progress.complete(snapshot, sent) }
-			if !l.observer.RouteDeliveryReport(snapshot.report, snapshot.parsedAt, complete) {
+			if !l.observer.RouteLaneProgress(snapshot.report, snapshot.parsedAt, complete) {
 				complete(false)
 			}
 		}
@@ -1041,7 +1038,7 @@ func (p *deliveryProgress) claim(laneID protocol.LaneID, generation uint64, now 
 		}
 	}
 	snapshot := reportSnapshot{
-		report: protocol.DeliveryReport{
+		report: protocol.LaneProgress{
 			LaneID:     laneID,
 			Generation: generation,
 			DataFrames: p.dataFrames,
@@ -1096,7 +1093,7 @@ func (p *deliveryProgress) signal() {
 
 // reportSnapshot preserves exact progress ownership across delayed and duplicated report writes.
 type reportSnapshot struct {
-	report    protocol.DeliveryReport
+	report    protocol.LaneProgress
 	revision  uint64
 	dataBytes uint64
 	parsedAt  time.Time
@@ -1132,12 +1129,12 @@ func (l *Lane) effectiveReportInterval() time.Duration {
 	return l.reportInterval
 }
 
-// SendDeliveryReport samples report waiting time immediately before the carrier writer builds its frame.
-func (l *Lane) SendDeliveryReport(report protocol.DeliveryReport, parsedAt time.Time, onSent func()) bool {
+// SendLaneProgress samples report waiting time immediately before the carrier writer builds its frame.
+func (l *Lane) SendLaneProgress(report protocol.LaneProgress, parsedAt time.Time, onSent func()) bool {
 	request := controlWrite{
 		build: func(uint64) (protocol.Frame, error) {
 			report.DelayMicros = uint64(max(0, time.Since(parsedAt)/time.Microsecond))
-			return protocol.MarshalDeliveryReport(report)
+			return protocol.MarshalLaneProgress(report)
 		},
 		sent: onSent,
 	}
@@ -1149,8 +1146,8 @@ func (l *Lane) SendDeliveryReport(report protocol.DeliveryReport, parsedAt time.
 	}
 }
 
-// SendMeasurement queues a transaction phase without blocking the carrier writer during drain preparation.
-func (l *Lane) SendMeasurement(request MeasurementWrite) bool {
+// SendRTTCalibration queues a transaction phase without blocking the carrier writer during drain preparation.
+func (l *Lane) SendRTTCalibration(request RTTCalibrationWrite) bool {
 	select {
 	case l.control <- controlWrite{
 		build: func(sendMicros uint64) (protocol.Frame, error) {
@@ -1158,7 +1155,7 @@ func (l *Lane) SendMeasurement(request MeasurementWrite) bool {
 			if !valid {
 				return protocol.Frame{}, nil
 			}
-			return protocol.MarshalMeasurement(value)
+			return protocol.MarshalRTTCalibration(value)
 		},
 		sent: request.Sent,
 	}:

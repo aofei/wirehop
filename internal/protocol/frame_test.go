@@ -19,17 +19,15 @@ func TestFrameTypeWireLayout(t *testing.T) {
 		frameType FrameType
 		id        byte
 	}{
-		{name: "SessionCreated", frameType: FrameSessionCreated, id: 1},
-		{name: "LaneAccepted", frameType: FrameLaneAccepted, id: 2},
-		{name: "Data", frameType: FrameData, id: 3},
-		{name: "DeliveryReport", frameType: FrameDeliveryReport, id: 4},
-		{name: "ClockSync", frameType: FrameClockSync, id: 5},
-		{name: "Ping", frameType: FramePing, id: 6},
-		{name: "Pong", frameType: FramePong, id: 7},
-		{name: "Measurement", frameType: FrameMeasurement, id: 8},
-		{name: "LaneAbandon", frameType: FrameLaneAbandon, id: 9},
-		{name: "SessionClose", frameType: FrameSessionClose, id: 10},
-		{name: "Error", frameType: FrameError, id: 11},
+		{name: "ClockSync", frameType: FrameClockSync, id: 1},
+		{name: "Data", frameType: FrameData, id: 2},
+		{name: "LaneProgress", frameType: FrameLaneProgress, id: 3},
+		{name: "Ping", frameType: FramePing, id: 4},
+		{name: "Pong", frameType: FramePong, id: 5},
+		{name: "RTTCalibration", frameType: FrameRTTCalibration, id: 6},
+		{name: "AbandonLane", frameType: FrameAbandonLane, id: 7},
+		{name: "CloseSession", frameType: FrameCloseSession, id: 8},
+		{name: "Error", frameType: FrameError, id: 9},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if byte(tt.frameType) != tt.id {
@@ -45,7 +43,7 @@ func TestFrameTypeWireLayout(t *testing.T) {
 
 func TestFrameTypeValid(t *testing.T) {
 	for value := range 256 {
-		want := value >= 1 && value <= 11
+		want := value >= 1 && value <= 9
 		if got := FrameType(value).Valid(); got != want {
 			t.Fatalf("FrameType(%d).Valid() = %t, want %t", value, got, want)
 		}
@@ -53,12 +51,12 @@ func TestFrameTypeValid(t *testing.T) {
 }
 
 func TestFrameRoundTrip(t *testing.T) {
-	want := Frame{Type: FrameDeliveryReport, Payload: []byte{1, 2, 3}}
+	want := Frame{Type: FrameLaneProgress, Payload: []byte{1, 2, 3, 4, 5}}
 	encoded, err := MarshalFrame(want)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(encoded, []byte{0x34, 0, 1, 2, 3}) {
+	if !bytes.Equal(encoded, []byte{0x53, 0, 1, 2, 3, 4, 5}) {
 		t.Fatalf("MarshalFrame() = %v", encoded)
 	}
 
@@ -89,11 +87,11 @@ func TestFrameRoundTrip(t *testing.T) {
 
 func TestAppendFrame(t *testing.T) {
 	destination := []byte{9}
-	encoded, err := AppendFrame(destination, Frame{Type: FramePing, Payload: []byte{1, 2}})
+	encoded, err := AppendFrame(destination, Frame{Type: FrameClockSync, Payload: []byte{1, 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(encoded, []byte{9, 0x26, 0, 1, 2}) {
+	if !bytes.Equal(encoded, []byte{9, 0x21, 0, 1, 2}) {
 		t.Fatalf("AppendFrame() = %v", encoded)
 	}
 }
@@ -140,7 +138,7 @@ func TestReadBufferedFrameStorage(t *testing.T) {
 }
 
 func TestReadBufferedFrames(t *testing.T) {
-	encoded, err := MarshalFrame(Frame{Type: FramePing, Payload: []byte{1, 2, 3}})
+	encoded, err := MarshalFrame(Frame{Type: FramePong, Payload: []byte{1, 2, 3}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +173,7 @@ func TestReadBufferedFrames(t *testing.T) {
 				t.Fatalf("remaining bytes = %d, want %d", reader.Buffered(), want)
 			}
 			for _, frame := range frames[:count] {
-				if frame.Type != FramePing || !bytes.Equal(frame.Payload, []byte{1, 2, 3}) {
+				if frame.Type != FramePong || !bytes.Equal(frame.Payload, []byte{1, 2, 3}) {
 					t.Fatalf("ReadBufferedFrames() frame = %#v", frame)
 				}
 			}
@@ -252,7 +250,7 @@ func TestDataRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(direct, generic) || !bytes.Equal(direct[:2], []byte{0x03, 2}) {
+	if !bytes.Equal(direct, generic) || !bytes.Equal(direct[:2], []byte{0x02, 2}) {
 		t.Fatalf("MarshalDataFrame() = %v, want %v", direct, generic)
 	}
 	if size, err := DataFrameSize(want); err != nil || size != len(direct) {
@@ -291,7 +289,11 @@ func TestDataErrors(t *testing.T) {
 func FuzzParseFrames(f *testing.F) {
 	f.Add([]byte(nil))
 	f.Add([]byte{byte(FramePing), 0})
-	f.Add([]byte{0x15, 0, 1})
+	f.Add([]byte{0x21, 0, 1, 2, 0x14, 0, 1})
+	f.Add([]byte{0x14, 0, 1, 0x35, 0, 1, 2, 3})
+	for reserved := byte(10); reserved <= 15; reserved++ {
+		f.Add([]byte{reserved, 0})
+	}
 	f.Fuzz(func(t *testing.T, message []byte) {
 		frames, parseErr := ParseFrames(message)
 		reader := bufio.NewReader(bytes.NewReader(message))
@@ -365,13 +367,13 @@ func TestReadBufferedFrameLengthBoundaries(t *testing.T) {
 		size   int
 		header []byte
 	}{
-		{name: "Empty", header: []byte{3, 0}},
-		{name: "Small", size: 7, header: []byte{0x73, 0}},
-		{name: "EightBytes", size: 8, header: []byte{0x83, 0}},
-		{name: "MTU", size: 1452, header: []byte{0xc3, 0x5a}},
-		{name: "TwoByteMaximum", size: 2047, header: []byte{0xf3, 0x7f}},
-		{name: "ThreeBytes", size: 2048, header: []byte{0x03, 0x80, 1}},
-		{name: "Maximum", size: 65551, header: []byte{0xf3, 0x80, 0x20}},
+		{name: "Empty", header: []byte{2, 0}},
+		{name: "Small", size: 7, header: []byte{0x72, 0}},
+		{name: "EightBytes", size: 8, header: []byte{0x82, 0}},
+		{name: "MTU", size: 1452, header: []byte{0xc2, 0x5a}},
+		{name: "TwoByteMaximum", size: 2047, header: []byte{0xf2, 0x7f}},
+		{name: "ThreeBytes", size: 2048, header: []byte{0x02, 0x80, 1}},
+		{name: "Maximum", size: 65551, header: []byte{0xf2, 0x80, 0x20}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := bytes.Repeat([]byte{0xa5}, tt.size)
@@ -382,14 +384,14 @@ func TestReadBufferedFrameLengthBoundaries(t *testing.T) {
 			if !bytes.Equal(encoded[:len(tt.header)], tt.header) || len(encoded) != tt.size+len(tt.header) {
 				t.Fatalf("encoded size or header differs from vector: %d, %v", len(encoded), encoded[:len(tt.header)])
 			}
-			stream := iotest.OneByteReader(bytes.NewReader(append(bytes.Clone(encoded), byte(FrameDeliveryReport), 0)))
+			stream := iotest.OneByteReader(bytes.NewReader(append(bytes.Clone(encoded), byte(FrameLaneProgress), 0)))
 			reader := bufio.NewReader(stream)
 			frame, err := ReadBufferedFrame(reader)
 			if err != nil || frame.Type != FrameData || !bytes.Equal(frame.Payload, payload) {
 				t.Fatalf("fragmented frame differs: %v", err)
 			}
 			next, err := ReadBufferedFrame(reader)
-			if err != nil || next.Type != FrameDeliveryReport || len(next.Payload) != 0 {
+			if err != nil || next.Type != FrameLaneProgress || len(next.Payload) != 0 {
 				t.Fatalf("next frame = %#v, %v", next, err)
 			}
 		})
@@ -425,7 +427,7 @@ func TestReadBufferedFramesPartialHeader(t *testing.T) {
 func TestReadBufferedFramesPreservesBorrowedPrefix(t *testing.T) {
 	want := []Frame{
 		{Type: FrameData, Payload: bytes.Repeat([]byte{0xa5}, 1452)},
-		{Type: FramePing, Payload: bytes.Repeat([]byte{0x5a}, 16)},
+		{Type: FramePing, Payload: []byte{0x5a}},
 	}
 	var encoded []byte
 	for _, frame := range want {
@@ -465,17 +467,28 @@ func TestFrameCanonicalLength(t *testing.T) {
 		want   error
 	}{
 		{name: "ZeroType", header: []byte{0, 0}, want: ErrInvalidFrameType},
+		{name: "FirstReservedType", header: []byte{10, 0}, want: ErrInvalidFrameType},
 		{name: "UnknownType", header: []byte{15, 0}, want: ErrInvalidFrameType},
 		{name: "UnknownTypeWithLength", header: []byte{0x8f, 1}, want: ErrInvalidFrameType},
-		{name: "NonminimalZero", header: []byte{0x05, 0x80, 0}, want: ErrInvalidInteger},
-		{name: "NonminimalOne", header: []byte{0x15, 0x80, 0}, want: ErrInvalidInteger},
-		{name: "TooLarge", header: []byte{0x01, 0x81, 0x20}, want: ErrFrameTooLarge},
-		{name: "MaximumExtension", header: []byte{0xf1, 0xff, 0xff}, want: ErrFrameTooLarge},
-		{name: "OversizedMeasurement", header: []byte{0x48, 0x02}, want: ErrFrameTooLarge},
+		{name: "NonminimalZero", header: []byte{0x01, 0x80, 0}, want: ErrInvalidInteger},
+		{name: "NonminimalOne", header: []byte{0x11, 0x80, 0}, want: ErrInvalidInteger},
+		{name: "TooLarge", header: []byte{0x02, 0x81, 0x20}, want: ErrFrameTooLarge},
+		{name: "MaximumExtension", header: []byte{0xf2, 0xff, 0xff}, want: ErrFrameTooLarge},
+		{name: "OversizedClockSync", header: []byte{0x51, 0x01}, want: ErrFrameTooLarge},
+		{name: "OversizedLaneProgress", header: []byte{0x33, 0x03}, want: ErrFrameTooLarge},
+		{name: "OversizedPing", header: []byte{0xb4, 0}, want: ErrFrameTooLarge},
+		{name: "OversizedPong", header: []byte{0xf5, 0x01}, want: ErrFrameTooLarge},
+		{name: "OversizedRTTCalibration", header: []byte{0x46, 0x02}, want: ErrFrameTooLarge},
+		{name: "OversizedAbandonLane", header: []byte{0x57, 0x01}, want: ErrFrameTooLarge},
+		{name: "OversizedCloseSession", header: []byte{0x28, 0}, want: ErrFrameTooLarge},
+		{name: "OversizedError", header: []byte{0x89, 0x21}, want: ErrFrameTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := ReadFrame(bytes.NewReader(tt.header)); !errors.Is(err, tt.want) {
 				t.Fatalf("ReadFrame() = %v", err)
+			}
+			if _, err := ReadBufferedFrame(bufio.NewReader(bytes.NewReader(tt.header))); !errors.Is(err, tt.want) {
+				t.Fatalf("ReadBufferedFrame() = %v", err)
 			}
 			if _, err := ParseFrames(tt.header); !errors.Is(err, tt.want) {
 				t.Fatalf("ParseFrames() = %v", err)
@@ -491,6 +504,8 @@ func TestFrameCanonicalLength(t *testing.T) {
 }
 
 func TestFrameHeaderValues(t *testing.T) {
+	// V1 payload limits in frame ID order, including the unused zero ID.
+	limits := [...]int{0, 20, 65_551, 50, 10, 30, 35, 20, 1, 535}
 	// Exercise every value representable by the two-byte base and its optional extension.
 	var encoded [3]byte
 	for frameType := FrameType(0); frameType < 16; frameType++ {
@@ -504,7 +519,7 @@ func TestFrameHeaderValues(t *testing.T) {
 				}
 				continue
 			}
-			if length > MaxFrameContentSize || frameType == FrameMeasurement && length > MaxMeasurementContentSize {
+			if length > limits[frameType] {
 				if !errors.Is(err, ErrFrameTooLarge) {
 					t.Fatalf("type %d, length %d: error %v, want %v", frameType, length, err, ErrFrameTooLarge)
 				}
@@ -646,10 +661,10 @@ func TestAppendOverlappingPayload(t *testing.T) {
 	}{
 		{
 			name:      "Frame",
-			frameType: FrameDeliveryReport,
+			frameType: FrameData,
 			sizes:     []int{0, 7, 8, 2047, 2048, MaxFrameContentSize},
 			append: func(destination, payload []byte) ([]byte, error) {
-				return AppendFrame(destination, Frame{Type: FrameDeliveryReport, Payload: payload})
+				return AppendFrame(destination, Frame{Type: FrameData, Payload: payload})
 			},
 		},
 		{

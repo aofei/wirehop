@@ -28,15 +28,14 @@ func parseUvarint(encoded []byte) (uint64, int, error) {
 	return value, width, nil
 }
 
-// integerPayload allocates a fixed-width prefix followed by canonical unsigned integers. The caller initializes the
-// prefix before exposing the payload.
-func integerPayload(prefixSize int, values ...uint64) []byte {
-	size := prefixSize
+// integerPayload encodes a sequence of canonical unsigned integers.
+func integerPayload(values ...uint64) []byte {
+	size := 0
 	for _, value := range values {
 		size += uvarintSize(value)
 	}
 	payload := make([]byte, size)
-	offset := prefixSize
+	offset := 0
 	for _, value := range values {
 		offset += binary.PutUvarint(payload[offset:], value)
 	}

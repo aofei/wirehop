@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -53,7 +55,7 @@ func TestStreamConn(t *testing.T) {
 
 	want := []protocol.Frame{
 		{Type: protocol.FramePing, Payload: []byte{1}},
-		{Type: protocol.FrameDeliveryReport, Payload: []byte{2, 3}},
+		{Type: protocol.FrameLaneProgress, Payload: []byte{2, 3, 4, 5, 6}},
 	}
 	writeDone := make(chan error, 1)
 	go func() {
@@ -104,7 +106,7 @@ func TestStreamConnFrameBatch(t *testing.T) {
 	assertRejectedFrameBatch(t, left)
 	want := []protocol.Frame{
 		{Type: protocol.FramePing, Payload: []byte{1}},
-		{Type: protocol.FrameDeliveryReport, Payload: []byte{2, 3}},
+		{Type: protocol.FrameLaneProgress, Payload: []byte{2, 3, 4, 5, 6}},
 		{Type: protocol.FramePong, Payload: []byte{4, 5, 6}},
 	}
 	writeDone := make(chan error, 1)
@@ -125,7 +127,7 @@ func TestStreamConnFrameBatch(t *testing.T) {
 // The peer's first read must still start with the valid batch that follows this rejection.
 func assertRejectedFrameBatch(t *testing.T, conn Conn) {
 	t.Helper()
-	frames := []protocol.Frame{{Type: protocol.FramePing, Payload: make([]byte, 16)}, {}}
+	frames := []protocol.Frame{{Type: protocol.FramePing, Payload: []byte{1}}, {}}
 	if err := WriteFramesWithin(t.Context(), conn, frames, time.Second); !errors.Is(err, protocol.ErrInvalidFrameType) {
 		t.Fatalf("WriteFramesWithin() error = %v, want %v", err, protocol.ErrInvalidFrameType)
 	}
@@ -671,10 +673,147 @@ func TestWebSocketConnReadLimit(t *testing.T) {
 	})
 }
 
+// webSocketCreationHello provides a signed hello large enough to use an extended WebSocket payload length.
+func webSocketCreationHello(t *testing.T) (protocol.ServerHello, []byte) {
+	t.Helper()
+	hello := protocol.ServerHello{
+		Result:            protocol.ServerSessionCreated,
+		RequestNonce:      protocol.Nonce{1},
+		ServerUnixSeconds: 123,
+		SessionID:         protocol.SessionID{2},
+		SessionSecret:     protocol.SessionSecret{3},
+		PathGroupID:       1,
+		ReceiveMicros:     4,
+		SendMicros:        5,
+	}
+	if err := protocol.SignServerHello(&hello, []byte("test-token")); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := protocol.MarshalServerHello(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hello, encoded
+}
+
+func TestWebSocketConnReadServerHello(t *testing.T) {
+	hello, encoded := webSocketCreationHello(t)
+	rejection := protocol.ServerHello{
+		Result:            protocol.ServerRejected,
+		RequestNonce:      hello.RequestNonce,
+		ServerUnixSeconds: hello.ServerUnixSeconds,
+		ErrorCode:         protocol.ErrorSessionLimit,
+		ErrorClass:        protocol.ErrorRetryable,
+		ErrorScope:        protocol.ErrorScopeSession,
+	}
+	if err := protocol.SignServerHello(&rejection, []byte("test-token")); err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := protocol.MarshalServerHello(rejection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ping := []byte{0x14, 0, 1}
+	// Split the hello inside its preface. Only the continuation completes the binary message.
+	fragment := append([]byte{0x02, 4}, encoded[:4]...)
+	fragmented := append(bytes.Clone(fragment), 0x80, byte(len(encoded)-4))
+	fragmented = append(fragmented, encoded[4:]...)
+	// The authenticated length does not delimit the WebSocket message. A continuation can still add bytes.
+	unfinished := binary.BigEndian.AppendUint16([]byte{0x02, 126}, uint16(len(encoded)))
+	unfinished = append(unfinished, encoded...)
+	for _, tt := range []struct {
+		name    string
+		message []byte
+		wire    []byte
+		write   bool
+		text    bool
+		wantErr error
+	}{
+		{name: "DedicatedMessage", write: true},
+		{name: "FragmentedMessage", wire: fragmented},
+		{name: "MissingContinuation", wire: fragment, wantErr: io.ErrUnexpectedEOF},
+		{name: "FinalEmptyContinuation", wire: append(bytes.Clone(unfinished), 0x80, 0)},
+		{name: "MissingFinalFragment", wire: unfinished, wantErr: io.ErrUnexpectedEOF},
+		{name: "TrailingContinuation", wire: append(bytes.Clone(unfinished), 0x80, 1, 0), wantErr: protocol.ErrInvalidServerHello},
+		{name: "Text", text: true, message: []byte("hello"), wantErr: ErrInvalidWebSocketMessage},
+		{name: "Empty", wantErr: protocol.ErrInvalidServerHello},
+		{name: "FrameBeforeHello", message: ping, wantErr: protocol.ErrInvalidServerHello},
+		{name: "Truncated", message: encoded[:len(encoded)-1], wantErr: protocol.ErrInvalidServerHello},
+		{name: "TrailingFrame", message: append(bytes.Clone(encoded), ping...), wantErr: protocol.ErrInvalidServerHello},
+		{name: "Oversized", message: make([]byte, protocol.MaxServerHelloSize+1), wantErr: protocol.ErrInvalidServerHello},
+		{name: "RejectionAfterUpgrade", message: rejected, wantErr: protocol.ErrInvalidServerHello},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := AcceptWebSocket(w, r, nil)
+				if err != nil {
+					result <- err
+					return
+				}
+				defer ws.Close()
+				switch {
+				case tt.write:
+					// Failed writes must leave the first message available for the valid acceptance.
+					for _, invalid := range []protocol.ServerHello{rejection, {}} {
+						if err := ws.WriteServerHello(ctx, invalid); !errors.Is(err, protocol.ErrInvalidServerHello) {
+							t.Errorf("WriteServerHello() accepted invalid result %d: %v", invalid.Result, err)
+						}
+					}
+					err = ws.WriteServerHello(ctx, hello)
+				case tt.wire != nil:
+					_, err = ws.networkConnection.Write(tt.wire)
+				case tt.text:
+					err = ws.conn.Write(ctx, websocket.MessageText, tt.message)
+				default:
+					err = ws.conn.Write(ctx, websocket.MessageBinary, tt.message)
+				}
+				if err == nil && tt.wantErr == nil {
+					err = ws.conn.Write(ctx, websocket.MessageBinary, ping)
+				}
+				if err == nil && tt.wantErr == nil {
+					err = ws.WriteServerHello(ctx, hello)
+				}
+				result <- err
+			}))
+			defer server.Close()
+			conn, _, err := DialWebSocket(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			helloCtx, stop := context.WithCancel(ctx)
+			got, err := conn.ReadServerHello(helloCtx)
+			stop()
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("ReadServerHello() error = %v, want %v", err, tt.wantErr)
+			}
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantErr != nil {
+				return
+			}
+			if got != hello {
+				t.Fatal("unexpected server hello")
+			}
+			frame, err := conn.ReadFrame(ctx)
+			if err != nil || frame.Type != protocol.FramePing || !bytes.Equal(frame.Payload, []byte{1}) {
+				t.Fatalf("first frame after server hello = %+v, %v", frame, err)
+			}
+			if _, err := conn.ReadFrame(ctx); !errors.Is(err, protocol.ErrFrameTooLarge) {
+				t.Fatalf("duplicate server hello after a frame = %v", err)
+			}
+		})
+	}
+}
+
 func TestWebSocketConnMessageBoundaries(t *testing.T) {
 	frames := []protocol.Frame{
-		{Type: protocol.FramePing, Payload: make([]byte, 16)},
-		{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 8)},
+		{Type: protocol.FramePing, Payload: []byte{0x80, 1}},
+		{Type: protocol.FrameLaneProgress, Payload: []byte{1, 1, 3, 1, 0}},
 	}
 	encoded := make([]byte, 0)
 	for _, frame := range frames {
@@ -785,6 +924,8 @@ func TestWebSocketConnMessageBoundaries(t *testing.T) {
 		}
 	})
 
+	// Split the two-byte Ping ID across messages, after its continuation bit.
+	split := protocol.FrameSize(len(frames[0].Payload)) - 1
 	for _, tt := range []struct {
 		name        string
 		messageType websocket.MessageType
@@ -795,7 +936,7 @@ func TestWebSocketConnMessageBoundaries(t *testing.T) {
 		{
 			name:        "SplitFrame",
 			messageType: websocket.MessageBinary,
-			messages:    [][]byte{encoded[:3], encoded[3:]},
+			messages:    [][]byte{encoded[:split], encoded[split:]},
 			want:        protocol.ErrTrailingFrameData,
 		},
 		{
@@ -820,13 +961,13 @@ func TestWebSocketConnMessageBoundaries(t *testing.T) {
 		{
 			name:        "NonminimalLength",
 			messageType: websocket.MessageBinary,
-			messages:    [][]byte{{0x05, 0x80, 0}},
+			messages:    [][]byte{{byte(protocol.FrameClockSync), 0x80, 0}},
 			want:        protocol.ErrInvalidInteger,
 		},
 		{
 			name:        "ValidPrefixBeforeNonminimalLength",
 			messageType: websocket.MessageBinary,
-			messages:    [][]byte{append(append([]byte(nil), encoded...), 0x05, 0x80, 0)},
+			messages:    [][]byte{append(append([]byte(nil), encoded...), byte(protocol.FrameClockSync), 0x80, 0)},
 			prefix:      frames,
 			want:        protocol.ErrInvalidInteger,
 		},
@@ -933,8 +1074,8 @@ func TestWebSocketConnWriteBoundary(t *testing.T) {
 	defer connection.Close()
 	assertRejectedFrameBatch(t, connection)
 	if err := connection.WriteFrames(ctx, []protocol.Frame{
-		{Type: protocol.FramePing, Payload: make([]byte, 16)},
-		{Type: protocol.FrameDeliveryReport, Payload: make([]byte, 8)},
+		{Type: protocol.FramePing, Payload: []byte{1}},
+		{Type: protocol.FrameLaneProgress, Payload: []byte{1, 1, 3, 1, 0}},
 	}); err != nil {
 		t.Fatal(err)
 	}

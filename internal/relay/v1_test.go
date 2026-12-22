@@ -15,11 +15,11 @@ import (
 	"github.com/aofei/wirehop/internal/wgpacket"
 )
 
-func TestLaneSendDeliveryReport(t *testing.T) {
+func TestLaneSendLaneProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
 		parsedAt := time.Now()
-		report := protocol.DeliveryReport{
+		report := protocol.LaneProgress{
 			LaneID:     2,
 			Generation: 3,
 			DataFrames: 4,
@@ -27,7 +27,7 @@ func TestLaneSendDeliveryReport(t *testing.T) {
 		}
 		synctest.Sleep(10 * time.Millisecond)
 		called := false
-		if !lane.SendDeliveryReport(report, parsedAt, func() { called = true }) {
+		if !lane.SendLaneProgress(report, parsedAt, func() { called = true }) {
 			t.Fatal("report was not queued")
 		}
 		synctest.Sleep(15 * time.Millisecond)
@@ -36,7 +36,7 @@ func TestLaneSendDeliveryReport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := protocol.ParseDeliveryReport(frame)
+		got, err := protocol.ParseLaneProgress(frame)
 		want := report
 		want.DelayMicros = 25_000
 		if err != nil || got != want || called {
@@ -49,7 +49,7 @@ func TestLaneSendDeliveryReport(t *testing.T) {
 		for range cap(lane.control) {
 			lane.control <- controlWrite{}
 		}
-		if lane.SendDeliveryReport(report, parsedAt, nil) {
+		if lane.SendLaneProgress(report, parsedAt, nil) {
 			t.Fatal("full control queue accepted a report")
 		}
 	})
@@ -226,7 +226,7 @@ func TestScheduledLaneFeedbackDelayIncludesReportWait(t *testing.T) {
 		kind:       schedulerReport,
 		laneID:     2,
 		generation: 1,
-		report: protocol.DeliveryReport{
+		report: protocol.LaneProgress{
 			LaneID:      1,
 			Generation:  1,
 			PingID:      1,

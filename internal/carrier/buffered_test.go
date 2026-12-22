@@ -251,7 +251,7 @@ func TestStreamConnReadFramesExpiredSocketDeadline(t *testing.T) {
 func TestWebSocketConnBorrowedBatchStopsBeforeRefill(t *testing.T) {
 	want := []protocol.Frame{
 		{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, 1452)},
-		{Type: protocol.FramePing, Payload: bytes.Repeat([]byte{0x5a}, 16)},
+		{Type: protocol.FramePing, Payload: []byte{0x5a}},
 		{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0x96}, 128)},
 	}
 	var encoded []byte
@@ -283,7 +283,8 @@ func FuzzCarrierReadFrames(f *testing.F) {
 		{}, {byte(protocol.FrameData)}, {0}, {0, 0},
 		{byte(protocol.FramePing)}, {0x81, 0},
 		{byte(protocol.FramePing), 0x81, 0x80},
-		{0x05, 0x80, 0}, {0x03, 0x80}, {0x23, 0x81, 0x20}, {0x48, 0x02},
+		{byte(protocol.FrameClockSync), 0x80, 0}, {byte(protocol.FrameData), 0x80}, {0x22, 0x81, 0x20},
+		{0x46, 0x02}, {10, 0}, {11, 0},
 	} {
 		for _, maximumRead := range []uint16{0, 65_535} {
 			for _, batchSize := range []uint8{0, 15} {
@@ -302,7 +303,7 @@ func FuzzCarrierReadFrames(f *testing.F) {
 		for index := range 17 {
 			encoded, err = protocol.AppendFrame(encoded, protocol.Frame{
 				Type:    protocol.FramePing,
-				Payload: bytes.Repeat([]byte{byte(index + 1)}, 16),
+				Payload: []byte{byte(index + 1)},
 			})
 			if err != nil {
 				f.Fatal(err)
@@ -363,7 +364,7 @@ func TestStreamConnBorrowedBatchStopsBeforeRefill(t *testing.T) {
 	})
 	want := []protocol.Frame{
 		{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, 1452)},
-		{Type: protocol.FramePing, Payload: bytes.Repeat([]byte{0x5a}, 16)},
+		{Type: protocol.FramePing, Payload: []byte{0x5a}},
 		{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0x96}, 128)},
 	}
 	var encoded []byte
@@ -547,7 +548,7 @@ func TestStreamConnLargeFrameBatch(t *testing.T) {
 			})
 			want := []protocol.Frame{
 				{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, tt.size)},
-				{Type: protocol.FramePing, Payload: bytes.Repeat([]byte{0x5a}, 16)},
+				{Type: protocol.FramePing, Payload: []byte{0x5a}},
 				{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0x96}, 128)},
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -584,7 +585,7 @@ func TestWebSocketConnLargeFrameBatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			want := []protocol.Frame{{Type: protocol.FrameData, Payload: bytes.Repeat([]byte{0xa5}, tt.size)}}
 			for index := range 17 {
-				want = append(want, protocol.Frame{Type: protocol.FramePing, Payload: bytes.Repeat([]byte{byte(index + 1)}, 16)})
+				want = append(want, protocol.Frame{Type: protocol.FramePing, Payload: []byte{byte(index + 1)}})
 			}
 			var message []byte
 			for _, frame := range want {
@@ -594,7 +595,7 @@ func TestWebSocketConnLargeFrameBatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			last := protocol.Frame{Type: protocol.FramePong, Payload: bytes.Repeat([]byte{0x5a}, 24)}
+			last := protocol.Frame{Type: protocol.FramePong, Payload: []byte{1, 2, 3}}
 			nextMessage, err := protocol.MarshalFrame(last)
 			if err != nil {
 				t.Fatal(err)

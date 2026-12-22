@@ -218,8 +218,8 @@ func (f *ingressProbeFixture) register(t *testing.T, id byte, limits packetqueue
 
 func (f *ingressProbeFixture) report(t *testing.T, packets uint64) {
 	t.Helper()
-	err := f.scheduler.ObserveDeliveryReport(f.ctx, protocol.LaneGeneration{LaneID: 1, Generation: 1},
-		protocol.DeliveryReport{
+	err := f.scheduler.ObserveLaneProgress(f.ctx, protocol.LaneGeneration{LaneID: 1, Generation: 1},
+		protocol.LaneProgress{
 			LaneID:     1,
 			Generation: 1,
 			DataFrames: packets,

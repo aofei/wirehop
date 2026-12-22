@@ -143,7 +143,7 @@ func TestSchedulerFillTransportProbeReelectsAfterActivePeriod(t *testing.T) {
 	}
 	takeOneTransmission(t, first.registration.Store)
 	now = now.Add(time.Millisecond)
-	if _, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil {
+	if _, err := first.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil {
 		t.Fatal(err)
 	}
 	second.rttMicros = 5_000
@@ -330,7 +330,7 @@ func TestSchedulerFillTransportProbeStalledRepresentative(t *testing.T) {
 	if scheduler.fillTransportProbe(lanes, preferred, now, 0) || !second.probeUntil.IsZero() {
 		t.Fatal("an idle sibling started overlapping discovery while the representative was stalled")
 	}
-	if progressed, err := first.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
+	if progressed, err := first.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now); err != nil || !progressed {
 		t.Fatalf("probe feedback = %t, %v", progressed, err)
 	}
 	if !scheduler.fillTransportProbe(lanes, preferred, now, 0) || first.probeUntil != until ||

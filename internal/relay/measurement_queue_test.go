@@ -24,7 +24,7 @@ func TestMeasurementCoordinatorRejectBegin(t *testing.T) {
 				server := newMeasurementFixture(t, false, 2)
 				switch {
 				case tt.busy:
-					server.receive(t, server.target, protocol.Measurement{Kind: protocol.MeasurementBegin, ID: 1}, 1)
+					server.receive(t, server.target, protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}, 1)
 					server.apply(t)
 					server.write(t, 1)
 				case tt.queueFull:
@@ -49,7 +49,7 @@ func TestMeasurementCoordinatorRejectBegin(t *testing.T) {
 						t.Fatalf("got %d responses to Begin on lane %d, want one", len(server.writes), begin.source.LaneID)
 					}
 					rejected := server.write(t, 30)
-					if rejected.source != begin.source || rejected.value.Kind != protocol.MeasurementReady ||
+					if rejected.source != begin.source || rejected.value.Kind != protocol.RTTCalibrationReady ||
 						rejected.value.Accepted || rejected.value.ID != begin.value.ID {
 						t.Fatal("negative Ready did not match its carrier and operation")
 					}
@@ -107,7 +107,7 @@ func TestMeasurementCoordinatorReplyQueueFull(t *testing.T) {
 				deadline := server.scheduler.measurementDeadline
 				peer := server.scheduler.measurements.peers[tt.failed]
 				refused := 0
-				peer.SendMeasurement = func(MeasurementWrite) bool {
+				peer.SendRTTCalibration = func(RTTCalibrationWrite) bool {
 					refused++
 					return false
 				}
@@ -182,7 +182,7 @@ func TestMeasurementCoordinatorResultQueueFull(t *testing.T) {
 		client.apply(t)
 		attempt := client.scheduler.measurements.active
 		deadline := client.scheduler.measurementDeadline
-		if attempt == nil || attempt.finished || attempt.stage != protocol.MeasurementReply || !client.paused() ||
+		if attempt == nil || attempt.finished || attempt.stage != protocol.RTTCalibrationReply || !client.paused() ||
 			client.lanes[1].minimumRTTMicros != 200 {
 			t.Fatal("an unqueued Result retracted the exposed Probe promise or lost validated local timing")
 		}
@@ -202,34 +202,34 @@ func TestMeasurementCoordinatorResultQueueFull(t *testing.T) {
 func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
-		phase     protocol.MeasurementKind
+		phase     protocol.RTTCalibrationKind
 		targets   int
 		failed    protocol.LaneID
 		earlyRoot bool
 	}{
-		{name: "BeginOnlyTarget", phase: protocol.MeasurementBegin, targets: 1, failed: 1},
-		{name: "BeginSecondaryTarget", phase: protocol.MeasurementBegin, targets: 2, failed: 2},
-		{name: "ReadyOnlyTarget", phase: protocol.MeasurementReady, targets: 1, failed: 1},
-		{name: "ReadyRootTarget", phase: protocol.MeasurementReady, targets: 2, failed: 1},
-		{name: "ReadyRootBeforeSiblingEnrollment", phase: protocol.MeasurementReady, targets: 2, failed: 1, earlyRoot: true},
-		{name: "ReadySecondaryTarget", phase: protocol.MeasurementReady, targets: 2, failed: 2},
-		{name: "ProbeOnlyTarget", phase: protocol.MeasurementProbe, targets: 1, failed: 1},
-		{name: "ProbeRootTarget", phase: protocol.MeasurementProbe, targets: 2, failed: 1},
-		{name: "ProbeSecondaryTarget", phase: protocol.MeasurementProbe, targets: 2, failed: 2},
+		{name: "BeginOnlyTarget", phase: protocol.RTTCalibrationBegin, targets: 1, failed: 1},
+		{name: "BeginSecondaryTarget", phase: protocol.RTTCalibrationBegin, targets: 2, failed: 2},
+		{name: "ReadyOnlyTarget", phase: protocol.RTTCalibrationReady, targets: 1, failed: 1},
+		{name: "ReadyRootTarget", phase: protocol.RTTCalibrationReady, targets: 2, failed: 1},
+		{name: "ReadyRootBeforeSiblingEnrollment", phase: protocol.RTTCalibrationReady, targets: 2, failed: 1, earlyRoot: true},
+		{name: "ReadySecondaryTarget", phase: protocol.RTTCalibrationReady, targets: 2, failed: 2},
+		{name: "ProbeOnlyTarget", phase: protocol.RTTCalibrationProbe, targets: 1, failed: 1},
+		{name: "ProbeRootTarget", phase: protocol.RTTCalibrationProbe, targets: 2, failed: 1},
+		{name: "ProbeSecondaryTarget", phase: protocol.RTTCalibrationProbe, targets: 2, failed: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client := newMeasurementFixture(t, true, tt.targets)
 				server := newMeasurementFixture(t, false, tt.targets)
 				rejecting := client
-				if tt.phase == protocol.MeasurementReady {
+				if tt.phase == protocol.RTTCalibrationReady {
 					rejecting = server
 				}
 				peer := rejecting.lanes[tt.failed].registration
-				queue := peer.SendMeasurement
-				blocked := tt.phase != protocol.MeasurementProbe
+				queue := peer.SendRTTCalibration
+				blocked := tt.phase != protocol.RTTCalibrationProbe
 				refused := 0
-				peer.SendMeasurement = func(request MeasurementWrite) bool {
+				peer.SendRTTCalibration = func(request RTTCalibrationWrite) bool {
 					if blocked {
 						refused++
 						return false
@@ -242,12 +242,12 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				}
 				client.apply(t)
 				clientDeadline := client.scheduler.measurementDeadline
-				if tt.phase == protocol.MeasurementBegin {
+				if tt.phase == protocol.RTTCalibrationBegin {
 					blocked = false
 				}
 				for len(client.writes) > 0 {
 					begin := client.write(t, 1)
-					if begin.value.Kind != protocol.MeasurementBegin {
+					if begin.value.Kind != protocol.RTTCalibrationBegin {
 						t.Fatal("preparation queued timing before server readiness")
 					}
 					begin.deliver(t, server, 1)
@@ -257,12 +257,12 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				}
 				server.apply(t)
 				serverDeadline := server.scheduler.measurementDeadline
-				if tt.phase == protocol.MeasurementProbe {
+				if tt.phase == protocol.RTTCalibrationProbe {
 					blocked = true
 				}
 				for len(server.writes) > 0 {
 					ready := server.write(t, 1)
-					if ready.value.Kind != protocol.MeasurementReady {
+					if ready.value.Kind != protocol.RTTCalibrationReady {
 						t.Fatal("the server queued a reply before receiving a probe")
 					}
 					ready.deliver(t, client, 1)
@@ -276,7 +276,7 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				completed := 0
 				for len(client.writes) > 0 {
 					probe := client.write(t, 100)
-					if probe.value.Kind != protocol.MeasurementProbe || probe.source.LaneID == tt.failed {
+					if probe.value.Kind != protocol.RTTCalibrationProbe || probe.source.LaneID == tt.failed {
 						t.Fatal("an unqueued or unprepared target acquired a timed probe")
 					}
 					probe.deliver(t, server, 200)
@@ -293,7 +293,7 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 					completed++
 				}
 				wantCompleted := 0
-				if tt.targets > 1 && tt.phase != protocol.MeasurementReady {
+				if tt.targets > 1 && tt.phase != protocol.RTTCalibrationReady {
 					wantCompleted = 1
 				}
 				if completed != wantCompleted {
@@ -320,9 +320,9 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 						}
 					}
 				}
-				clientPaused := tt.phase == protocol.MeasurementReady
-				serverPaused := tt.phase == protocol.MeasurementProbe ||
-					tt.phase == protocol.MeasurementReady && tt.targets > 1 && !tt.earlyRoot
+				clientPaused := tt.phase == protocol.RTTCalibrationReady
+				serverPaused := tt.phase == protocol.RTTCalibrationProbe ||
+					tt.phase == protocol.RTTCalibrationReady && tt.targets > 1 && !tt.earlyRoot
 				assertState(client, clientPaused)
 				assertState(server, serverPaused)
 				if client.scheduler.measurementDeadline != clientDeadline || server.scheduler.measurementDeadline != serverDeadline {
@@ -344,20 +344,20 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				if client.scheduler.measurements.active != nil || len(client.writes) != 0 {
 					t.Fatal("queue refusal bypassed the remaining cost governor")
 				}
-				if tt.phase == protocol.MeasurementProbe {
+				if tt.phase == protocol.RTTCalibrationProbe {
 					pending := server.scheduler.measurements.active
 					t.Cleanup(pending.cancel)
 					time.Sleep(time.Until(client.scheduler.measurements.nextAt))
 					client.scheduler.measurements.request(client.target)
 					client.apply(t)
 					begin := client.write(t, 1000)
-					if begin.value.Kind != protocol.MeasurementBegin || begin.value.ID != 2 {
+					if begin.value.Kind != protocol.RTTCalibrationBegin || begin.value.ID != 2 {
 						t.Fatal("a cooled-down retry did not acquire an independent operation")
 					}
 					begin.deliver(t, server, 1000)
 					server.apply(t)
 					declined := server.write(t, 1000)
-					if declined.value.Kind != protocol.MeasurementReady || declined.value.Accepted || declined.value.ID != 2 {
+					if declined.value.Kind != protocol.RTTCalibrationReady || declined.value.Accepted || declined.value.ID != 2 {
 						t.Fatal("a busy server did not reject the new operation independently")
 					}
 					declined.deliver(t, client, 1000)

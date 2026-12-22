@@ -13,7 +13,7 @@ import (
 )
 
 type pendingTestReport struct {
-	report   protocol.DeliveryReport
+	report   protocol.LaneProgress
 	complete func(bool)
 }
 
@@ -23,7 +23,7 @@ type reportTimingObserver struct {
 	rejectFirst bool
 }
 
-func (o *reportTimingObserver) RouteDeliveryReport(report protocol.DeliveryReport, _ time.Time, complete func(bool)) bool {
+func (o *reportTimingObserver) RouteLaneProgress(report protocol.LaneProgress, _ time.Time, complete func(bool)) bool {
 	accepted := !o.rejectFirst
 	o.rejectFirst = false
 	o.reports <- pendingTestReport{report: report, complete: complete}
@@ -55,7 +55,7 @@ func TestLaneReport(t *testing.T) {
 			for index := range 3 {
 				synctest.Wait()
 				if len(observer.reports) != 1 {
-					t.Fatal("expected a delivery report")
+					t.Fatal("expected a lane progress report")
 				}
 				snapshot := <-observer.reports
 				if snapshot.report.DataFrames != uint64(1+2*index) {
@@ -159,7 +159,7 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 				lanes := make(map[protocol.LaneID]*scheduledLane)
 				for _, lane := range []*Lane{own, alternate} {
 					registration := schedulerRegistration(byte(lane.laneID), byte(lane.laneID), lane.store)
-					registration.SendDeliveryReport = lane.SendDeliveryReport
+					registration.SendLaneProgress = lane.SendLaneProgress
 					lanes[lane.laneID] = &scheduledLane{
 						registration: registration,
 						rttMicros:    1000,
@@ -248,7 +248,7 @@ func TestSchedulerRouteReportWriteCompletion(t *testing.T) {
 						}
 						if !state.fails && err == nil {
 							batch := <-connection.writes
-							if report, err := protocol.ParseDeliveryReport(batch[0]); err != nil || report != snapshot.report {
+							if report, err := protocol.ParseLaneProgress(batch[0]); err != nil || report != snapshot.report {
 								t.Errorf("written report = %+v, %v, want %+v", report, err, snapshot.report)
 							}
 						}

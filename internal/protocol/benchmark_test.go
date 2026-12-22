@@ -203,7 +203,7 @@ func BenchmarkDataCodec(b *testing.B) {
 }
 
 func BenchmarkReadBufferedFrame(b *testing.B) {
-	encoded, err := MarshalFrame(Frame{Type: FrameDeliveryReport, Payload: make([]byte, 1420)})
+	encoded, err := MarshalFrame(Frame{Type: FrameData, Payload: make([]byte, 1420)})
 	if err != nil {
 		b.Fatal(err)
 	}

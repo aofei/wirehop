@@ -23,8 +23,8 @@ const (
 	// MaxPathSize leaves room for bounded admission fields within the direct server's request-header budget.
 	MaxPathSize = 8 * 1024
 
-	// authorizationPrefix introduces the endpoint-authenticated binary client hello.
-	authorizationPrefix = "WireHop-HMAC "
+	// Scheme identifies the HTTP authentication scheme for a signed WireHop client hello.
+	Scheme = "WireHop-HMAC"
 )
 
 // headerEncoding requires unpadded base64url and zero unused trailing bits.
@@ -37,7 +37,7 @@ func Headers(path string, hello protocol.ClientHello, key []byte) (http.Header, 
 		return nil, err
 	}
 	headers := make(http.Header)
-	headers.Set("Authorization", authorizationPrefix+headerEncoding.EncodeToString(encoded))
+	headers.Set("Authorization", Scheme+" "+headerEncoding.EncodeToString(encoded))
 	return headers, nil
 }
 
@@ -50,7 +50,7 @@ func Parse(request *http.Request) (protocol.ClientHello, error) {
 	if path := request.URL.EscapedPath(); path == "" || len(path) > MaxPathSize {
 		return protocol.ClientHello{}, ErrInvalid
 	}
-	encoded, err := decodeHeader(request.Header, "Authorization", authorizationPrefix, protocol.MaxClientHelloSize)
+	encoded, err := decodeHeader(request.Header, "Authorization", Scheme, protocol.MaxClientHelloSize)
 	if err != nil {
 		return protocol.ClientHello{}, err
 	}
@@ -96,14 +96,21 @@ func authenticate(method, path string, hello protocol.ClientHello, key []byte) (
 }
 
 // decodeHeader decodes exactly one bounded, canonical admission field.
-func decodeHeader(headers http.Header, name, prefix string, maximum int) ([]byte, error) {
+func decodeHeader(headers http.Header, name, scheme string, maximum int) ([]byte, error) {
 	values := headers.Values(name)
 	if len(values) != 1 {
 		return nil, ErrInvalid
 	}
-	value, ok := strings.CutPrefix(values[0], prefix)
+	value := values[0]
+	if scheme != "" {
+		got, token, ok := strings.Cut(value, " ")
+		if !ok || !strings.EqualFold(got, scheme) {
+			return nil, ErrInvalid
+		}
+		value = strings.TrimLeft(token, " ")
+	}
 	// Strict base64 decoding still ignores carriage returns and newlines.
-	if !ok || len(value) > headerEncoding.EncodedLen(maximum) || strings.ContainsAny(value, "\r\n") {
+	if len(value) > headerEncoding.EncodedLen(maximum) || strings.ContainsAny(value, "\r\n") {
 		return nil, ErrInvalid
 	}
 	encoded, err := headerEncoding.DecodeString(value)

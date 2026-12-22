@@ -34,7 +34,7 @@ func TestScheduledLaneReportIgnoresLaterQueuePressure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 1}, uint64(now.UnixMicro()), now)
+			progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: 1}, uint64(now.UnixMicro()), now)
 			if err != nil || !progressed {
 				t.Fatalf("applyReport() = %t, %v", progressed, err)
 			}
@@ -180,7 +180,7 @@ func TestScheduledLanePartialBurstPreservesCapacity(t *testing.T) {
 			}
 			now = now.Add(300 * time.Millisecond)
 			for packets := uint64(2); packets <= 8; packets += 2 {
-				progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: packets}, uint64(now.UnixMicro()), now)
+				progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: packets}, uint64(now.UnixMicro()), now)
 				if err != nil || !progressed {
 					t.Fatalf("report %d = %t, %v", packets, progressed, err)
 				}
@@ -253,7 +253,7 @@ func TestScheduledLaneTimingResumePreservesCapacity(t *testing.T) {
 			report := func(packets uint64) {
 				t.Helper()
 				now = now.Add(time.Millisecond)
-				progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: packets}, uint64(now.UnixMicro()), now)
+				progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: packets}, uint64(now.UnixMicro()), now)
 				if err != nil || !progressed {
 					t.Fatalf("report %d = %t, %v", packets, progressed, err)
 				}
@@ -422,7 +422,7 @@ func TestScheduledLaneTimingPausePreservesCapacity(t *testing.T) {
 				store.endMeasurementPause()
 			}
 			now = now.Add(tt.delay)
-			progressed, err := lane.applyReport(protocol.DeliveryReport{DataFrames: 2}, uint64(now.UnixMicro()), now)
+			progressed, err := lane.applyReport(protocol.LaneProgress{DataFrames: 2}, uint64(now.UnixMicro()), now)
 			if err != nil || !progressed {
 				t.Fatalf("paused prefix report = %t, %v", progressed, err)
 			}

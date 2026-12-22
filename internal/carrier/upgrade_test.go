@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +41,7 @@ func (w bufferedUpgradeResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, er
 }
 
 func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
+	hello, encoded := webSocketCreationHello(t)
 	for _, route := range []struct {
 		name     string
 		secure   bool
@@ -60,15 +62,15 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 			}{
 				{
 					name:       "CompleteMessage",
-					payload:    []byte{0x16, 0, 1, 0x17, 0, 2},
-					length:     6,
+					payload:    []byte{0x14, 0, 1, 0x35, 0, 1, 2, 3},
+					length:     8,
 					wantFrames: 2,
 					wantError:  io.ErrUnexpectedEOF,
 				},
-				{name: "TruncatedMessage", payload: []byte{0x16, 0, 1}, length: 6, wantError: io.ErrUnexpectedEOF},
+				{name: "TruncatedMessage", payload: []byte{0x14, 0, 1}, length: 6, wantError: io.ErrUnexpectedEOF},
 				{
 					name:       "IncompleteFrame",
-					payload:    []byte{0x16, 0, 1, 0x80},
+					payload:    []byte{0x14, 0, 1, 0x80},
 					length:     4,
 					wantFrames: 1,
 					wantError:  protocol.ErrTrailingFrameData,
@@ -87,6 +89,12 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 						}
 					}
 					wire = append(wire, payload...)
+					if !route.toServer {
+						// Force the HTTP reader to encounter the hello and following message in one write.
+						first := binary.BigEndian.AppendUint16([]byte{0x82, 126}, uint16(len(encoded)))
+						first = append(first, encoded...)
+						wire = append(first, wire...)
+					}
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 					defer cancel()
 					type readResult struct {
@@ -97,7 +105,7 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 					receive := func(connection *WebSocketConn) readResult {
 						want := []protocol.Frame{
 							{Type: protocol.FramePing, Payload: []byte{1}},
-							{Type: protocol.FramePong, Payload: []byte{2}},
+							{Type: protocol.FramePong, Payload: []byte{1, 2, 3}},
 						}
 						var frames [MaximumBatchFrames]protocol.Frame
 						received := 0
@@ -188,6 +196,9 @@ func TestWebSocketConnReadFramesBufferedUpgrade(t *testing.T) {
 							t.Fatal(err)
 						}
 						defer connection.Close()
+						if got, err := connection.ReadServerHello(ctx); err != nil || got != hello {
+							t.Fatalf("buffered server hello = %+v, error = %v", got, err)
+						}
 						received = receive(connection)
 						if written := <-result; written.err != nil {
 							t.Fatal(written.err)

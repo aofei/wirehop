@@ -21,8 +21,8 @@ var (
 	// ErrInvalidTransmission indicates inconsistent retained packet metadata.
 	ErrInvalidTransmission = errors.New("invalid transmission")
 
-	// ErrInvalidDeliveryReport indicates cumulative progress that cannot describe the sent prefix.
-	ErrInvalidDeliveryReport = errors.New("invalid delivery report")
+	// ErrInvalidLaneProgress indicates cumulative progress that cannot describe the sent prefix.
+	ErrInvalidLaneProgress = errors.New("invalid lane progress report")
 )
 
 // maximumRetainedDequeCapacity preserves a report batch plus in-flight progress without repeatedly growing and shrinking
@@ -584,7 +584,7 @@ func (s *TransmissionStore) acknowledgeLocked(packets, receiveMicros uint64) (de
 	}
 	deltaPackets := packets - s.reportedPackets
 	if deltaPackets > uint64(s.sent.len()) || packets > s.sentPackets {
-		return deliverySample{}, false, ErrInvalidDeliveryReport
+		return deliverySample{}, false, ErrInvalidLaneProgress
 	}
 	acknowledged := s.sent.items[s.sent.head : s.sent.head+int(deltaPackets)]
 	last := acknowledged[len(acknowledged)-1]
