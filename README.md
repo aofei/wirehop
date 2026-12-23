@@ -44,8 +44,8 @@ traffic, route failure recovery, and socket interruption handling. The
 
 ### Client and server
 
-Run matching client and server builds and upgrade both ends together. Earlier builds also identify the protocol as V1
-but use incompatible admission and frame formats.
+Run matching client and server builds and upgrade both ends together. Earlier builds can use incompatible admission and
+frame layouts, including RTT calibration, under the same V1 version and `wirehop.v1` WebSocket subprotocol.
 
 Generate a high-entropy token once and set the same `WIREHOP_TOKEN` value in both environments.
 
@@ -268,7 +268,8 @@ The client uses the [error disposition and admission state](docs/design.md#error
 reconnect or disable one lane, replace the session, or stop. Healthy lanes continue when a single lane fails. Each
 retryable lane reconnects independently with increasing generations and full-jitter backoff. After the first session
 succeeds, retryable session replacement continues without an overall recovery deadline. A permanent lane failure writes
-one warning when another lane supervisor keeps the client running. Brief individual lane reconnects remain silent.
+one warning when another lane supervisor keeps the client running. Peer errors include the numeric `error_code` and
+`disposition_id` alongside their names `error_name` and `disposition`. Brief individual lane reconnects remain silent.
 
 ## Target resolution and failover
 
@@ -468,8 +469,9 @@ for subsequent lane joins. Every carrier authenticates both hellos with HMAC-SHA
 timestamp skew. WebSocket clients send the signed client hello in `Authorization` during Upgrade. The first binary
 message carries the signed server hello on success. The server remembers creation nonces and requires increasing
 connection generations for each stable lane ID on joins. Signed admission responses include the server time and echo the
-request nonce, except that an unsupported-version rejection can use a zero nonce. If an otherwise authenticated request
-falls outside the timestamp window, the client learns the server time and retries without changing the system clock.
+request nonce, except that a raw TCP or TLS rejection for an unsupported version can use a zero nonce. If an otherwise
+authenticated request falls outside the timestamp window, the client learns the server time and retries without changing
+the system clock.
 
 The client and forward UDP listeners have no WireHop authentication. Bind them to loopback or another protected
 interface unless deliberately serving trusted hosts. A reachable sender can consume forwarding capacity with

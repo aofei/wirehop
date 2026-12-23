@@ -803,12 +803,8 @@ func (s *Server) logLaneError(message string, remote any, err error) {
 		return
 	}
 	if remoteError, ok := errors.AsType[*relay.RemoteError](err); ok {
-		s.config.Logger.Warn(message,
-			"remote", remote,
-			"error", "peer reported protocol violation",
-			"error_code", remoteError.Code,
-			"error_disposition", remoteError.Disposition,
-		)
+		attrs := []any{"remote", remote, "error", "peer reported protocol violation"}
+		s.config.Logger.Warn(message, protocol.ErrorInfo(*remoteError).AppendLogAttrs(attrs)...)
 		return
 	}
 	s.config.Logger.Warn(message, "remote", remote, "error", redactTargetError(err))
@@ -865,10 +861,8 @@ func (s *Server) serveWebSocket(ctx context.Context, writer http.ResponseWriter,
 // webSocketRejectionStatus maps a protocol rejection to its conventional HTTP status.
 func webSocketRejectionStatus(code protocol.ErrorCode) int {
 	switch code {
-	case protocol.ErrorMalformed, protocol.ErrorProtocolViolation:
+	case protocol.ErrorMalformed, protocol.ErrorUnsupportedVersion, protocol.ErrorProtocolViolation:
 		return http.StatusBadRequest
-	case protocol.ErrorUnsupportedVersion:
-		return http.StatusUpgradeRequired
 	case protocol.ErrorAuthentication, protocol.ErrorClockSkew:
 		return http.StatusUnauthorized
 	case protocol.ErrorTargetDenied:

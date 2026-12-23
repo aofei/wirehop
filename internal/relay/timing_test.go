@@ -952,6 +952,10 @@ func TestLaneReadClockSync(t *testing.T) {
 			},
 		},
 		{
+			name: "MaximumTimestamp",
+			sync: protocol.ClockSync{ClientSendMicros: math.MaxInt64, ClientReceiveMicros: math.MaxInt64},
+		},
+		{
 			name: "TimestampOverflow",
 			sync: protocol.ClockSync{
 				ClientSendMicros:    1 << 63,
@@ -1057,14 +1061,18 @@ func TestLaneReadClockSync(t *testing.T) {
 	})
 }
 
-func TestLaneReadControlPongUncertainty(t *testing.T) {
+func TestLaneReadControlPongTiming(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		receive uint64
+		remote  uint64
 		samples int
+		wantErr error
 	}{
 		{name: "UsableSample", receive: 8_000_000, samples: 1},
 		{name: "ExcessUncertainty", receive: 10_000_002},
+		{name: "MaximumTimestamp", receive: 100, remote: math.MaxInt64, samples: 1},
+		{name: "TimestampOverflow", receive: 100, remote: math.MaxInt64 + 1, wantErr: clockmap.ErrTimestampOverflow},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := newTestLane(t, newTestCarrier(), newTestEndpoint())
@@ -1078,13 +1086,16 @@ func TestLaneReadControlPongUncertainty(t *testing.T) {
 			lane.startPing(1)
 			lane.recordPingSend(1, 0)
 			lane.recordPingWritten(1, time.Now())
-			frame, err := protocol.MarshalTimingPong(protocol.TimingPong{ID: 1})
+			frame, err := protocol.MarshalTimingPong(protocol.TimingPong{
+				ID: 1, ReceiveMicros: tt.remote, SendMicros: tt.remote,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			pendingSync := false
-			if err := lane.readControl(t.Context(), frame, &pendingSync); err != nil {
-				t.Fatal(err)
+			err = lane.readControl(t.Context(), frame, &pendingSync)
+			if !errors.Is(err, tt.wantErr) || IsProtocolViolation(err) != (tt.wantErr != nil) {
+				t.Fatalf("readControl() = %v, want %v", err, tt.wantErr)
 			}
 			if pending, _ := lane.pingState(time.Now()); pending || observer.samples != tt.samples {
 				t.Fatalf("Pong liveness or sample filtering failed: pending %t, samples %d", pending, observer.samples)

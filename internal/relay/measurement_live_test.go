@@ -20,19 +20,21 @@ import (
 
 func TestMeasurementCoordinatorLiveLanes(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		targets int
+		name       string
+		targets    int
+		delayReady bool
 	}{
 		{name: "SingleTarget", targets: 1},
 		{name: "ConcurrentTargets", targets: 2},
+		{name: "CancelWhileReadyBlocked", targets: 1, delayReady: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			testMeasurementLiveTargets(t, tt.targets)
+			testMeasurementLiveTargets(t, tt.targets, tt.delayReady)
 		})
 	}
 }
 
-func testMeasurementLiveTargets(t *testing.T, targets int) {
+func testMeasurementLiveTargets(t *testing.T, targets int, delayReady bool) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var workers []chan struct{}
@@ -96,8 +98,9 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 			for index, connection := range connections {
 				e.stores[index] = newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 2 << 20}, now)
 				e.carriers[index] = &measurementLiveCarrier{
-					Conn:   carrier.NewStreamConn(measurementLiveConnection{Conn: connection}),
-					stores: &e.stores,
+					Conn:       carrier.NewStreamConn(measurementLiveConnection{Conn: connection}),
+					stores:     &e.stores,
+					delayReady: !client && delayReady,
 				}
 				laneContext, stopLane := context.WithCancel(ctx)
 				e.lanes[index], err = NewLane(LaneConfig{
@@ -170,6 +173,32 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 		}
 		time.Sleep(10 * time.Millisecond)
 		synctest.Wait()
+		measured := targets
+		if delayReady {
+			if !client.scheduler.pendingMeasurementDrain.Load() || !server.scheduler.pendingMeasurementDrain.Load() {
+				t.Fatal("delayed readiness did not hold both preparations")
+			}
+			// The 100 ms initial RTT gives the client 500 ms. The server cannot have reached its own deadline.
+			time.Sleep(600 * time.Millisecond)
+			synctest.Wait()
+			if client.scheduler.pendingMeasurementDrain.Load() || server.scheduler.pendingMeasurementDrain.Load() {
+				t.Fatal("a blocked Ready prevented the reader from canceling preparation")
+			}
+			writes := append(client.carriers[0].observed(), client.carriers[1].observed()...)
+			if len(writes) != 2 || writes[0].value.Kind != protocol.RTTCalibrationBegin ||
+				writes[1].value.Kind != protocol.RTTCalibrationCancel || writes[1].value.ID != writes[0].value.ID ||
+				writes[1].paused {
+				t.Fatalf("unexpected client writes during cancellation: %+v", writes)
+			}
+			time.Sleep(500 * time.Millisecond)
+			synctest.Wait()
+			phases := server.carriers[0].observed()
+			if len(phases) != 1 || phases[0].value.Kind != protocol.RTTCalibrationReady ||
+				len(server.carriers[1].observed()) != 0 {
+				t.Fatalf("server did not complete its delayed Ready: %+v", phases)
+			}
+			measured = 0
+		}
 		if time.Since(started) >= measurementPauseLimit {
 			t.Fatal("live exchange completed only through deadline expiry")
 		}
@@ -187,18 +216,18 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				store.mu.Lock()
 				window := store.deliveryWindow
 				store.mu.Unlock()
-				if laneIndex < targets && window >= before[endpointIndex][laneIndex] ||
-					laneIndex >= targets && window != before[endpointIndex][laneIndex] {
+				if laneIndex < measured && window >= before[endpointIndex][laneIndex] ||
+					laneIndex >= measured && window != before[endpointIndex][laneIndex] {
 					t.Fatalf("endpoint %d lane %d window = %d, before %d", endpointIndex, laneIndex+1,
 						window, before[endpointIndex][laneIndex])
 				}
 			}
-			if phases := e.carriers[1].observed(); targets == 1 && len(phases) != 0 {
+			if phases := e.carriers[1].observed(); measured == 1 && len(phases) != 0 {
 				t.Fatalf("empty unrelated standby carried RTT calibration phases: %+v", phases)
 			}
 		}
 		readyCount := 0
-		for index := range targets {
+		for index := range measured {
 			for _, check := range []struct {
 				stream *measurementLiveCarrier
 				want   []protocol.RTTCalibrationKind
@@ -234,8 +263,8 @@ func testMeasurementLiveTargets(t *testing.T, targets int) {
 				}
 			}
 		}
-		if readyCount != targets {
-			t.Fatalf("session readiness frames = %d, want one acknowledgment for each of %d targets", readyCount, targets)
+		if readyCount != measured {
+			t.Fatalf("session readiness frames = %d, want one acknowledgment for each of %d targets", readyCount, measured)
 		}
 		for endpointIndex, e := range endpoints {
 			payload := append(relayWireGuardPacket(wgpacket.TransportData), make([]byte, 16)...)
@@ -285,9 +314,10 @@ type measurementLivePhase struct {
 
 type measurementLiveCarrier struct {
 	carrier.Conn
-	stores *[2]*TransmissionStore
-	mu     sync.Mutex
-	phases []measurementLivePhase
+	stores     *[2]*TransmissionStore
+	delayReady bool
+	mu         sync.Mutex
+	phases     []measurementLivePhase
 }
 
 func (c *measurementLiveCarrier) ReadFrames(ctx context.Context, frames []protocol.Frame) (int, error) {
@@ -298,6 +328,13 @@ func (c *measurementLiveCarrier) WriteFrames(ctx context.Context, frames []proto
 	paused := true
 	for _, store := range c.stores {
 		paused = paused && store != nil && store.measurementDrain.Load()
+	}
+	if c.delayReady {
+		for _, frame := range frames {
+			if value, err := protocol.ParseRTTCalibration(frame); err == nil && value.Kind == protocol.RTTCalibrationReady {
+				time.Sleep(time.Second)
+			}
+		}
 	}
 	if err := c.Conn.WriteFrames(ctx, frames); err != nil {
 		return err

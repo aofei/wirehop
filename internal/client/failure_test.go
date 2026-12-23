@@ -164,7 +164,7 @@ func TestLogDisabledLaneRedactsRemoteDiagnostic(t *testing.T) {
 	logged := output.String()
 	for _, value := range []string{
 		`level=WARN msg="relay lane disabled"`, "lane=1", "url=wss://relay.example:443/_wirehop",
-		"code=10", "disposition=2",
+		"error_code=10", "error_name=protocol_violation", "disposition=REJECT_LANE", "disposition_id=2",
 	} {
 		if !strings.Contains(logged, value) {
 			t.Fatalf("log output %q does not contain %q", logged, value)

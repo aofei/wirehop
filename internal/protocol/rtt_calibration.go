@@ -16,17 +16,23 @@ const (
 	// RTTCalibrationBegin requests parallel preparation of the session Data pause.
 	RTTCalibrationBegin RTTCalibrationKind = 2
 
+	// RTTCalibrationIncludeLane asks the client to enroll this generation in an existing operation.
+	RTTCalibrationIncludeLane RTTCalibrationKind = 3
+
 	// RTTCalibrationReady reports completed server preparation or rejects the calibration.
-	RTTCalibrationReady RTTCalibrationKind = 3
+	RTTCalibrationReady RTTCalibrationKind = 4
 
 	// RTTCalibrationProbe starts client timing after local proof and server readiness.
-	RTTCalibrationProbe RTTCalibrationKind = 4
+	RTTCalibrationProbe RTTCalibrationKind = 5
 
 	// RTTCalibrationReply returns server timestamps and a remaining pause promise. A zero hold rejects the probe.
-	RTTCalibrationReply RTTCalibrationKind = 5
+	RTTCalibrationReply RTTCalibrationKind = 6
 
 	// RTTCalibrationResult completes the transaction with the client's reply-receive timestamp or a rejection.
-	RTTCalibrationResult RTTCalibrationKind = 6
+	RTTCalibrationResult RTTCalibrationKind = 7
+
+	// RTTCalibrationCancel withdraws preparation for the entire operation over any current lane before the first Probe.
+	RTTCalibrationCancel RTTCalibrationKind = 8
 )
 
 // RTTCalibration carries a hint or transaction phase. Only fields encoded for that kind may be nonzero. ProbeMicros is
@@ -48,7 +54,7 @@ type RTTCalibration struct {
 
 // MarshalRTTCalibration returns one canonical calibration frame.
 func MarshalRTTCalibration(value RTTCalibration) (Frame, error) {
-	if value.Kind < RTTCalibrationHint || value.Kind > RTTCalibrationResult ||
+	if value.Kind < RTTCalibrationHint || value.Kind > RTTCalibrationCancel ||
 		(value.Kind == RTTCalibrationHint) != (value.ID == 0) ||
 		value.HoldMicros > MaxRTTCalibrationHoldMicros ||
 		value.Kind != RTTCalibrationReady && value.Accepted ||
@@ -57,7 +63,7 @@ func MarshalRTTCalibration(value RTTCalibration) (Frame, error) {
 	}
 	var payload []byte
 	switch value.Kind {
-	case RTTCalibrationHint, RTTCalibrationBegin:
+	case RTTCalibrationHint, RTTCalibrationBegin, RTTCalibrationIncludeLane, RTTCalibrationCancel:
 		if value.ProbeMicros != 0 || value.ReceiveMicros != 0 || value.ReplyMicros != 0 || value.HoldMicros != 0 {
 			return Frame{}, ErrInvalidControlFrame
 		}
@@ -105,14 +111,14 @@ func ParseRTTCalibration(frame Frame) (RTTCalibration, error) {
 	}
 	var kind uint64
 	remaining, err := parseIntegers(frame.Payload, &kind)
-	if err != nil || kind < uint64(RTTCalibrationHint) || kind > uint64(RTTCalibrationResult) {
+	if err != nil || kind < uint64(RTTCalibrationHint) || kind > uint64(RTTCalibrationCancel) {
 		return RTTCalibration{}, ErrInvalidControlFrame
 	}
 	value := RTTCalibration{Kind: RTTCalibrationKind(kind)}
 	var accepted, valid uint64
 	switch value.Kind {
 	case RTTCalibrationHint:
-	case RTTCalibrationBegin:
+	case RTTCalibrationBegin, RTTCalibrationIncludeLane, RTTCalibrationCancel:
 		remaining, err = parseIntegers(remaining, &value.ID)
 	case RTTCalibrationReady:
 		remaining, err = parseIntegers(remaining, &value.ID, &accepted)

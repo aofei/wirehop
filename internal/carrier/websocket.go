@@ -21,12 +21,11 @@ type webSocketDeadline struct {
 	closing bool
 }
 
-// close transfers deadline control to the transport without waiting for an in-progress application write.
-func (d *webSocketDeadline) close(transport io.Closer) error {
+// beginClose transfers deadline control to the transport without waiting for an in-progress application write.
+func (d *webSocketDeadline) beginClose() {
 	d.mu.Lock()
 	d.closing = true
 	d.mu.Unlock()
-	return transport.Close()
 }
 
 // webSocketNetworkConn preserves transport EOF separately from WebSocket message boundaries.
@@ -42,7 +41,8 @@ func (c webSocketNetworkConn) Read(buffer []byte) (int, error) {
 
 // Close hands control of the socket deadline to the server transport.
 func (c webSocketNetworkConn) Close() error {
-	return c.deadline.close(c.Conn)
+	c.deadline.beginClose()
+	return c.Conn.Close()
 }
 
 // webSocketResponseBody preserves transport EOF on the client's upgraded HTTP response.
@@ -63,7 +63,8 @@ func (b *webSocketResponseBody) Read(buffer []byte) (int, error) {
 
 // Close hands control of the socket deadline to the client transport.
 func (b *webSocketResponseBody) Close() error {
-	return b.deadline.close(b.ReadWriteCloser)
+	b.deadline.beginClose()
+	return b.ReadWriteCloser.Close()
 }
 
 // readWebSocketTransport reports connection EOF as truncation, leaving EOF exclusively for message boundaries.

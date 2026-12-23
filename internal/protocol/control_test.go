@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -166,6 +167,27 @@ func TestAbandonLane(t *testing.T) {
 	}
 	if got, err := ParseAbandonLane(abandonFrame); err != nil || got != lane {
 		t.Fatalf("ParseAbandonLane() = %#v, %v", got, err)
+	}
+}
+
+func TestErrorIdentifiers(t *testing.T) {
+	codes := [256]string{
+		1: "malformed", 2: "unsupported_version", 3: "authentication", 4: "replay",
+		5: "target_denied", 6: "session_not_found", 7: "stale_generation", 8: "lane_limit",
+		9: "session_limit", 10: "protocol_violation", 11: "unavailable", 12: "rate_limited",
+		13: "internal", 14: "clock_skew",
+	}
+	dispositions := [256]string{
+		1: "RETRY_LANE", 2: "REJECT_LANE", 3: "RETRY_SESSION", 4: "SESSION_GONE", 5: "REJECT_SESSION",
+	}
+	for id := range 256 {
+		code, disposition := ErrorCode(id), ErrorDisposition(id)
+		if code.Valid() != (codes[id] != "") || code.String() != cmp.Or(codes[id], "unknown") {
+			t.Errorf("unexpected code %d: valid=%t, name=%q", id, code.Valid(), code.String())
+		}
+		if disposition.Valid() != (dispositions[id] != "") || disposition.String() != cmp.Or(dispositions[id], "UNKNOWN") {
+			t.Errorf("unexpected disposition %d: valid=%t, name=%q", id, disposition.Valid(), disposition.String())
+		}
 	}
 }
 

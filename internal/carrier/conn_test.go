@@ -351,7 +351,7 @@ func TestStreamConnAbort(t *testing.T) {
 	}
 
 	t.Run("TLSFullSendBuffer", func(t *testing.T) {
-		testTLSAbortWithFullSendBuffer(t, false)
+		testTLSCloseWithFullSendBuffer(t, nil, nil)
 	})
 }
 
@@ -411,7 +411,7 @@ func TestWebSocketConnAbort(t *testing.T) {
 	})
 
 	t.Run("WSSFullSendBuffer", func(t *testing.T) {
-		testTLSAbortWithFullSendBuffer(t, true)
+		testTLSCloseWithFullSendBuffer(t, (*WebSocketConn).Abort, nil)
 	})
 }
 

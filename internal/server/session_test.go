@@ -673,7 +673,7 @@ func TestWebSocketRejectionStatus(t *testing.T) {
 		want int
 	}{
 		{code: protocol.ErrorMalformed, want: http.StatusBadRequest},
-		{code: protocol.ErrorUnsupportedVersion, want: http.StatusUpgradeRequired},
+		{code: protocol.ErrorUnsupportedVersion, want: http.StatusBadRequest},
 		{code: protocol.ErrorAuthentication, want: http.StatusUnauthorized},
 		{code: protocol.ErrorReplay, want: http.StatusConflict},
 		{code: protocol.ErrorTargetDenied, want: http.StatusForbidden},
@@ -1357,7 +1357,9 @@ func TestServerLogLaneErrorRedactsRemoteDiagnostic(t *testing.T) {
 		`remote=192.0.2.1:1234`,
 		`error="peer reported protocol violation"`,
 		`error_code=10`,
-		`error_disposition=2`,
+		`error_name=protocol_violation`,
+		`disposition=REJECT_LANE`,
+		`disposition_id=2`,
 	} {
 		if !strings.Contains(logged, value) {
 			t.Fatalf("log output %q does not contain %q", logged, value)

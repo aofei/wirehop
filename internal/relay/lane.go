@@ -52,12 +52,17 @@ type carrierAborter interface {
 	Abort() error
 }
 
+// gracefulCloser performs a bounded carrier handshake on orderly session shutdown.
+type gracefulCloser interface {
+	CloseGracefully() error
+}
+
 // RemoteError preserves one machine-readable in-session error received from the peer.
 type RemoteError protocol.ErrorInfo
 
 // Error returns stable remote metadata without exposing the peer's diagnostic text.
 func (e *RemoteError) Error() string {
-	return fmt.Sprintf("remote relay error %d (disposition=%d)", e.Code, e.Disposition)
+	return "remote relay error " + protocol.ErrorInfo(*e).String()
 }
 
 const (
@@ -283,17 +288,20 @@ func (l *Lane) Run(ctx context.Context) error {
 	// A failed write can start teardown while the reader still holds a complete batch. Only the reader records
 	// the peer's decision, and Run consumes it after all workers exit. A retired generation has no such authority.
 	var terminal error
-	start(func(ctx context.Context) error {
+	workers.Go(func() {
 		err := l.read(ctx)
 		remote, _ := err.(*RemoteError)
+		endSession := false
 		if (err == ErrRemoteClosed || remote != nil) && parent.Err() == nil {
 			terminal = err
-			if l.closeSession != nil && (err == ErrRemoteClosed || remote.Disposition.EndsSession()) {
-				l.closeSession()
-			}
+			endSession = err == ErrRemoteClosed || remote.Disposition.EndsSession()
 		}
-		return err
-	}, false)
+		// Publish the read outcome before session cancellation can make another worker report an orderly stop.
+		results <- result{err: err}
+		if endSession && l.closeSession != nil {
+			l.closeSession()
+		}
+	})
 	start(l.report, false)
 	start(l.ping, false)
 	first := <-results
@@ -311,8 +319,13 @@ func (l *Lane) Run(ctx context.Context) error {
 			abort = true
 		}
 	}
+	// A terminal write can race the supervisor's cancellation. Other lanes may see the store close first.
+	orderly := err == nil || err == ErrRemoteClosed ||
+		context.Cause(parent) == context.Canceled && (err == context.Canceled || err == ErrLaneAbandoned)
 	if aborter, ok := l.carrier.(carrierAborter); ok && abort {
 		aborter.Abort()
+	} else if closer, ok := l.carrier.(gracefulCloser); ok && orderly {
+		closer.CloseGracefully()
 	} else {
 		l.carrier.Close()
 	}

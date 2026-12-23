@@ -236,6 +236,14 @@ func TestMeasurementCoordinatorTimeout(t *testing.T) {
 						}
 					}
 				}
+				// The writer has exposed Begin after step 1 and Probe after step 5.
+				want := 0
+				if stop >= 1 && stop < 5 {
+					want = 1
+				}
+				if len(client.cancels) != want || len(server.cancels) != 0 {
+					t.Fatalf("client/server cancels = %d/%d, want %d/0", len(client.cancels), len(server.cancels), want)
+				}
 			})
 		})
 	}
@@ -376,7 +384,9 @@ func TestMeasurementCoordinatorRejectsWrongDirection(t *testing.T) {
 		{name: "ClientBegin", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}},
 		{name: "ClientProbe", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationProbe, ID: 1, HoldMicros: 1}},
 		{name: "ClientResult", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationResult, ID: 1}},
+		{name: "ClientCancel", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationCancel, ID: 1}},
 		{name: "ServerHint", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}},
+		{name: "ServerIncludeLane", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationIncludeLane, ID: 1}},
 		{name: "ServerReady", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: 1, Accepted: true}},
 		{name: "ServerReply", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReply, ID: 1, HoldMicros: 1}},
 	} {
@@ -451,6 +461,7 @@ type measurementFixture struct {
 	lanes     map[protocol.LaneID]*scheduledLane
 	target    protocol.LaneGeneration
 	writes    chan measurementQueued
+	cancels   []measurementTransmission
 	preferred protocol.LaneID
 }
 
@@ -483,6 +494,17 @@ func newMeasurementFixture(t *testing.T, client bool, count int) *measurementFix
 		lane := schedulerLane(t, id, id, 10_000, 1_000_000)
 		lane.minimumRTTMicros = 10_000
 		lane.registration.RTTCalibrationInitiator = client
+		lane.registration.SendControl = func(frame protocol.Frame, _ func()) bool {
+			value, err := protocol.ParseRTTCalibration(frame)
+			if err != nil || value.Kind != protocol.RTTCalibrationCancel || f.paused() {
+				t.Fatalf("unexpected fixed control during calibration: %+v, %v", value, err)
+			}
+			f.cancels = append(f.cancels, measurementTransmission{
+				value:  value,
+				source: protocol.LaneGeneration{LaneID: protocol.LaneID(id), Generation: 1},
+			})
+			return true
+		}
 		lane.registration.SendRTTCalibration = func(request RTTCalibrationWrite) bool {
 			select {
 			case f.writes <- measurementQueued{

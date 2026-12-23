@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -157,18 +158,28 @@ func TestWebSocketAdmissionAfterUpgrade(t *testing.T) {
 
 func TestAdmissionAttemptAccept(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		receive uint64
-		wantErr bool
+		name        string
+		receive     uint64
+		remote      uint64
+		wantErr     error
+		disposition protocol.ErrorDisposition
 	}{
-		{name: "MaximumUncertainty", receive: 10_000_001},
-		{name: "ExcessUncertainty", receive: 10_000_003, wantErr: true},
+		{name: "MaximumUncertainty", receive: 10_000_001, remote: 1},
+		{name: "MaximumTimestamp", receive: 10_000_001, remote: math.MaxInt64},
+		{
+			name: "ExcessUncertainty", receive: 10_000_003, remote: 1,
+			wantErr: relay.ErrStaleClockSample, disposition: protocol.RetryLane,
+		},
+		{
+			name: "TimestampOverflow", receive: 10_000_001, remote: math.MaxInt64 + 1,
+			wantErr: clockmap.ErrTimestampOverflow, disposition: protocol.RejectLane,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			timing := clockmap.Sample{
 				LocalSendMicros:     1,
-				RemoteReceiveMicros: 1,
-				RemoteSendMicros:    1,
+				RemoteReceiveMicros: tt.remote,
+				RemoteSendMicros:    tt.remote,
 				LocalReceiveMicros:  tt.receive,
 			}
 			clock := newAuthenticationClock(func() time.Time { return time.Unix(1000, 0) })
@@ -195,12 +206,12 @@ func TestAdmissionAttemptAccept(t *testing.T) {
 				t.Fatal(err)
 			}
 			lane, _, err := attempt.accept(response, timing.LocalSendMicros, timing.LocalReceiveMicros)
-			if tt.wantErr {
+			if tt.wantErr != nil {
 				if got := clock.Unix(); got != 1000 {
 					t.Fatalf("unusable sample updated the authentication clock to %d", got)
 				}
-				if !errors.Is(err, relay.ErrStaleClockSample) || classifyLaneFailure(err) != protocol.RetryLane {
-					t.Fatalf("uncertain admission = %v, want recoverable timing failure", err)
+				if !errors.Is(err, tt.wantErr) || classifyLaneFailure(err) != tt.disposition {
+					t.Fatalf("admission = %v (%v), want %v (%v)", err, classifyLaneFailure(err), tt.wantErr, tt.disposition)
 				}
 			} else if err != nil || lane.timing != timing || lane.mapping.UncertaintyMicros != 5_000_000 {
 				t.Fatalf("boundary admission = %+v, %v", lane, err)

@@ -1,5 +1,7 @@
 package protocol
 
+import "fmt"
+
 // ErrorCode identifies one machine-readable protocol, policy, or capacity failure.
 type ErrorCode uint8
 
@@ -31,7 +33,7 @@ const (
 	// ErrorSessionLimit identifies a server session limit.
 	ErrorSessionLimit ErrorCode = 9
 
-	// ErrorProtocolViolation identifies invalid in-session behavior.
+	// ErrorProtocolViolation identifies a violated admission or in-session rule, such as changing a lane's path group.
 	ErrorProtocolViolation ErrorCode = 10
 
 	// ErrorUnavailable identifies a temporary server or target failure.
@@ -47,9 +49,35 @@ const (
 	ErrorClockSkew ErrorCode = 14
 )
 
+// errorCodeNames gives each wire code its stable diagnostic name.
+var errorCodeNames = [...]string{
+	ErrorMalformed:          "malformed",
+	ErrorUnsupportedVersion: "unsupported_version",
+	ErrorAuthentication:     "authentication",
+	ErrorReplay:             "replay",
+	ErrorTargetDenied:       "target_denied",
+	ErrorSessionNotFound:    "session_not_found",
+	ErrorStaleGeneration:    "stale_generation",
+	ErrorLaneLimit:          "lane_limit",
+	ErrorSessionLimit:       "session_limit",
+	ErrorProtocolViolation:  "protocol_violation",
+	ErrorUnavailable:        "unavailable",
+	ErrorRateLimited:        "rate_limited",
+	ErrorInternal:           "internal",
+	ErrorClockSkew:          "clock_skew",
+}
+
 // Valid reports whether the error code is defined by this protocol version.
 func (c ErrorCode) Valid() bool {
 	return c >= ErrorMalformed && c <= ErrorClockSkew
+}
+
+// String returns the stable diagnostic name or "unknown" for an undefined code.
+func (c ErrorCode) String() string {
+	if !c.Valid() {
+		return "unknown"
+	}
+	return errorCodeNames[c]
 }
 
 // ErrorDisposition identifies the resource affected by a failure and how the client can recover.
@@ -72,9 +100,26 @@ const (
 	RejectSession ErrorDisposition = 5
 )
 
+// dispositionNames gives each recovery decision its stable protocol name.
+var dispositionNames = [...]string{
+	RetryLane:     "RETRY_LANE",
+	RejectLane:    "REJECT_LANE",
+	RetrySession:  "RETRY_SESSION",
+	SessionGone:   "SESSION_GONE",
+	RejectSession: "REJECT_SESSION",
+}
+
 // Valid reports whether the disposition is defined by this protocol version.
 func (d ErrorDisposition) Valid() bool {
 	return d >= RetryLane && d <= RejectSession
+}
+
+// String returns the stable protocol name or "UNKNOWN" for an undefined disposition.
+func (d ErrorDisposition) String() string {
+	if !d.Valid() {
+		return "UNKNOWN"
+	}
+	return dispositionNames[d]
 }
 
 // EndsSession reports whether an in-session error applies to the whole session.
@@ -99,6 +144,19 @@ type ErrorInfo struct {
 	Code        ErrorCode
 	Disposition ErrorDisposition
 	Diagnostic  string
+}
+
+// String identifies the failure without formatting the peer-controlled diagnostic.
+func (e ErrorInfo) String() string {
+	return fmt.Sprintf("%s (%d), disposition %s (%d)", e.Code, e.Code, e.Disposition, e.Disposition)
+}
+
+// AppendLogAttrs appends the same local names and numeric IDs on both peers. Diagnostic is never logged.
+func (e ErrorInfo) AppendLogAttrs(attrs []any) []any {
+	return append(attrs,
+		"error_code", int(e.Code), "error_name", e.Code.String(),
+		"disposition", e.Disposition.String(), "disposition_id", int(e.Disposition),
+	)
 }
 
 // valid checks the common fields. Clock skew is further restricted to admission rejections.

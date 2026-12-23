@@ -49,18 +49,18 @@ type measurementAttempt struct {
 // measurementCoordinator owns the sole operation across all session carrier readers and writers. The scheduler owns
 // Data gates. This mutex never covers carrier I/O or a blocking wait.
 type measurementCoordinator struct {
-	mu            sync.Mutex
-	scheduler     *Scheduler
-	peers         map[protocol.LaneID]LaneRegistration
-	active        *measurementAttempt
-	attempts      map[protocol.LaneID]*measurementAttempt
-	probesStarted bool
-	nextID        uint64
-	lastPeerID    uint64
-	declined      map[protocol.LaneID]bool // Targets already declined for lastPeerID.
-	nextAt        time.Time
-	nextHintAt    time.Time
-	closed        bool
+	mu         sync.Mutex
+	scheduler  *Scheduler
+	peers      map[protocol.LaneID]LaneRegistration
+	active     *measurementAttempt
+	attempts   map[protocol.LaneID]*measurementAttempt
+	sealed     bool // The client seals before queuing Probes. The server seals on the first received Probe.
+	nextID     uint64
+	lastPeerID uint64                   // Highest Begin or Cancel, including a Cancel that arrived first on another lane.
+	declined   map[protocol.LaneID]bool // Targets already declined for lastPeerID.
+	nextAt     time.Time
+	nextHintAt time.Time
+	closed     bool
 }
 
 // register publishes one exact target generation after scheduler admission.
@@ -96,21 +96,31 @@ func (m *measurementCoordinator) close() {
 func (m *measurementCoordinator) request(target protocol.LaneGeneration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
 	peer, ok := m.peers[target.LaneID]
 	if !ok || peer.Generation != target.Generation || peer.SendRTTCalibration == nil || m.closed ||
-		time.Now().Before(m.nextAt) {
+		now.Before(m.nextAt) {
 		return
 	}
 	if m.active != nil && m.attempts[target.LaneID] != nil {
 		return
 	}
 	if !peer.RTTCalibrationInitiator {
-		if time.Now().Before(m.nextHintAt) {
+		if now.Before(m.nextHintAt) || m.active != nil && m.sealed {
 			return
 		}
-		m.nextHintAt = time.Now().Add(measurementRetryInterval)
+		m.nextHintAt = now.Add(measurementRetryInterval)
+		if m.active != nil {
+			// Only the directional primary blocks readiness before its Begin arrives.
+			m.queueIncludeLocked(peer)
+			return
+		}
+		lastID := m.lastPeerID
 		peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
-			return protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}, true
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			current := !m.closed && m.lastPeerID == lastID && m.peers[peer.LaneID].Generation == peer.Generation
+			return protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}, current
 		}})
 		return
 	}
@@ -139,9 +149,11 @@ func (m *measurementCoordinator) startLocked(peer LaneRegistration, id uint64, l
 	}
 	m.active = a
 	m.attempts = map[protocol.LaneID]*measurementAttempt{peer.LaneID: a}
-	m.probesStarted = false
+	m.sealed = false
 	target := protocol.LaneGeneration{LaneID: peer.LaneID, Generation: peer.Generation}
-	a.ready, a.proof = m.scheduler.beginMeasurementDrain(ctx, target, localRequest, func(cost time.Duration) { m.released(a, cost) })
+	a.ready, a.proof = m.scheduler.beginMeasurementDrain(ctx, target, localRequest, func(cost time.Duration) uint64 {
+		return m.released(a, cost)
+	})
 	if a.ready == nil {
 		m.active = nil
 		clear(m.attempts)
@@ -155,7 +167,7 @@ func (m *measurementCoordinator) startLocked(peer LaneRegistration, id uint64, l
 // joinLocked returns a newly enrolled generation within the same fixed session pause, or nil once enrollment ends.
 func (m *measurementCoordinator) joinLocked(peer LaneRegistration, receivedBegin bool) *measurementAttempt {
 	root := m.active
-	if root.ctx.Err() != nil || root.finished || m.probesStarted {
+	if root.ctx.Err() != nil || root.finished || m.sealed {
 		return nil
 	}
 	a := &measurementAttempt{
@@ -186,12 +198,23 @@ func (m *measurementCoordinator) includePrimary(target protocol.LaneGeneration) 
 	if a == nil || peer.RTTCalibrationInitiator {
 		return
 	}
-	if !peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
-		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}, true
-	}}) {
+	if !m.queueIncludeLocked(peer) {
 		// An independent client Begin may still enroll this unannounced carrier before timing starts.
 		delete(m.attempts, peer.LaneID)
 	}
+}
+
+// queueIncludeLocked binds a server invitation to the operation that requested this generation.
+func (m *measurementCoordinator) queueIncludeLocked(peer LaneRegistration) bool {
+	root := m.active
+	return peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.active != root || root.ctx.Err() != nil || m.sealed || m.peers[peer.LaneID].Generation != peer.Generation {
+			return protocol.RTTCalibration{}, false
+		}
+		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationIncludeLane, ID: root.id}, true
+	}})
 }
 
 // ownsLocked identifies a current member without accepting completions from an earlier session pause.
@@ -205,7 +228,7 @@ func (m *measurementCoordinator) prepareLocked(a *measurementAttempt) {
 	if peer.RTTCalibrationInitiator && !peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if !m.ownsLocked(a) || a.ctx.Err() != nil {
+		if !m.ownsLocked(a) || a.ctx.Err() != nil || m.peers[peer.LaneID].Generation != peer.Generation {
 			return protocol.RTTCalibration{}, false
 		}
 		a.stage = protocol.RTTCalibrationBegin
@@ -273,7 +296,7 @@ func (m *measurementCoordinator) queueReadyLocked(a *measurementAttempt) {
 
 // probePreparedLocked seals the cohort once both endpoints have prepared every enrolled carrier.
 func (m *measurementCoordinator) probePreparedLocked() {
-	if m.probesStarted {
+	if m.sealed {
 		return
 	}
 	for _, member := range m.attempts {
@@ -281,7 +304,7 @@ func (m *measurementCoordinator) probePreparedLocked() {
 			return
 		}
 	}
-	m.probesStarted = true
+	m.sealed = true
 	for _, member := range m.attempts {
 		if !member.finished {
 			m.queueProbeLocked(member)
@@ -340,8 +363,8 @@ func (m *measurementCoordinator) budgetLocked(a *measurementAttempt) uint64 {
 }
 
 // ObserveRTTCalibration dispatches a parsed message on its actual carrier generation. Retired generations are ignored.
-// Current generations check direction before ignoring nonmatching operations or inactive targets. Repeated Begin is
-// idempotent. Other transaction phases must match an unfinished target's expected phase.
+// Current generations check direction before operation identity. Cancel applies to session preparation across lanes.
+// Timing phases must match an unfinished target's expected phase.
 func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value protocol.RTTCalibration, now uint64) error {
 	if s.measurements == nil {
 		return nil
@@ -353,25 +376,41 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 	if !ok || peer.Generation != source.Generation || m.closed {
 		return nil
 	}
-	fromServer := value.Kind == protocol.RTTCalibrationHint || value.Kind == protocol.RTTCalibrationReady || value.Kind == protocol.RTTCalibrationReply
+	fromServer := value.Kind == protocol.RTTCalibrationHint || value.Kind == protocol.RTTCalibrationIncludeLane ||
+		value.Kind == protocol.RTTCalibrationReady || value.Kind == protocol.RTTCalibrationReply
 	if peer.RTTCalibrationInitiator != fromServer {
 		return ErrUnexpectedFrame
 	}
-	if value.Kind == protocol.RTTCalibrationHint {
-		if !time.Now().Before(m.nextAt) {
-			if m.active == nil {
-				m.startClientLocked(peer, false)
-			} else if m.attempts[peer.LaneID] == nil {
-				m.joinLocked(peer, false)
-			}
+	switch value.Kind {
+	case protocol.RTTCalibrationHint:
+		if m.active == nil && !time.Now().Before(m.nextAt) {
+			m.startClientLocked(peer, false)
 		}
+		return nil
+	case protocol.RTTCalibrationIncludeLane:
+		if m.active != nil && m.active.id == value.ID && m.attempts[peer.LaneID] == nil {
+			m.joinLocked(peer, false)
+		}
+		return nil
+	case protocol.RTTCalibrationCancel:
+		// Cancel may overtake every Begin, or a newer declined operation may already own the high-water mark.
+		if value.ID >= m.lastPeerID {
+			m.lastPeerID = value.ID
+			clear(m.declined)
+		}
+		if m.active != nil && m.active.id == value.ID && !m.sealed {
+			m.active.cancel()
+		}
+		return nil
+	}
+	if m.active != nil && m.active.id == value.ID && m.active.ctx.Err() != nil {
 		return nil
 	}
 	if value.Kind == protocol.RTTCalibrationBegin {
 		if m.active != nil && m.active.id == value.ID {
 			if member := m.attempts[peer.LaneID]; member == nil {
 				m.joinLocked(peer, true)
-			} else if member != m.active && member.stage == 0 && !member.finished {
+			} else if member.peer.Generation == source.Generation && member.stage == 0 && !member.finished {
 				// An enrolled server primary still requires Begin before accepting its actual Probe.
 				member.stage = protocol.RTTCalibrationBegin
 				m.readyPreparedLocked()
@@ -404,15 +443,15 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 		return nil
 	}
 	if value.Kind == protocol.RTTCalibrationReady {
-		if a.stage != protocol.RTTCalibrationBegin || a.peerReady {
+		if a.stage != protocol.RTTCalibrationBegin {
 			return ErrUnexpectedFrame
 		}
+		a.stage = protocol.RTTCalibrationReady
 		if !value.Accepted {
 			m.finishLocked(a)
 			m.probePreparedLocked()
 			return nil
 		}
-		a.stage = protocol.RTTCalibrationReady
 		a.peerReady = true
 		m.probePreparedLocked()
 		return nil
@@ -422,7 +461,7 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 		if a.stage != protocol.RTTCalibrationReady {
 			return ErrUnexpectedFrame
 		}
-		m.probesStarted = true
+		m.sealed = true
 		a.sample.LocalSendMicros = value.ProbeMicros
 		a.sample.RemoteReceiveMicros = now
 		a.probeBudget = value.HoldMicros
@@ -562,15 +601,46 @@ func (m *measurementCoordinator) finishLocked(a *measurementAttempt) {
 	m.active.cancel()
 }
 
-// released charges actual Data pause time after the scheduler has reopened every current store.
-func (m *measurementCoordinator) released(a *measurementAttempt, cost time.Duration) {
+// canRevokeLocked reports whether a lost prefix proof can still end the pause locally. A writer that builds
+// Ready on the server or Probe on the client commits the whole operation, even if the write later fails.
+func (m *measurementCoordinator) canRevokeLocked() bool {
+	for _, member := range m.attempts {
+		if member.probeBudget != 0 || !member.peer.RTTCalibrationInitiator && member.stage == protocol.RTTCalibrationReady {
+			return false
+		}
+	}
+	return true
+}
+
+// revokePreparation stops unexposed preparation, including a drain still in the scheduler queue.
+func (m *measurementCoordinator) revokePreparation() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active != nil && m.canRevokeLocked() {
+		m.active.cancel()
+	}
+}
+
+// released charges actual pause time after Data reopens and returns the operation ID to cancel, or zero.
+// The same mutex guards writer exposure. No queued Probe can become visible after this decision.
+func (m *measurementCoordinator) released(a *measurementAttempt, cost time.Duration) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active != a {
-		return
+		return 0
+	}
+	var cancelID uint64
+	if a.peer.RTTCalibrationInitiator && m.canRevokeLocked() {
+		for _, member := range m.attempts {
+			if member.stage == protocol.RTTCalibrationBegin || member.peerReady {
+				cancelID = a.id
+				break
+			}
+		}
 	}
 	m.nextAt = time.Now().Add(max(measurementRetryInterval, cost*measurementQuietRatio))
 	m.active = nil
 	clear(m.attempts)
 	a.cancel()
+	return cancelID
 }

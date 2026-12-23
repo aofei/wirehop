@@ -42,7 +42,11 @@ func TestRemoteErrorDiagnostics(t *testing.T) {
 			Diagnostic:  "private diagnostic",
 		},
 	} {
-		if text := fmt.Errorf("runtime failure: %w", err).Error(); strings.Contains(text, "private diagnostic") {
+		text := fmt.Errorf("runtime failure: %w", err).Error()
+		if !strings.Contains(text, "authentication (3), disposition REJECT_SESSION (5)") {
+			t.Errorf("runtime error lost the cause or recovery decision: %s", text)
+		}
+		if strings.Contains(text, "private diagnostic") {
 			t.Errorf("runtime error exposed a peer diagnostic: %s", text)
 		}
 	}

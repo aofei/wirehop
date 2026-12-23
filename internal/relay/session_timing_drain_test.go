@@ -262,11 +262,12 @@ func TestSchedulerMeasurementDrainRejectsInvalidTarget(t *testing.T) {
 				f := newMeasurementFixture(t, true, 1)
 				f.lanes[1].abandoning = tt.abandoning
 				calls := 0
-				ready, proof := f.scheduler.beginMeasurementDrain(t.Context(), tt.target, true, func(cost time.Duration) {
+				ready, proof := f.scheduler.beginMeasurementDrain(t.Context(), tt.target, true, func(cost time.Duration) uint64 {
 					calls++
 					if cost != 0 {
 						t.Fatal("rejected target charged a Data pause")
 					}
+					return 0
 				})
 				f.apply(t)
 				select {

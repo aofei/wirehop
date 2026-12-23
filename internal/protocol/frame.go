@@ -54,7 +54,7 @@ const (
 	// FramePong responds to a lane timing request.
 	FramePong FrameType = 5
 
-	// FrameRTTCalibration coordinates a bounded RTT calibration on the carrying generation.
+	// FrameRTTCalibration coordinates per-generation RTT samples within one bounded session pause.
 	FrameRTTCalibration FrameType = 6
 
 	// FrameAbandonLane requests abandonment of a specific lane generation.

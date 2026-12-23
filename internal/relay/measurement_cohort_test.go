@@ -29,8 +29,8 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 		name    string
 		targets int
 	}{
-		{name: "UnqueuedPrimaryHintDoesNotBlockRoot", targets: 1},
-		{name: "UnqueuedPrimaryHintAllowsClientEnrollment", targets: 2},
+		{name: "UnqueuedIncludeLaneDoesNotBlockRoot", targets: 1},
+		{name: "UnqueuedIncludeLaneAllowsClientEnrollment", targets: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 					client.apply(t)
 					result := client.write(t, 400)
 					if !result.value.Valid {
-						t.Fatal("unqueued primary hint invalidated a carrier's measurement")
+						t.Fatal("unqueued IncludeLane invalidated a carrier's measurement")
 					}
 					result.sent()
 					client.apply(t)
@@ -84,7 +84,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 							want = 200
 						}
 						if endpoint.paused() || lane.minimumRTTMicros != want {
-							t.Fatal("unqueued primary hint retained ownership or lost an independent carrier's RTT")
+							t.Fatal("unqueued IncludeLane retained ownership or lost an independent carrier's RTT")
 						}
 					}
 				}
@@ -171,7 +171,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 		})
 	}
 
-	t.Run("PrimaryHintBeforeSessionReady", func(t *testing.T) {
+	t.Run("IncludeLaneBeforeSessionReady", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			client := newMeasurementFixture(t, true, 2)
 			server := newMeasurementFixture(t, false, 2)
@@ -181,13 +181,20 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			client.apply(t)
 			client.write(t, 100).deliver(t, server, 200)
 			server.apply(t)
-			hint := server.write(t, 250)
-			if hint.value.Kind != protocol.RTTCalibrationHint || len(server.writes) != 0 {
+			invitation := server.write(t, 250)
+			if invitation.value.Kind != protocol.RTTCalibrationIncludeLane || invitation.value.ID != 1 || len(server.writes) != 0 {
 				t.Fatal("session readiness preceded client enrollment of the server primary")
 			}
-			hint.deliver(t, client, 400)
+			client.receive(t, invitation.source, protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}, 300)
+			client.receive(t, invitation.source, protocol.RTTCalibration{Kind: protocol.RTTCalibrationIncludeLane, ID: 2}, 350)
+			if len(client.writes) != 0 || len(client.scheduler.measurements.attempts) != 1 {
+				t.Fatal("an advisory Hint or unrelated IncludeLane enrolled a generation")
+			}
+			invitation.deliver(t, client, 400)
+			invitation.deliver(t, client, 400)
 			begin := client.write(t, 500)
-			if begin.value.Kind != protocol.RTTCalibrationBegin || begin.source != hint.source {
+			if begin.value.Kind != protocol.RTTCalibrationBegin || begin.source != invitation.source ||
+				begin.value.ID != invitation.value.ID || len(client.writes) != 0 {
 				t.Fatal("primary enrollment did not precede its own probe")
 			}
 			early := protocol.RTTCalibration{
@@ -237,6 +244,41 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 			server.apply(t)
 			if client.paused() || server.paused() {
 				t.Fatal("both primary results did not release the session pause")
+			}
+		})
+	})
+
+	t.Run("OptionalIncludeLaneCrossesReady", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client := newMeasurementFixture(t, true, 2)
+			server := newMeasurementFixture(t, false, 2)
+			server.commit(t, 1)
+			client.scheduler.measurements.request(client.target)
+			client.apply(t)
+			client.write(t, 1).deliver(t, server, 2)
+			server.apply(t)
+			other := protocol.LaneGeneration{LaneID: 2, Generation: 1}
+			server.scheduler.measurements.request(other)
+			invitation := server.write(t, 3)
+			if invitation.source != other || invitation.value.Kind != protocol.RTTCalibrationIncludeLane {
+				t.Fatal("optional request did not invite its own generation")
+			}
+			// Only a directional primary can delay Ready before the client accepts the invitation.
+			server.acknowledge(t, 1)
+			ready := server.write(t, 4)
+			invitation.deliver(t, client, 5)
+			begin := client.write(t, 6)
+			ready.deliver(t, client, 7)
+			if begin.source != other || begin.value.ID != ready.value.ID || len(client.writes) != 0 {
+				t.Fatal("the client did not wait for the newly enrolled generation")
+			}
+			begin.deliver(t, server, 8)
+			server.apply(t)
+			server.write(t, 9).deliver(t, client, 10)
+			first, second := client.write(t, 11), client.write(t, 12)
+			if first.value.Kind != protocol.RTTCalibrationProbe || second.value.Kind != protocol.RTTCalibrationProbe ||
+				first.source == second.source || first.value.ID != ready.value.ID || second.value.ID != ready.value.ID {
+				t.Fatal("crossing enrollment and readiness did not prepare both targets in one operation")
 			}
 		})
 	})
@@ -425,16 +467,20 @@ func testMeasurementLateTarget(t *testing.T) {
 		deadline := client.scheduler.measurementDeadline
 		probe := client.write(t, 100_000)
 		server.scheduler.measurements.request(protocol.LaneGeneration{LaneID: 2, Generation: 1})
-		server.write(t, 100_000).deliver(t, client, 100_100)
+		invitation := server.write(t, 100_000)
+		if invitation.value.Kind != protocol.RTTCalibrationIncludeLane || invitation.value.ID != probe.value.ID {
+			t.Fatal("an in-session request did not identify the active preparation")
+		}
+		invitation.deliver(t, client, 100_100)
 		if len(client.writes) != 0 || client.scheduler.measurementDeadline != deadline {
-			t.Fatal("late primary hint expanded or extended a timed cohort")
+			t.Fatal("late IncludeLane expanded or extended a timed cohort")
 		}
 		probe.deliver(t, server, 500_200)
 		server.write(t, 500_250).deliver(t, client, 100_450)
 		client.apply(t)
 		result := client.write(t, 100_500)
 		if !result.value.Valid {
-			t.Fatal("late hint invalidated the original carrier's proof")
+			t.Fatal("late IncludeLane invalidated the original carrier's proof")
 		}
 		result.sent()
 		client.apply(t)
@@ -442,7 +488,7 @@ func testMeasurementLateTarget(t *testing.T) {
 		server.apply(t)
 		for _, endpoint := range []*measurementFixture{client, server} {
 			if endpoint.paused() || endpoint.lanes[2].minimumRTTMicros != 10_000 {
-				t.Fatal("late hint retained ownership or inherited another carrier's RTT")
+				t.Fatal("late IncludeLane retained ownership or inherited another carrier's RTT")
 			}
 		}
 	})
@@ -467,13 +513,13 @@ func testMeasurementConcurrentPrimaries(t *testing.T, drainDelay time.Duration) 
 		begin.deliver(t, server, nowMicros())
 		server.apply(t)
 		other := protocol.LaneGeneration{LaneID: 2, Generation: 1}
-		hint := server.write(t, nowMicros())
-		if hint.value.Kind != protocol.RTTCalibrationHint || hint.source != other {
+		invitation := server.write(t, nowMicros())
+		if invitation.value.Kind != protocol.RTTCalibrationIncludeLane || invitation.source != other || invitation.value.ID != begin.value.ID {
 			t.Fatal("active opposite primary did not join the shared measurement")
 		}
 		time.Sleep(600 * time.Millisecond)
 		client.acknowledge(t, 1)
-		hint.deliver(t, client, nowMicros())
+		invitation.deliver(t, client, nowMicros())
 		secondBegin := client.write(t, nowMicros())
 		if secondBegin.source != other || secondBegin.value.ID != begin.value.ID ||
 			client.scheduler.measurements.nextID != 1 {

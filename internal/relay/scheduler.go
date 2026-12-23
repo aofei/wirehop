@@ -150,7 +150,7 @@ type schedulerEvent struct {
 
 // measurementDrain holds the sole measurement operation's session-wide Data pause.
 type measurementDrain struct {
-	released     func(time.Duration)
+	released     func(time.Duration) uint64
 	changed      func()
 	ctx          context.Context
 	target       protocol.LaneGeneration
@@ -273,11 +273,12 @@ func NewScheduler(input *Ingress) (*Scheduler, error) {
 }
 
 // beginMeasurementDrain requests a session-wide data pause without blocking a carrier writer. The context owns the
-// operation. The proof publishes its fixed deadline, and released receives actual pause cost. Local requests with no
-// unvalidated RTT increase can use a shorter pause. Other requests retain the full budget. Neither admission policy
-// changes an exposed promise afterward. A saturated event queue returns nil and leaves timing unvalidated.
+// operation. The proof publishes its fixed deadline. The release callback receives the actual pause cost and returns
+// the ID of any remote preparation to cancel, or zero. Local requests with no unvalidated RTT increase can use a
+// shorter pause. Other requests retain the full budget. Neither policy changes an exposed promise afterward.
+// A saturated event queue returns nil and leaves timing unvalidated.
 func (s *Scheduler) beginMeasurementDrain(ctx context.Context, target protocol.LaneGeneration, localRequest bool,
-	released func(time.Duration)) (<-chan struct{}, func() (time.Time, bool)) {
+	released func(time.Duration) uint64) (<-chan struct{}, func() (time.Time, bool)) {
 	if ctx.Err() != nil || !s.pendingMeasurementDrain.CompareAndSwap(false, true) {
 		return nil, nil
 	}
@@ -755,11 +756,7 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		}
 	case schedulerDrainData:
 		if event.drain.ctx.Err() != nil {
-			event.drain.finish(false)
-			s.pendingMeasurementDrain.Store(false)
-			if event.drain.released != nil {
-				event.drain.released(0)
-			}
+			s.releaseMeasurementDrain(lanes, event.drain)
 			return
 		}
 		s.measurementDrain = event.drain
@@ -797,6 +794,41 @@ func (s *Scheduler) invalidateMeasurementDrain() {
 	if s.measurementDrain != nil {
 		s.measurementDrain.finish(false)
 	}
+	// Begin can cross a generation change before the scheduler admits the drain.
+	if s.measurements != nil && s.pendingMeasurementDrain.Load() {
+		s.measurements.revokePreparation()
+	}
+}
+
+// releaseMeasurementDrain reopens Data before notifying the coordinator. Cancel is best effort and may travel on
+// any remaining lane. A full queue or failed write leaves the server's independent deadline in force.
+func (s *Scheduler) releaseMeasurementDrain(lanes map[protocol.LaneID]*scheduledLane, drain *measurementDrain) {
+	drain.finish(false)
+	s.measurementDrain = nil
+	var cost time.Duration
+	if !s.measurementStarted.IsZero() {
+		for _, lane := range lanes {
+			lane.registration.Store.endMeasurementPause()
+		}
+		s.input.resumeAfterMeasurement(drain)
+		cost = time.Since(s.measurementStarted)
+		s.measurementStarted = time.Time{}
+		s.measurementQuiet = false
+	}
+	if s.measurementTimer != nil {
+		s.measurementTimer.Stop()
+		s.measurementTimer = nil
+	}
+	s.pendingMeasurementDrain.Store(false)
+	if drain.released == nil {
+		return
+	}
+	if id := drain.released(cost); id != 0 {
+		frame, err := protocol.MarshalRTTCalibration(protocol.RTTCalibration{Kind: protocol.RTTCalibrationCancel, ID: id})
+		if err == nil {
+			s.routeControl(lanes, frame, 0, nil)
+		}
+	}
 }
 
 // updateMeasurementDrain admits the sole session pause after active discovery and expires its fixed deadline.
@@ -810,27 +842,7 @@ func (s *Scheduler) updateMeasurementDrain(lanes map[protocol.LaneID]*scheduledL
 	target := lanes[drain.target.LaneID]
 	validTarget := target != nil && target.registration.Generation == drain.target.Generation && !target.abandoning
 	if drain.ctx.Err() != nil || !active && !validTarget || active && !now.Before(s.measurementDeadline) {
-		started := s.measurementStarted
-		drain.finish(false)
-		s.measurementDrain = nil
-		s.pendingMeasurementDrain.Store(false)
-		s.measurementStarted = time.Time{}
-		s.measurementQuiet = false
-		for _, lane := range lanes {
-			lane.registration.Store.endMeasurementPause()
-		}
-		s.input.resumeAfterMeasurement(drain)
-		if s.measurementTimer != nil {
-			s.measurementTimer.Stop()
-			s.measurementTimer = nil
-		}
-		if drain.released != nil {
-			var cost time.Duration
-			if !started.IsZero() {
-				cost = time.Since(started)
-			}
-			drain.released(cost)
-		}
+		s.releaseMeasurementDrain(lanes, drain)
 		return
 	}
 	if !active {
@@ -850,12 +862,7 @@ func (s *Scheduler) updateMeasurementDrain(lanes map[protocol.LaneID]*scheduledL
 			return
 		}
 		if !s.input.pauseForMeasurement(drain) {
-			drain.finish(false)
-			s.measurementDrain = nil
-			s.pendingMeasurementDrain.Store(false)
-			if drain.released != nil {
-				drain.released(0)
-			}
+			s.releaseMeasurementDrain(lanes, drain)
 			return
 		}
 		s.measurementStarted = now

@@ -59,7 +59,7 @@ type RejectionError protocol.ErrorInfo
 
 // Error returns stable rejection metadata without exposing the peer's diagnostic text.
 func (e *RejectionError) Error() string {
-	return fmt.Sprintf("server rejected admission with code %d (disposition=%d)", e.Code, e.Disposition)
+	return "server rejected admission with " + protocol.ErrorInfo(*e).String()
 }
 
 // Config defines the carrier lanes and local WireGuard listener for one relay session.
@@ -213,7 +213,8 @@ func (c *Client) Wait() error {
 	return c.err
 }
 
-// Close stops the client and closes its local UDP listener.
+// Close attempts a bounded CloseSession write before stopping the client and closing its UDP listener.
+// It waits for local teardown, including any WebSocket closing handshakes. It cannot confirm remote cleanup.
 func (c *Client) Close() error {
 	c.gracefulOnce.Do(func() {
 		c.mu.RLock()
@@ -221,7 +222,7 @@ func (c *Client) Close() error {
 		sessionID := c.sessionID
 		c.mu.RUnlock()
 		if scheduler != nil && !sessionID.IsZero() {
-			closeContext, cancel := context.WithTimeout(context.Background(), gracefulCloseTimeout)
+			closeContext, cancel := context.WithTimeout(context.Background(), closeSessionWriteTimeout)
 			scheduler.CloseSession(closeContext)
 			cancel()
 		}
@@ -308,7 +309,7 @@ func (c namespacedClientSessionCache) key(sessionKey string) string {
 	return c.namespace + "\x00" + sessionKey
 }
 
-// NetConn returns the underlying socket for abortive carrier teardown.
+// NetConn returns the underlying socket for bounded carrier teardown.
 func (c *preparedWebSocketConnection) NetConn() net.Conn {
 	return c.Conn
 }
@@ -373,8 +374,8 @@ const (
 	// defaultRetainedBytes bounds aggregate client accounted packet bytes.
 	defaultRetainedBytes = 256 * 1024 * 1024
 
-	// gracefulCloseTimeout bounds best-effort explicit session cleanup.
-	gracefulCloseTimeout = 200 * time.Millisecond
+	// closeSessionWriteTimeout bounds the local CloseSession write before carrier teardown.
+	closeSessionWriteTimeout = 200 * time.Millisecond
 
 	// maximumWebSocketResponseHeaderBytes bounds relay and proxy handshake metadata.
 	maximumWebSocketResponseHeaderBytes = 16 * 1024
@@ -632,7 +633,7 @@ func laneFailureAttributes(err error) []any {
 		}
 	}
 	if info := peerErrorInfo(err); info != nil {
-		attributes = append(attributes, "code", info.Code, "disposition", info.Disposition)
+		attributes = info.AppendLogAttrs(attributes)
 	} else if closeError, ok := errors.AsType[websocket.CloseError](err); ok {
 		attributes = append(attributes, "close_code", int(closeError.Code))
 	} else {

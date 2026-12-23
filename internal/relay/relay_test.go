@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/aofei/wirehop/internal/carrier"
 	"github.com/aofei/wirehop/internal/clockmap"
 	"github.com/aofei/wirehop/internal/datagram"
 	"github.com/aofei/wirehop/internal/monotime"
@@ -2068,6 +2069,16 @@ func TestLaneProtocolErrorIsPreserved(t *testing.T) {
 	}
 }
 
+type handshakeCarrier struct {
+	*testCarrier
+	graceful bool
+}
+
+func (c *handshakeCarrier) CloseGracefully() error {
+	c.graceful = true
+	return c.Close()
+}
+
 func TestAbandonLaneUsesAbortiveClose(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -2079,7 +2090,7 @@ func TestAbandonLaneUsesAbortiveClose(t *testing.T) {
 		{name: "LaneAbandonment", cause: ErrLaneAbandoned, wantAbort: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			carrier := newTestCarrier()
+			carrier := &handshakeCarrier{testCarrier: newTestCarrier()}
 			lane := newTestLane(t, carrier, newTestEndpoint())
 			parent := t.Context()
 			if test.cause == context.DeadlineExceeded {
@@ -2093,6 +2104,9 @@ func TestAbandonLaneUsesAbortiveClose(t *testing.T) {
 			cancel(test.cause)
 			if err := <-result; !errors.Is(err, test.cause) {
 				t.Fatalf("Run() error = %v, want %v", err, test.cause)
+			}
+			if carrier.graceful != (test.cause == context.Canceled) {
+				t.Fatalf("normal handshake = %t for %v", carrier.graceful, test.cause)
 			}
 			select {
 			case <-carrier.aborts:
@@ -2209,7 +2223,7 @@ func TestLaneAcceptsCloseSessionOnlyWhenConfigured(t *testing.T) {
 		{name: "ServerDirection", configure: true, want: ErrRemoteClosed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			carrier := newTestCarrier()
+			carrier := &handshakeCarrier{testCarrier: newTestCarrier()}
 			lane := newTestLane(t, carrier, newTestEndpoint())
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -2222,6 +2236,9 @@ func TestLaneAcceptsCloseSessionOnlyWhenConfigured(t *testing.T) {
 			}
 			if (ctx.Err() != nil) != test.configure {
 				t.Fatalf("session context error = %v, configured = %t", ctx.Err(), test.configure)
+			}
+			if carrier.graceful != test.configure {
+				t.Fatalf("normal handshake = %t, configured = %t", carrier.graceful, test.configure)
 			}
 		})
 	}
@@ -2245,15 +2262,21 @@ func TestLaneAppliesRemoteErrorDisposition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			carrier := newTestCarrier()
-			endpoint := newTestEndpoint()
-			lane := newTestLane(t, carrier, endpoint)
-			// The server cancels all lane contexts when closing the session, including this one.
+			carrier := &handshakeCarrier{testCarrier: newTestCarrier()}
+			lane := newTestLane(t, carrier, newTestEndpoint())
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			lane.closeSession = cancel
+			lane.closeSession = func() {
+				// Other workers can exit before session cleanup finishes. Their cancellation must not
+				// turn a peer Error into a normal closing handshake.
+				cancel()
+				<-carrier.done
+			}
 			carrier.reads <- frame
 			err = lane.Run(ctx)
+			if carrier.graceful {
+				t.Fatal("peer Error triggered a normal closing handshake")
+			}
 			remote, ok := errors.AsType[*RemoteError](err)
 			if !ok || protocol.ErrorInfo(*remote) != value {
 				t.Fatalf("Run() error = %v, want remote error %+v", err, value)
@@ -2748,7 +2771,7 @@ func awaitControlWrite(t *testing.T, control <-chan controlWrite) controlWrite {
 	}
 }
 
-func newTestLane(t *testing.T, carrier *testCarrier, endpoint *testEndpoint) *Lane {
+func newTestLane(t *testing.T, connection carrier.Conn, endpoint *testEndpoint) *Lane {
 	t.Helper()
 	store := newTestStore(t, packetqueue.Limits{Packets: 8, Bytes: 8192}, time.Now)
 	laneID := protocol.LaneID(1)
@@ -2762,7 +2785,7 @@ func newTestLane(t *testing.T, carrier *testCarrier, endpoint *testEndpoint) *La
 		t.Fatal(err)
 	}
 	lane, err := newObservedLane(LaneConfig{
-		Carrier:        carrier,
+		Carrier:        connection,
 		Receiver:       receiver,
 		Store:          store,
 		Clock:          clock,

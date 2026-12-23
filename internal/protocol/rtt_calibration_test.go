@@ -16,9 +16,10 @@ func TestRTTCalibrationWireLayout(t *testing.T) {
 	}{
 		{name: "Hint", value: RTTCalibration{Kind: RTTCalibrationHint}, encoded: "160001"},
 		{name: "Begin", value: RTTCalibration{Kind: RTTCalibrationBegin, ID: 128}, encoded: "3600028001"},
-		{name: "Ready", value: RTTCalibration{Kind: RTTCalibrationReady, ID: 1, Accepted: true}, encoded: "3600030101"},
-		{name: "RejectedReady", value: RTTCalibration{Kind: RTTCalibrationReady, ID: 1}, encoded: "3600030100"},
-		{name: "Probe", value: RTTCalibration{Kind: RTTCalibrationProbe, ID: 1, ProbeMicros: 127, HoldMicros: 128}, encoded: "560004017f8001"},
+		{name: "IncludeLane", value: RTTCalibration{Kind: RTTCalibrationIncludeLane, ID: 128}, encoded: "3600038001"},
+		{name: "Ready", value: RTTCalibration{Kind: RTTCalibrationReady, ID: 1, Accepted: true}, encoded: "3600040101"},
+		{name: "RejectedReady", value: RTTCalibration{Kind: RTTCalibrationReady, ID: 1}, encoded: "3600040100"},
+		{name: "Probe", value: RTTCalibration{Kind: RTTCalibrationProbe, ID: 1, ProbeMicros: 127, HoldMicros: 128}, encoded: "560005017f8001"},
 		{
 			name: "Reply",
 			value: RTTCalibration{
@@ -28,7 +29,7 @@ func TestRTTCalibrationWireLayout(t *testing.T) {
 				ReplyMicros:   16384,
 				HoldMicros:    16384,
 			},
-			encoded: "a60005018001808001808001",
+			encoded: "a60006018001808001808001",
 		},
 		{
 			name: "RejectedReply",
@@ -38,16 +39,17 @@ func TestRTTCalibrationWireLayout(t *testing.T) {
 				ReceiveMicros: 128,
 				ReplyMicros:   16384,
 			},
-			encoded: "86000501800180800100",
+			encoded: "86000601800180800100",
 		},
 		{
 			name:    "ZeroReplyTimestamps",
 			value:   RTTCalibration{Kind: RTTCalibrationReply, ID: 1, HoldMicros: 1},
-			encoded: "56000501000001",
+			encoded: "56000601000001",
 		},
-		{name: "Result", value: RTTCalibration{Kind: RTTCalibrationResult, ID: 128, ReceiveMicros: 16384, Valid: true}, encoded: "760006800101808001"},
-		{name: "ZeroResultTimestamp", value: RTTCalibration{Kind: RTTCalibrationResult, ID: 1, Valid: true}, encoded: "460006010100"},
-		{name: "RejectedResult", value: RTTCalibration{Kind: RTTCalibrationResult, ID: 1}, encoded: "460006010000"},
+		{name: "Result", value: RTTCalibration{Kind: RTTCalibrationResult, ID: 128, ReceiveMicros: 16384, Valid: true}, encoded: "760007800101808001"},
+		{name: "ZeroResultTimestamp", value: RTTCalibration{Kind: RTTCalibrationResult, ID: 1, Valid: true}, encoded: "460007010100"},
+		{name: "RejectedResult", value: RTTCalibration{Kind: RTTCalibrationResult, ID: 1}, encoded: "460007010000"},
+		{name: "Cancel", value: RTTCalibration{Kind: RTTCalibrationCancel, ID: 128}, encoded: "3600088001"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			literal, err := hex.DecodeString(test.encoded)
@@ -84,7 +86,10 @@ func TestRTTCalibrationWireLayout(t *testing.T) {
 
 func TestRTTCalibrationValidation(t *testing.T) {
 	for _, value := range []RTTCalibration{
-		{}, {Kind: 7, ID: 1}, {Kind: RTTCalibrationBegin}, {Kind: RTTCalibrationHint, ID: 1},
+		{}, {Kind: 9, ID: 1}, {Kind: RTTCalibrationHint, ID: 1}, {Kind: RTTCalibrationBegin},
+		{Kind: RTTCalibrationIncludeLane}, {Kind: RTTCalibrationCancel},
+		{Kind: RTTCalibrationIncludeLane, ID: 1, HoldMicros: 1},
+		{Kind: RTTCalibrationCancel, ID: 1, ReceiveMicros: 1},
 		{Kind: RTTCalibrationProbe, ID: 1},
 		{Kind: RTTCalibrationProbe, ID: 1, HoldMicros: MaxRTTCalibrationHoldMicros + 1},
 		{Kind: RTTCalibrationReply, ID: 1, ReceiveMicros: 2, ReplyMicros: 1},
@@ -110,9 +115,10 @@ func TestRTTCalibrationValidation(t *testing.T) {
 		}
 	}
 	for _, payload := range [][]byte{
-		{0}, {7}, {2, 0}, {2, 0x81, 0}, {2, 0x80}, {3, 1, 2}, {3, 1, 0x81, 0},
-		{6, 1, 2, 0}, {6, 1, 0x81, 0, 0}, {6, 1, 0, 1},
-		{4, 1, 0, 0}, {5, 1, 2, 1, 1}, {5, 1, 0, 2, 1, 1}, {0x81, 0}, {2, 1, 1, 1, 1},
+		{0}, {9}, {0x81, 0}, {2, 0}, {2, 0x81, 0}, {2, 0x80}, {2, 1, 1, 1, 1},
+		{3, 0}, {3, 0x81, 0}, {4, 1, 2}, {4, 1, 0x81, 0}, {5, 1, 0, 0},
+		{6, 1, 2, 1, 1}, {6, 1, 0, 2, 1, 1}, {7, 1, 2, 0}, {7, 1, 0x81, 0, 0},
+		{7, 1, 0, 1}, {8, 0}, {8, 0x80}, {8, 0x81, 0},
 	} {
 		if _, err := ParseRTTCalibration(Frame{Type: FrameRTTCalibration, Payload: payload}); !errors.Is(err, ErrInvalidControlFrame) {
 			t.Fatalf("accepted invalid calibration %x: %v", payload, err)
@@ -131,6 +137,7 @@ func TestRTTCalibrationContentBounds(t *testing.T) {
 	}{
 		{name: "Hint", value: RTTCalibration{Kind: RTTCalibrationHint}, size: 1},
 		{name: "Begin", value: RTTCalibration{Kind: RTTCalibrationBegin, ID: math.MaxUint64}, size: 11},
+		{name: "IncludeLane", value: RTTCalibration{Kind: RTTCalibrationIncludeLane, ID: math.MaxUint64}, size: 11},
 		{name: "Ready", value: RTTCalibration{Kind: RTTCalibrationReady, ID: math.MaxUint64, Accepted: true}, size: 12},
 		{
 			name: "Probe",
@@ -163,6 +170,7 @@ func TestRTTCalibrationContentBounds(t *testing.T) {
 			},
 			size: 22,
 		},
+		{name: "Cancel", value: RTTCalibration{Kind: RTTCalibrationCancel, ID: math.MaxUint64}, size: 11},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			frame, err := MarshalRTTCalibration(tt.value)
@@ -195,7 +203,8 @@ func TestRTTCalibrationContentBounds(t *testing.T) {
 
 func FuzzParseRTTCalibration(f *testing.F) {
 	for _, payload := range [][]byte{
-		{1}, {2, 1}, {3, 1, 1}, {3, 1, 0}, {4, 1, 0, 1}, {5, 1, 0, 0, 1}, {5, 1, 0, 0, 0}, {6, 1, 1, 0}, {6, 1, 0, 0},
+		{1}, {2, 1}, {3, 1}, {4, 1, 1}, {4, 1, 0}, {5, 1, 0, 1},
+		{6, 1, 0, 0, 1}, {6, 1, 0, 0, 0}, {7, 1, 1, 0}, {7, 1, 0, 0}, {8, 1},
 	} {
 		f.Add(payload)
 	}

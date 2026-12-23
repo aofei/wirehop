@@ -21,6 +21,9 @@ const (
 	// WebSocketReadLimit bounds one carrier message to two maximum-sized frames.
 	WebSocketReadLimit = 2 * protocol.MaxEncodedFrameSize
 
+	// webSocketCloseTimeout bounds the entire normal closing handshake, including blocked carrier writes.
+	webSocketCloseTimeout = 200 * time.Millisecond
+
 	// maximumRetainedBufferCapacity preserves ordinary batches without retaining exceptional carrier high-water marks.
 	maximumRetainedBufferCapacity = 32 * 1024
 
@@ -202,7 +205,8 @@ func newWebSocketConn(connection *websocket.Conn, networkConnection net.Conn, de
 	}
 }
 
-// SetNetworkConnection retains the underlying connection for direct deadlines and abortive teardown.
+// SetNetworkConnection retains the underlying connection for direct deadlines and bounded teardown.
+// Call it before starting the lane.
 func (c *WebSocketConn) SetNetworkConnection(connection net.Conn) {
 	c.networkConnection = connection
 }
@@ -432,6 +436,32 @@ func (c *WebSocketConn) writeLocked(ctx context.Context, encoded []byte, deadlin
 		return c.setWriteDeadline(time.Time{})
 	}
 	return nil
+}
+
+// CloseGracefully attempts a normal WebSocket close on an admitted lane. It requires the network connection to
+// interrupt a stalled handshake, so a caller without one gets an immediate close. A timeout returns
+// [context.DeadlineExceeded]. A successful close does not acknowledge WireHop session cleanup.
+func (c *WebSocketConn) CloseGracefully() error {
+	socket := underlyingConn(c.networkConnection)
+	if socket == nil {
+		return c.Close()
+	}
+	c.closeOnce.Do(func() {
+		c.deadline.beginClose()
+		// The WebSocket library has its own write and response timeouts. TLS Close can also replace a socket
+		// deadline, and a concurrent CloseNow waits for the ongoing handshake. Close beneath both layers on expiry.
+		done := make(chan struct{})
+		timer := time.AfterFunc(webSocketCloseTimeout, func() {
+			socket.Close()
+			close(done)
+		})
+		c.closeErr = c.conn.Close(websocket.StatusNormalClosure, "")
+		if !timer.Stop() {
+			<-done
+			c.closeErr = context.DeadlineExceeded
+		}
+	})
+	return c.closeErr
 }
 
 // Close closes the underlying connection without a WebSocket close handshake.
@@ -692,23 +722,33 @@ func reusableBuffer(buffer []byte) []byte {
 	return buffer[:0]
 }
 
-// abortTCP discards pending bytes and closes TCP beneath known wrappers before TLS can send a close notification.
-func abortTCP(connection net.Conn) error {
+// underlyingConn unwraps TLS, the server admission reservation, and the client's first-hop connection.
+func underlyingConn(connection net.Conn) net.Conn {
 	for connection != nil {
-		if tcp, ok := connection.(*net.TCPConn); ok {
-			lingerErr := tcp.SetLinger(0)
-			if lingerErr != nil {
-				lingerErr = fmt.Errorf("configure abortive carrier close: %w", lingerErr)
-			}
-			return errors.Join(lingerErr, tcp.Close())
-		}
 		provider, ok := connection.(interface{ NetConn() net.Conn })
 		if !ok {
-			return fmt.Errorf("configure abortive carrier close: unsupported connection %T", connection)
+			break
 		}
 		connection = provider.NetConn()
 	}
-	return errors.New("configure abortive carrier close: missing connection")
+	return connection
+}
+
+// abortTCP discards pending bytes and closes TCP beneath known wrappers before TLS can send a close notification.
+func abortTCP(connection net.Conn) error {
+	socket := underlyingConn(connection)
+	if socket == nil {
+		return errors.New("configure abortive carrier close: missing connection")
+	}
+	tcp, ok := socket.(*net.TCPConn)
+	if !ok {
+		return fmt.Errorf("configure abortive carrier close: unsupported connection %T", socket)
+	}
+	lingerErr := tcp.SetLinger(0)
+	if lingerErr != nil {
+		lingerErr = fmt.Errorf("configure abortive carrier close: %w", lingerErr)
+	}
+	return errors.Join(lingerErr, tcp.Close())
 }
 
 // ConfigureTCP enables latency-sensitive TCP behavior on conn.

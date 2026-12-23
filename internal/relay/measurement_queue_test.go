@@ -65,6 +65,9 @@ func TestMeasurementCoordinatorRejectBegin(t *testing.T) {
 					server.paused() != tt.busy {
 					t.Fatal("declined operation changed the server's pause")
 				}
+				if len(client.cancels) != 0 {
+					t.Fatal("a fully declined operation sent Cancel")
+				}
 			})
 		})
 	}
@@ -339,6 +342,13 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				if !time.Now().Before(client.scheduler.measurements.nextAt) {
 					t.Fatal("the fixture did not check the client's active cooldown")
 				}
+				wantCancels := 0
+				if tt.phase == protocol.RTTCalibrationReady || tt.phase == protocol.RTTCalibrationProbe && tt.targets == 1 {
+					wantCancels = 1
+				}
+				if len(client.cancels) != wantCancels {
+					t.Fatalf("client cancellations = %d, want %d", len(client.cancels), wantCancels)
+				}
 				client.scheduler.measurements.request(client.target)
 				client.apply(t)
 				if client.scheduler.measurements.active != nil || len(client.writes) != 0 {
@@ -366,6 +376,16 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 					assertState(server, true)
 					if server.scheduler.measurements.active.id != 1 || server.scheduler.measurementDeadline != serverDeadline {
 						t.Fatal("a later retry replaced or extended the server's existing operation")
+					}
+					if wantCancels == 1 {
+						// A Cancel delayed on another carrier can arrive after the server has declined a newer ID.
+						client.cancels[0].deliver(t, server, 1100)
+						server.apply(t)
+						assertState(server, false)
+						serverPaused = false
+						if server.scheduler.measurements.lastPeerID != 2 || !server.scheduler.measurements.declined[1] {
+							t.Fatal("canceling older preparation lost the newer rejection")
+						}
 					}
 				}
 				if serverPaused {

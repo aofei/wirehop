@@ -32,6 +32,7 @@ import (
 	targetpkg "github.com/aofei/wirehop/internal/target"
 	"github.com/aofei/wirehop/internal/wgpacket"
 	"github.com/aofei/wirehop/internal/wsheader"
+	"github.com/coder/websocket"
 )
 
 func TestRawTCPRelay(t *testing.T) {
@@ -102,6 +103,102 @@ func TestSecureWebSocketRelay(t *testing.T) {
 	laneURL, clientTLS, stopServer := startWebSocketServer(t, token, []netip.AddrPort{target}, true)
 	defer stopServer()
 	testRelay(t, laneURL, target, token, clientTLS)
+}
+
+func TestWebSocketClientShutdown(t *testing.T) {
+	for _, name := range []string{"Responding", "Silent"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			token := []byte("client shutdown test token")
+			synced := make(chan struct{})
+			closed := make(chan struct{})
+			result := make(chan error, 1)
+			serve := func(w http.ResponseWriter, r *http.Request) error {
+				hello, err := wsheader.Parse(r)
+				if err != nil {
+					return err
+				}
+				peer, err := carrier.AcceptWebSocket(w, r, &websocket.AcceptOptions{Subprotocols: []string{wsheader.Subprotocol}})
+				if err != nil {
+					return err
+				}
+				defer peer.Close()
+				response := protocol.ServerHello{
+					Result:            protocol.ServerSessionCreated,
+					ServerUnixSeconds: time.Now().Unix(),
+					RequestNonce:      hello.Nonce,
+					SessionID:         protocol.SessionID{1},
+					PathGroupID:       hello.PathGroupID,
+					SessionSecret:     protocol.SessionSecret{1},
+				}
+				if err := protocol.SignServerHello(&response, token); err != nil {
+					return err
+				}
+				if err := peer.WriteServerHello(ctx, response); err != nil {
+					return err
+				}
+				if frame, err := peer.ReadFrame(ctx); err != nil || frame.Type != protocol.FrameClockSync {
+					return fmt.Errorf("initial frame = %d, %v", frame.Type, err)
+				}
+				close(synced)
+				for {
+					frame, err := peer.ReadFrame(ctx)
+					if err != nil {
+						return err
+					}
+					if frame.Type == protocol.FrameCloseSession {
+						break
+					}
+				}
+				if name == "Silent" {
+					// Reading the WebSocket Close automatically sends the response.
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-closed:
+					}
+				}
+				_, err = peer.ReadFrame(ctx)
+				if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+					return fmt.Errorf("expected WebSocket normal closure after CloseSession, got %v", err)
+				}
+				return nil
+			}
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				result <- serve(w, r)
+			}))
+			defer remote.Close()
+			url := "ws" + strings.TrimPrefix(remote.URL, "http") + "/_wirehop"
+			config := clientConfig(t, url, netip.MustParseAddrPort("127.0.0.1:51820"), token, nil)
+			instance, err := client.Start(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer instance.Close()
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-synced:
+			case err := <-result:
+				t.Fatalf("admission failed: %v", err)
+			}
+			start := time.Now()
+			err = instance.Close()
+			close(closed)
+			if err != nil || time.Since(start) > time.Second {
+				t.Fatalf("client shutdown took %s, error %v", time.Since(start), err)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 func TestWebSocketRelayThroughReverseProxy(t *testing.T) {
@@ -730,7 +827,10 @@ func TestRejectedCreatorCandidateFallsThrough(t *testing.T) {
 	}
 	select {
 	case warning := <-warnings:
-		for _, value := range []string{`msg="relay lane disabled"`, "lane=1", "code=6", "disposition=4"} {
+		for _, value := range []string{
+			`msg="relay lane disabled"`, "lane=1", "error_code=6", "error_name=session_not_found",
+			"disposition=SESSION_GONE", "disposition_id=4",
+		} {
 			if !strings.Contains(warning, value) {
 				t.Fatalf("missing session rejection detail %q in %q", value, warning)
 			}
