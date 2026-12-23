@@ -334,7 +334,7 @@ func TestSchedulerFillTransportProbeStalledRepresentative(t *testing.T) {
 		t.Fatalf("probe feedback = %t, %v", progressed, err)
 	}
 	if !scheduler.fillTransportProbe(lanes, preferred, now, 0) || first.probeUntil != until ||
-		first.probeBytes != 2*protocol.ProbeFrameSize || !second.probeUntil.IsZero() {
+		first.probeBytes != 2*protocol.CapacityProbeFrameSize || !second.probeUntil.IsZero() {
 		t.Fatal("the recovered representative did not resume its original discovery period alone")
 	}
 }

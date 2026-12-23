@@ -178,7 +178,7 @@ func (f *ingressProbeFixture) takeStartupProbes(t *testing.T) uint64 {
 	time.Sleep(10 * time.Millisecond)
 	f.report(t, 1)
 	synctest.Wait()
-	const frames = initialDeliveryWindow / protocol.ProbeFrameSize
+	const frames = initialDeliveryWindow / protocol.CapacityProbeFrameSize
 	for range frames - 1 {
 		if data := takeOneTransmission(t, f.stores[0]); data.PacketID != 0 {
 			t.Fatal("startup flight included useful traffic")

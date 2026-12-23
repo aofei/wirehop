@@ -44,8 +44,9 @@ traffic, route failure recovery, and socket interruption handling. The
 
 ### Client and server
 
-Run matching client and server builds and upgrade both ends together. Earlier builds can use incompatible admission and
-frame layouts, including RTT calibration, under the same V1 version and `wirehop.v1` WebSocket subprotocol.
+Run matching client and server builds and upgrade both ends together. Earlier builds can use incompatible admission or
+frame layouts under the same V1 version and `wirehop.v1` WebSocket subprotocol. Older clients can also reject a server's
+RTT calibration `CANCEL` as a protocol violation.
 
 Generate a high-entropy token once and set the same `WIREHOP_TOKEN` value in both environments.
 
@@ -208,11 +209,13 @@ forward proxy is selected, the client rejects the configuration before binding i
 or the zone, as in `NO_PROXY=fe80::1`.
 
 A reverse proxy must preserve the exact escaped path, `Authorization` header, WebSocket Upgrade, `wirehop.v1`
-subprotocol, and the `WWW-Authenticate` and `WireHop-Rejection` response headers. It must not cache or intercept WireHop
-admission responses. For nginx, use `proxy_intercept_errors off` in the WireHop location. If the proxy terminates TLS
-and connects to a plaintext upstream, configure a `ws://` server listener with `--allow-insecure` on a trusted network.
-Clients still use `wss://`. Allow binary messages up to 131,108 bytes and keep the connection open across idle Ping
-intervals of up to 15 seconds. WireHop does not follow redirects or negotiate WebSocket compression.
+subprotocol, and the `WWW-Authenticate` and `WireHop-Rejection` response headers. Each offered subprotocol may appear
+only once across all request fields. If the request includes `Origin`, preserve the matching `Host` header, including
+any explicit port. The proxy must not cache or intercept WireHop admission responses. For nginx, use
+`proxy_intercept_errors off` in the WireHop location. If the proxy terminates TLS and connects to a plaintext upstream,
+configure a `ws://` server listener with `--allow-insecure` on a trusted network. Clients still use `wss://`. Allow
+binary messages up to 131,108 bytes and keep the connection open across idle Ping intervals of up to 15 seconds. WireHop
+does not follow redirects or negotiate WebSocket compression.
 
 ## Multipath lanes
 

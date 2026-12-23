@@ -70,7 +70,7 @@ func TestLaneWriteDataBatchTLS(t *testing.T) {
 				{name: "Mixed", sizes: []int{9000, 4000, 3500}, want: []int{2, 1}},
 				{name: "Oversized", sizes: []int{32, 32768, 32}, want: []int{3}},
 				{name: "MaximumDatagram", sizes: []int{protocol.MaxPacketSize, 32}, want: []int{1, 1}},
-				{name: "Probes", sizes: slices.Repeat([]int{protocol.ProbePayloadSize}, 4), want: []int{4}, probes: true},
+				{name: "Probes", sizes: slices.Repeat([]int{protocol.CapacityProbePaddingSize}, 4), want: []int{4}, probes: true},
 				{name: "PoorRecordFill", sizes: slices.Repeat([]int{3000}, 16), want: []int{16}},
 				{name: "JumboFrames", sizes: slices.Repeat([]int{9000}, 16), want: []int{8, 8}},
 				{name: "OversizedFrames", sizes: slices.Repeat([]int{32768}, 4), want: []int{2, 2}},
@@ -241,7 +241,7 @@ func TestLaneReadPreservesPayloadDuringCarrierTeardown(t *testing.T) {
 						expected = append(expected, payload)
 						var err error
 						if tt.probes {
-							padding := bytes.Repeat([]byte{4}, protocol.ProbePayloadSize)
+							padding := bytes.Repeat([]byte{4}, protocol.CapacityProbePaddingSize)
 							encoded, err = protocol.AppendDataFrame(encoded, protocol.Data{Payload: padding})
 							if err != nil {
 								t.Fatal(err)

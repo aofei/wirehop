@@ -73,6 +73,39 @@ func TestMeasurementCoordinatorRejectBegin(t *testing.T) {
 	}
 }
 
+func TestMeasurementCoordinatorReadyQueueFullAfterExposure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := newMeasurementFixture(t, false, 2)
+		begin := protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}
+		server.receive(t, server.target, begin, 1)
+		server.apply(t)
+		if ready := server.write(t, 2); !ready.value.Accepted {
+			t.Fatal("missing initial positive Ready")
+		}
+		// Another target's Begin can arrive after the first writer has committed the operation.
+		other := server.lanes[2].registration
+		refused := 0
+		other.SendRTTCalibration = func(RTTCalibrationWrite) bool {
+			refused++
+			return false
+		}
+		server.scheduler.measurements.register(other)
+		server.receive(t, protocol.LaneGeneration{LaneID: 2, Generation: 1}, begin, 3)
+		server.apply(t)
+		if refused != 1 {
+			t.Fatalf("refused Ready count = %d, want 1", refused)
+		}
+		if !server.paused() || len(server.cancels) != 0 {
+			t.Fatal("a late queue refusal retracted the first Ready")
+		}
+		server.receive(t, server.target, protocol.RTTCalibration{Kind: protocol.RTTCalibrationCancel, ID: 1}, 4)
+		server.apply(t)
+		if server.paused() || len(server.cancels) != 0 {
+			t.Fatal("client withdrawal retained preparation or caused an echo")
+		}
+	})
+}
+
 func TestMeasurementCoordinatorReplyQueueFull(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -227,6 +260,8 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				rejecting := client
 				if tt.phase == protocol.RTTCalibrationReady {
 					rejecting = server
+					// The failed writer uses the same full queue for fixed control frames.
+					server.lanes[tt.failed].registration.SendControl = func(protocol.Frame, func()) bool { return false }
 				}
 				peer := rejecting.lanes[tt.failed].registration
 				queue := peer.SendRTTCalibration
@@ -263,7 +298,21 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 				if tt.phase == protocol.RTTCalibrationProbe {
 					blocked = true
 				}
+				if tt.phase == protocol.RTTCalibrationReady && tt.targets > 1 {
+					if len(server.cancels) != 1 || server.cancels[0].source.LaneID == tt.failed || server.paused() {
+						t.Fatal("missing withdrawal on the available lane after refusing a required Ready")
+					}
+					server.cancels[0].deliver(t, client, 1)
+				} else if len(server.cancels) != 0 {
+					t.Fatal("unexpected server Cancel")
+				}
 				for len(server.writes) > 0 {
+					if tt.phase == protocol.RTTCalibrationReady {
+						if _, ok := (<-server.writes).request.Build(1); ok {
+							t.Fatal("queued Ready survived withdrawal")
+						}
+						continue
+					}
 					ready := server.write(t, 1)
 					if ready.value.Kind != protocol.RTTCalibrationReady {
 						t.Fatal("the server queued a reply before receiving a probe")
@@ -323,9 +372,8 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 						}
 					}
 				}
-				clientPaused := tt.phase == protocol.RTTCalibrationReady
-				serverPaused := tt.phase == protocol.RTTCalibrationProbe ||
-					tt.phase == protocol.RTTCalibrationReady && tt.targets > 1 && !tt.earlyRoot
+				clientPaused := tt.phase == protocol.RTTCalibrationReady && tt.targets == 1
+				serverPaused := tt.phase == protocol.RTTCalibrationProbe
 				assertState(client, clientPaused)
 				assertState(server, serverPaused)
 				if client.scheduler.measurementDeadline != clientDeadline || server.scheduler.measurementDeadline != serverDeadline {
@@ -343,7 +391,7 @@ func TestMeasurementCoordinatorUnexposedQueueFull(t *testing.T) {
 					t.Fatal("the fixture did not check the client's active cooldown")
 				}
 				wantCancels := 0
-				if tt.phase == protocol.RTTCalibrationReady || tt.phase == protocol.RTTCalibrationProbe && tt.targets == 1 {
+				if clientPaused || tt.phase == protocol.RTTCalibrationProbe && tt.targets == 1 {
 					wantCancels = 1
 				}
 				if len(client.cancels) != wantCancels {

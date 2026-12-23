@@ -134,7 +134,7 @@ func TestLaneWriteMeasurementSupplyPause(t *testing.T) {
 				if tt.padding {
 					queued = retainedTransmission{
 						deadlineMicros: uint64(deadline.UnixMicro()),
-						packet:         datagram.Packet{Payload: make([]byte, protocol.ProbePayloadSize)},
+						packet:         datagram.Packet{Payload: make([]byte, protocol.CapacityProbePaddingSize)},
 					}
 				} else {
 					queued = schedulerTransmission(2, tt.kind, deadline)

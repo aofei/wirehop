@@ -113,7 +113,7 @@ func BenchmarkStreamConnWriteProbeBatch(b *testing.B) {
 	for _, count := range []int{1, 4, 8, 16} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {
 			stream := NewStreamConn(benchmarkConn{})
-			padding := make([]byte, protocol.ProbePayloadSize)
+			padding := make([]byte, protocol.CapacityProbePaddingSize)
 			batch := make([]protocol.Data, count)
 			for index := range batch {
 				batch[index].Payload = padding

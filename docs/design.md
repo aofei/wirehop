@@ -480,11 +480,11 @@ The initial data-plane gate requires all of the following:
 - An initial session clock mapping
 - One client-to-server clock-sync frame ordered before the first data frame on the creator generation
 
-The server hello with result `Created` means that authentication, target authorization, initial resolution, and target
-socket creation have completed. It includes the timestamps needed for the client to derive the initial session clock
-mapping. The client then sends exactly one clock-sync frame as the generation's first in-session frame. Fresh queued
-data can follow in the next carrier write. Clock synchronization requires no acknowledgement and adds no extra round
-trip before the first data packet.
+The server hello with result `SESSION_CREATED` means that authentication, target authorization, initial resolution, and
+target socket creation have completed. It includes the timestamps needed for the client to derive the initial session
+clock mapping. The client then sends exactly one clock-sync frame as the generation's first in-session frame. Fresh
+queued data can follow in the next carrier write. Clock synchronization requires no acknowledgement and adds no extra
+round trip before the first data packet.
 
 The successful bootstrap and earliest data-plane activation path is:
 
@@ -499,9 +499,9 @@ sequenceDiagram
 
   par Winning candidate
     C->>A: Prepare carrier
-    A->>S: Authenticated create
+    A->>S: Signed client hello (CREATE)
     S->>S: Authorize and prepare target
-    S-->>A: Signed server hello (Created)
+    S-->>A: Signed server hello (SESSION_CREATED)
     A-->>C: Session and clock sample
   and Other candidates
     C->>N: Attempt creation independently
@@ -516,8 +516,8 @@ sequenceDiagram
     S->>S: Forward datagram to target
   and Join other lanes
     N->>N: Finish prior attempt and reconnect
-    N->>S: Join selected session
-    S-->>N: Signed server hello (Accepted)
+    N->>S: Signed client hello (JOIN)
+    S-->>N: Signed server hello (LANE_ACCEPTED)
     N->>S: CLOCK_SYNC
   end
 ```
@@ -1258,8 +1258,8 @@ including an empty trailing query marker. The canonical escaped path is limited 
 16 KiB request-header budget together with the authorization value and Upgrade headers. Reverse proxies must preserve
 both the escaped path and `Authorization`.
 
-The server checks the HTTP/1.1 Upgrade headers, including the WebSocket version, key, origin when present, and exact
-subprotocol offer, before consuming a creation nonce, reserving a join generation, or allocating a session. A failed
+The server checks the HTTP/1.1 Upgrade headers, including the WebSocket version, key, origin when present, and complete
+subprotocol list, before consuming a creation nonce, reserving a join generation, or allocating a session. A failed
 check returns an unsigned HTTP error and leaves detached sessions available for reconnect. The server validates the
 WireHop authentication, target, lane, generation, path-group, nonce, and timestamp fields before accepting the WebSocket
 upgrade. It applies the same creation nonce cache and atomic join timestamp and generation reservation as raw-stream
@@ -1281,9 +1281,10 @@ server failures use 5xx.
 
 Failures before WireHop parses the admission fields and failures in WebSocket Upgrade validation can produce unsigned
 HTTP responses or close the connection. These failures do not carry authenticated WireHop rejection metadata. An
-unsupported WireHop version in the client hello or a missing `wirehop.v1` offer returns HTTP 400. An unsupported
-WebSocket version returns 400 with `Sec-WebSocket-Version: 13`. The server reserves 426 for a missing or invalid
-HTTP/1.1 Upgrade and includes `Connection: Upgrade` and `Upgrade: websocket` in that response, consistent with
+unsupported WireHop version in the client hello, a missing `wirehop.v1` offer, or an invalid subprotocol list returns
+HTTP 400. An invalid or disallowed `Origin` returns HTTP 403. An unsupported WebSocket version returns 400 with
+`Sec-WebSocket-Version: 13`. The server reserves 426 for a missing or invalid HTTP/1.1 Upgrade and includes
+`Connection: Upgrade` and `Upgrade: websocket` in that response, consistent with
 [RFC 9110 Section 15.5.22](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.22).
 
 The client trusts this metadata only after verifying the HMAC and exact request nonce. A valid `clock_skew` rejection
@@ -1504,10 +1505,19 @@ or replace WireHop admission responses. Redirects and path rewriting are incompa
 termination at the proxy is allowed. The WireHop listener scheme must match the proxy-to-server connection, so a
 plaintext `ws://` upstream still requires `--allow-insecure` even when the client-facing URL is `wss://`.
 
-The client offers and the server requires the exact `wirehop.v1` WebSocket subprotocol. A request can include other
-offers in the same or additional `Sec-WebSocket-Protocol` fields. The response must contain exactly one such field with
-the single value `wirehop.v1`, consistent with
+The client offers and the server requires the exact `wirehop.v1` WebSocket subprotocol. All `Sec-WebSocket-Protocol`
+request fields form one comma-separated list of unique, case-sensitive HTTP tokens, as specified in
+[RFC 6455 Section 4.1](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.1). The server ignores empty list elements
+under [RFC 9110 Section 5.6.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.1.2) and validates every offer,
+including those after the match. The response must contain exactly one such field with the single value `wirehop.v1`,
+consistent with
 [RFC 6455 Section 11.3.4](https://www.rfc-editor.org/rfc/rfc6455.html#section-11.3.4).
+
+WireHop permits an absent `Origin`. If present, a single field must contain one
+[serialized origin](https://www.rfc-editor.org/rfc/rfc6454.html#section-7.1) of the form `scheme://host[:port]`. The
+host and explicit port must match the request's `Host` field, ignoring ASCII case. IPv6 literals require brackets. A
+proxy can terminate TLS, so the scheme need not match the upstream connection. User information, paths, queries, and
+fragments are invalid.
 
 WebSocket compression is disabled because encrypted WireGuard payloads are effectively incompressible.
 
@@ -1550,8 +1560,9 @@ Once WebSocket teardown starts, an application writer cannot clear the deadline 
 ## Frame protocol
 
 WireHop V1 frames delimit packets and control messages within a byte stream or WebSocket message. The client and server
-must agree on the admission and frame layouts. V1 does not negotiate individual layout revisions. Earlier builds use the
-same version and WebSocket subprotocol with incompatible layouts. Upgrade both ends together.
+must agree on admission and frame layouts, directions, and state transitions. V1 does not negotiate individual
+revisions. Earlier builds use the same version and WebSocket subprotocol with incompatible rules. Upgrade both ends
+together.
 
 ### Encoding conventions
 
@@ -1569,6 +1580,11 @@ Data layout byte define their own flag bits.
 Protocol timing samples and runtime packet deadlines use unsigned integer microseconds. Encoded Data deadlines use
 unsigned integer milliseconds rounded up from runtime deadlines. Authentication timestamps remain Unix seconds.
 
+Within a message, the common prefix and variant selector precede the fields they govern. Identifiers generally precede
+status, counters, and timestamps. Timestamps follow event order. Limits and variable-length content follow the values
+they qualify. An authentication tag always comes last. Packed fields and shared layouts take precedence over this
+convention. The tables below specify the exact wire order.
+
 ### Admission messages
 
 Every admitted generation exchanges one client hello and one server hello before in-session framing begins. Creation and
@@ -1585,13 +1601,13 @@ canonical `uvarint` encoding of `x`.
 | 0 | 4 | Magic `WHOP` | Magic `WHOR` |
 | 4 | 2 | Protocol version `1` | Protocol version `1` |
 | 6 | 2 | Body length | Body length |
-| 8 | 1 | Mode (`1` create, `2` join) | Result (`1` created, `2` accepted, `3` rejected) |
+| 8 | 1 | [Mode](#client-hello-suffix) | [Result](#server-hello-suffix) |
 | 9 | 8 | Client Unix seconds | Server Unix seconds |
 | 17 | 12 | Request nonce | Echoed request nonce |
 | 29 | N | Mode-specific suffix | Result-specific suffix |
 | 29 + N | 32 | Authentication tag | Authentication tag |
 
-Each successful result uses the same number as its request mode. Both modes use `3` for rejection.
+Each success has the same value as its request mode. Both modes share `REJECTED`. Unknown modes and results are invalid.
 
 The body length includes the tag and excludes the eight-byte preface. The HMAC covers every byte before the tag,
 including the preface. Only WebSocket client hellos prepend the
@@ -1607,10 +1623,10 @@ stream rejection for an unsupported version may use a zero nonce because the req
 Both modes start with the lane ID, generation, and path group ID as three nonzero `uvarint` values. Let `V` be their
 combined length.
 
-| Mode | Remaining fields | Complete hello size |
-| --- | --- | --- |
-| Create | Canonical ASCII `HOST:PORT` target, at most 259 bytes | `61 + V + target length` |
-| Join | Nonzero session ID (16 bytes) | `77 + V` |
+| Value | Mode | Remaining fields | Complete hello size |
+| ---: | --- | --- | --- |
+| 1 | `CREATE` | Canonical ASCII `HOST:PORT` target, at most 259 bytes | `61 + V + target length` |
+| 2 | `JOIN` | Nonzero session ID (16 bytes) | `77 + V` |
 
 The maximum client hello size is 350 bytes. A join with three single-byte integers occupies 80 bytes.
 
@@ -1620,11 +1636,11 @@ Both successes start with the server receive time `t2` and send time `t3` (two `
 then the nonzero session ID (16 bytes) and nonzero path group ID (`uvarint`). The receive time cannot exceed the send
 time. Only creation appends the nonzero session secret. A rejection contains only [ErrorInfo](#error) in its suffix.
 
-| Result | Suffix | Complete hello size |
-| --- | --- | --- |
-| Created | Success fields, session secret (32 bytes) | `125 + U(group)` |
-| Accepted | Success fields | `93 + U(group)` |
-| Rejected | `ErrorInfo` | `63 + diagnostic length` |
+| Value | Result | Suffix | Complete hello size |
+| ---: | --- | --- | --- |
+| 1 | `SESSION_CREATED` | Success fields, session secret (32 bytes) | `125 + U(group)` |
+| 2 | `LANE_ACCEPTED` | Success fields | `93 + U(group)` |
+| 3 | `REJECTED` | `ErrorInfo` | `63 + diagnostic length` |
 
 A single-byte path group ID gives 126 bytes for creation and 94 for join acceptance. A rejection with a 512-byte
 diagnostic sets the maximum server hello size of 575 bytes. Rejections use only the authenticated Unix time for
@@ -1773,11 +1789,11 @@ otherwise. Overhead ranges from 2 to 15 bytes with an implicit prefix and from 6
 For example, layout byte `c4` selects a four-byte packet ID, a four-byte deadline, and an implicit prefix. A 1452-byte
 datagram then occupies 1459 bytes.
 
-The `CAPACITY_PROBE` variant of Data uses layout byte `00` followed by exactly 4092 opaque padding bytes. No other Data
-content starting with zero is valid. A probe represents a zero ID and deadline. Its three-byte frame header, marker and
-padding total 4096 bytes, so four probes fit one full-sized TLS record and eight fit the carrier read buffer. Each probe
-counts toward cumulative Data feedback and encoded-byte thresholds. Padding never enters UDP, deduplication or
-migration.
+The `CAPACITY_PROBE` variant of Data has a 4093-byte payload consisting of layout byte `00` and exactly 4092 opaque
+padding bytes. No other Data content starting with zero is valid. A probe represents a zero ID and deadline. The
+three-byte frame header brings the total to 4096 bytes, so four probes fit one full-sized TLS record and eight fit the
+carrier read buffer. Each probe counts toward cumulative Data feedback and encoded-byte thresholds. Padding never enters
+UDP, deduplication or migration.
 
 The WireHop protocol accepts at most 65,535 bytes of UDP payload for one datagram. UDP ingress reserves one additional
 receive-buffer byte and drops any larger datagram, so an unsupported IPv6 UDP jumbogram cannot be truncated into an
@@ -1820,9 +1836,9 @@ Kind values follow the normal flow from the optional `HINT` through preparation 
 | 3 | `INCLUDE_LANE` | Server to client | Operation ID |
 | 4 | `READY` | Server to client | Operation ID, `accepted` |
 | 5 | `PROBE` | Client to server | Operation ID, probe send time `t1`, remaining hold in microseconds |
-| 6 | `REPLY` | Server to client | Operation ID, receive time `t2`, reply send time `t3`, remaining hold in microseconds |
+| 6 | `REPLY` | Server to client | Operation ID, probe receive time `t2`, reply send time `t3`, remaining hold in microseconds |
 | 7 | `RESULT` | Client to server | Operation ID, `valid`, reply receive time `t4` |
-| 8 | `CANCEL` | Client to server | Operation ID |
+| 8 | `CANCEL` | Both directions | Operation ID |
 
 Hint suggests a new calibration of the carrying generation. It has no operation ID, promises no pause, and requires no
 response. The client ignores it during an operation or cooldown. Begin starts preparation. `INCLUDE_LANE` asks the
@@ -1830,13 +1846,16 @@ client to enroll the carrying generation by sending Begin with the same ID. It i
 accepting targets and the generation is new to it. It can never start an operation.
 
 Concurrent targets share the client-assigned operation ID and session pause. Each target exchanges Begin, Ready, Probe,
-Reply, and Result on its actual carrier generation. Cancel withdraws preparation for the entire operation over any
-current lane. The client may send it only before any writer has built a Probe. It requires no response.
+Reply, and Result on its actual carrier generation. Either endpoint can send Cancel on any current lane to withdraw
+preparation for the entire operation. Cancel requires no response.
 
-In Ready, `accepted = 1` confirms completed server preparation and prefix proof. A value of `0` rejects preparation
-without acquiring a pause for that request. In Result, `valid = 1` reports a client-validated and applied timing sample.
-A value of `0` rejects the result and requires `t4 = 0`. A valid result may have a zero timestamp. The server
-independently validates the sample before applying it. The readiness and result Booleans describe different facts.
+In Ready, `accepted = 1` confirms completed server preparation and prefix proof. A value of `0` declines only that
+target without acquiring a pause for the request.
+
+In Result, `valid = 1` means the client applied the sample and its prefix proof still held when the writer built Result.
+The server must validate the sample independently before applying it. With `valid = 0`, the server must discard the
+sample and the client must still encode `t4` as zero. This can happen if the client loses proof after applying the
+sample locally. It does not undo that update. A valid sample can also have `t4 = 0`.
 
 Calibration holds cannot exceed 4,000,000 microseconds. Probe requires a positive hold, and a zero Reply hold rejects
 the calibration. Receive time `t2` cannot exceed reply send time `t3`. The maximum content is a 35-byte Reply with a
@@ -1846,12 +1865,18 @@ Frames from retired connection generations are ignored. On a current generation,
 identity, so a wrong-direction message is a protocol violation even when its operation ID is stale. Begin can start a
 new operation or enroll a target during an active operation's preparation. A repeated Begin for a target that has
 already begun is ignored. Outside the active operation the server ignores IDs below the highest Begin or Cancel ID it
-has seen. If it declined that highest ID, it also declines the first Begin for that ID on each additional lane until
-Cancel retires the ID. This decision holds even if the cooldown ends between arrivals. Other repeated IDs are ignored.
+has received from the client. If it declined that highest ID, it also declines the first Begin for that ID on each
+additional lane until a client Cancel retires the ID. This decision holds even if the cooldown ends between arrivals.
+Other repeated IDs are ignored.
 
-Cancel may arrive before Begin on another lane. It retires the ID even in that order. Only a Cancel matching the active
-operation can release its pause, and only before the server accepts its first Probe. A duplicate or late Cancel cannot
-retract a timed hold, alter another operation, or restart the cooldown.
+The client can send Cancel only before building its first Probe. A client Cancel retires its ID at the server even if it
+overtakes every Begin. It releases matching preparation until the server receives its first Probe, including while a
+positive Ready write is blocked.
+
+The server can send Cancel only before building its first positive Ready. The client honors it only for the active ID
+and only until it builds its first Probe. A server Cancel cannot reserve or retire a future client ID. Neither endpoint
+echoes Cancel. Crossed, repeated, or late cancellations cannot retract a timed hold, affect another operation, or
+restart the cooldown.
 
 For Ready, Probe, Reply, and Result, an operation ID that does not match the active operation is ignored, whether it is
 lower or higher. Messages for unenrolled or completed targets are also ignored after direction validation. For a live
@@ -2062,14 +2087,14 @@ rule and fails the generation instead of silently discarding a response.
 Coordinated RTT calibration uses an independent, client-owned session transaction. At most one operation owns Data gates
 across all lanes. Repeated requests for the same generation coalesce. When preparation starts, each endpoint enrolls its
 current directional primary. The client includes its primary directly, and the server sends `INCLUDE_LANE` on its
-primary without waiting for a separate timing-refresh decision. Every target sends its own Begin, Ready, Probe, Reply,
-and Result on its actual carrier, using the same operation ID and session pause. Each Ready acknowledges that carrier's
-membership and the shared session prefix proof. The server waits for Begin on every locally enrolled target before
-sending any Ready. The client waits for Ready on every enrolled target before sending any Probe. These barriers prevent
-a faster connection from completing the transaction before a slower connection announces its membership, even when the
-initial Begins arrive out of order. The cohort cannot grow after timing begins. An empty unrequested standby does not
-participate in the timed exchange. Every session lane's committed Data prefix must still drain to remove the session's
-own load from shared bottlenecks.
+primary without waiting for a separate timing-refresh decision. Each accepted target exchanges Begin, Ready, Probe,
+Reply, and Result on its actual carrier, using the same operation ID and session pause. A positive Ready acknowledges
+that carrier's membership and the shared session prefix proof. The server waits for Begin on every locally enrolled
+target before sending any positive Ready. The client waits for Ready on every enrolled target before sending any Probe.
+These barriers prevent a faster connection from completing the transaction before a slower connection announces its
+membership, even when the initial Begins arrive out of order. The cohort cannot grow after timing begins. An empty
+unrequested standby does not participate in the timed exchange. Every session lane's committed Data prefix must still
+drain to remove the session's own load from shared bottlenecks.
 
 ##### Calibration exchange
 
@@ -2085,8 +2110,8 @@ The calibration exchange proceeds as follows.
    target's Probe. Each target's writer samples `t1` and sends Probe on that actual carrier
 4. The server samples `t2` when parsing Probe and `t3` when its writer builds the corresponding Reply. A positive Reply
    hold promises continued session Data quiescence from `t3` until that fixed remaining budget expires
-5. The client samples `t4`, validates `RTT = (t4 - t1) - (t3 - t2)`, applies the result, and sends Result on that same
-   carrier. The server reconstructs and independently checks the sample before applying it. Client Data resumes after
+5. The client samples `t4`, validates `RTT = (t4 - t1) - (t3 - t2)`, applies a usable sample, and sends Result on that
+   same carrier. The server reconstructs and independently checks only samples marked valid. Client Data resumes after
    every target's Result completes its carrier write. Server Data resumes after every target's Result is applied or
    rejected
 
@@ -2132,6 +2157,10 @@ sequenceDiagram
         C->>S: Best-effort CANCEL(id) on any current lane
         S->>S: Release matching preparation
         Note over C,S: CANCEL can cross BEGIN, INCLUDE_LANE, or READY
+    else Server withdraws before building any positive READY
+        S->>S: Resume Data
+        S->>C: Best-effort CANCEL(id) on any current lane
+        C->>C: Release matching preparation before the first PROBE
     else Timed exchange
         S->>C: READY(id, 1) on each accepted carrier
         Note over C,S: Require local proof and all READY frames
@@ -2182,10 +2211,11 @@ builds a Probe, expiry or loss of prefix proof releases the client's Data gates.
 and the server has not declined every such target, the client then attempts one Cancel over any available lane. A queued
 Probe cannot start after release.
 
-The server can release preparation on loss of prefix proof until a writer builds the first positive Ready. Once that
-happens, a Probe may be in flight. A matching Cancel received before the first Probe releases preparation even while the
-Ready write is blocked. If Cancel cannot be queued or delivered, the server's own deadline still bounds the pause. Each
-endpoint charges its actual pause time.
+Before any writer builds a positive Ready, the server withdraws if it loses prefix proof or cannot queue a required
+Ready. It reopens Data and attempts one Cancel on any available lane. A queued Ready cannot then start. Once a writer
+builds a positive Ready, a Probe may be in flight even if the write fails, so the server can no longer withdraw on its
+own. A later Ready queue failure retires only the affected target. If either endpoint cannot queue or deliver Cancel,
+the peer's independent deadline still bounds its pause. Each endpoint charges its actual pause time.
 
 Once a writer builds any Probe, the client cannot cancel the operation. Each endpoint holds the pause until every target
 completes or its fixed local deadline expires. An exposed Probe or positive Reply retains its promise after an ambiguous
@@ -2346,9 +2376,9 @@ clock mapping without sending a timestamp merely to have it echoed. The calculat
 [RFC 5905](https://www.rfc-editor.org/rfc/rfc5905.html#section-8).
 
 Only the Ping initiator completes the ordinary sample. The responder obtains its own ordinary samples by initiating its
-own Ping. During RTT calibration, the server also validates the complete sample after receiving the Result's `t4`, so
-Probe carries `t1` and both endpoints retain it under the operation's ID, carrier generation, and phase. Reply does not
-repeat that timestamp.
+own Ping. During RTT calibration, the server also validates the complete sample after receiving a valid Result's `t4`,
+so Probe carries `t1` and both endpoints retain it under the operation's ID, carrier generation, and phase. Reply does
+not repeat that timestamp.
 
 Ping maintains liveness and ordinary timing without pausing Data. Dedicated RTT calibration phases coordinate a bounded
 session-wide drain before raising the minimum RTT. Raising that minimum from queued samples would enlarge flight credit

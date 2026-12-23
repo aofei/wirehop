@@ -17,7 +17,7 @@ const subprotocolHeader = "Sec-WebSocket-Protocol"
 func PrepareUpgrade(request *http.Request, response http.Header) (*http.Request, int) {
 	header := request.Header
 	if request.ProtoMajor != 1 || request.ProtoMinor != 1 ||
-		!containsToken(header, "Connection", "Upgrade") || !containsToken(header, "Upgrade", "websocket") {
+		!containsToken(header.Values("Connection"), "Upgrade") || !containsToken(header.Values("Upgrade"), "websocket") {
 		response.Set("Connection", "Upgrade")
 		response.Set("Upgrade", "websocket")
 		return nil, http.StatusUpgradeRequired
@@ -33,17 +33,15 @@ func PrepareUpgrade(request *http.Request, response http.Header) (*http.Request,
 	if decoded, err := base64.StdEncoding.DecodeString(keys[0]); err != nil || len(decoded) != 16 {
 		return nil, http.StatusBadRequest
 	}
-	if origins := header.Values("Origin"); len(origins) > 0 {
-		origin, err := url.Parse(origins[0])
-		if len(origins) != 1 || err != nil || origin.Host == "" || !strings.EqualFold(origin.Host, request.Host) {
-			return nil, http.StatusForbidden
-		}
+	origins := header.Values("Origin")
+	if len(origins) > 1 || len(origins) == 1 && !validOrigin(origins[0], request.Host) {
+		return nil, http.StatusForbidden
 	}
 
 	if ValidSelection(header) {
 		return request, 0
 	}
-	if !containsToken(header, subprotocolHeader, Subprotocol) {
+	if !validSubprotocolOffer(header.Values(subprotocolHeader)) {
 		return nil, http.StatusBadRequest
 	}
 	// The library echoes the first case-insensitive match. Select the exact offer even when another spelling precedes it.
@@ -58,15 +56,62 @@ func ValidSelection(header http.Header) bool {
 	return len(values) == 1 && values[0] == Subprotocol
 }
 
-// containsToken checks all comma-separated offers across repeated headers. WireHop requires its exact subprotocol name.
-func containsToken(header http.Header, name, token string) bool {
-	for _, value := range header.Values(name) {
+// containsToken matches an HTTP Upgrade token across all field lines, ignoring ASCII case.
+func containsToken(values []string, token string) bool {
+	for _, value := range values {
 		for field := range strings.SplitSeq(value, ",") {
 			field = strings.Trim(field, " \t")
-			if field == token || name != subprotocolHeader && strings.EqualFold(field, token) {
+			if len(field) == len(token) && strings.EqualFold(field, token) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// validOrigin requires a scheme and the same host and port as the request.
+func validOrigin(value, host string) bool {
+	origin, err := url.Parse(value)
+	if err != nil || origin.Scheme == "" || strings.HasSuffix(origin.Host, ":") {
+		return false
+	}
+	// net/url permits extra colons for some schemes. Only a bracketed IP literal can contain them here.
+	name := origin.Hostname()
+	if name == "" || !strings.HasPrefix(origin.Host, "[") && strings.ContainsAny(name, ":[]") {
+		return false
+	}
+	// Compare the entire suffix to exclude userinfo, paths and even empty query or fragment delimiters.
+	_, authority, _ := strings.Cut(value, "://")
+	return authority == origin.Host && len(authority) == len(host) && strings.EqualFold(authority, host)
+}
+
+// validSubprotocolOffer checks the complete case-sensitive list across all field lines.
+func validSubprotocolOffer(values []string) bool {
+	seen := make(map[string]bool)
+	for _, value := range values {
+		for token := range strings.SplitSeq(value, ",") {
+			token = strings.Trim(token, " \t")
+			if token == "" {
+				continue // Ignore empty HTTP list elements per RFC 9110 Section 5.6.1.2.
+			}
+			if seen[token] || !validToken(token) {
+				return false
+			}
+			seen[token] = true
+		}
+	}
+	return seen[Subprotocol]
+}
+
+// validToken checks the HTTP token grammar in RFC 9110 Section 5.6.2.
+func validToken(token string) bool {
+	for _, c := range token {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			continue
+		}
+		if !strings.ContainsRune("!#$%&'*+-.^_`|~", c) {
+			return false
+		}
+	}
+	return token != ""
 }

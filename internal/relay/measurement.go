@@ -44,6 +44,10 @@ type measurementAttempt struct {
 	peerReady   bool
 	readyQueued bool
 	finished    bool
+
+	// The initial target records why preparation ended until the scheduler reopens Data.
+	localWithdrawal bool
+	peerCanceled    bool
 }
 
 // measurementCoordinator owns the sole operation across all session carrier readers and writers. The scheduler owns
@@ -56,7 +60,7 @@ type measurementCoordinator struct {
 	attempts   map[protocol.LaneID]*measurementAttempt
 	sealed     bool // The client seals before queuing Probes. The server seals on the first received Probe.
 	nextID     uint64
-	lastPeerID uint64                   // Highest Begin or Cancel, including a Cancel that arrived first on another lane.
+	lastPeerID uint64                   // Highest client Begin or Cancel, including a Cancel that arrived first.
 	declined   map[protocol.LaneID]bool // Targets already declined for lastPeerID.
 	nextAt     time.Time
 	nextHintAt time.Time
@@ -275,13 +279,19 @@ func (m *measurementCoordinator) readyPreparedLocked() {
 			continue
 		}
 		member.readyQueued = true
-		m.queueReadyLocked(member)
+		if !m.queueReadyLocked(member) {
+			// The client waits for every Ready. Withdraw while other writers can still be stopped.
+			if m.revokePreparationLocked() {
+				return
+			}
+			m.finishLocked(member)
+		}
 	}
 }
 
 // queueReadyLocked acknowledges one actual carrier's membership and the shared session prefix proof.
-func (m *measurementCoordinator) queueReadyLocked(a *measurementAttempt) {
-	if !a.peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
+func (m *measurementCoordinator) queueReadyLocked(a *measurementAttempt) bool {
+	return a.peer.SendRTTCalibration(RTTCalibrationWrite{Build: func(uint64) (protocol.RTTCalibration, bool) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if !m.usableLocked(a) {
@@ -289,9 +299,7 @@ func (m *measurementCoordinator) queueReadyLocked(a *measurementAttempt) {
 		}
 		a.stage = protocol.RTTCalibrationReady
 		return protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: a.id, Accepted: true}, true
-	}}) {
-		m.finishLocked(a)
-	}
+	}})
 }
 
 // probePreparedLocked seals the cohort once both endpoints have prepared every enrolled carrier.
@@ -328,10 +336,10 @@ func (m *measurementCoordinator) queueProbeLocked(a *measurementAttempt) {
 		a.probeBudget = budget
 		a.stage = protocol.RTTCalibrationProbe
 		return protocol.RTTCalibration{
-			Kind:        protocol.RTTCalibrationProbe,
-			ID:          a.id,
-			ProbeMicros: now,
-			HoldMicros:  budget,
+			Kind:            protocol.RTTCalibrationProbe,
+			ID:              a.id,
+			ProbeSendMicros: now,
+			HoldMicros:      budget,
 		}, true
 	}}) {
 		m.finishLocked(a)
@@ -363,7 +371,7 @@ func (m *measurementCoordinator) budgetLocked(a *measurementAttempt) uint64 {
 }
 
 // ObserveRTTCalibration dispatches a parsed message on its actual carrier generation. Retired generations are ignored.
-// Current generations check direction before operation identity. Cancel applies to session preparation across lanes.
+// Current generations check direction before operation identity. Either peer can withdraw preparation across lanes.
 // Timing phases must match an unfinished target's expected phase.
 func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value protocol.RTTCalibration, now uint64) error {
 	if s.measurements == nil {
@@ -374,6 +382,10 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 	defer m.mu.Unlock()
 	peer, ok := m.peers[source.LaneID]
 	if !ok || peer.Generation != source.Generation || m.closed {
+		return nil
+	}
+	if value.Kind == protocol.RTTCalibrationCancel {
+		m.observeCancelLocked(value.ID, peer.RTTCalibrationInitiator)
 		return nil
 	}
 	fromServer := value.Kind == protocol.RTTCalibrationHint || value.Kind == protocol.RTTCalibrationIncludeLane ||
@@ -390,16 +402,6 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 	case protocol.RTTCalibrationIncludeLane:
 		if m.active != nil && m.active.id == value.ID && m.attempts[peer.LaneID] == nil {
 			m.joinLocked(peer, false)
-		}
-		return nil
-	case protocol.RTTCalibrationCancel:
-		// Cancel may overtake every Begin, or a newer declined operation may already own the high-water mark.
-		if value.ID >= m.lastPeerID {
-			m.lastPeerID = value.ID
-			clear(m.declined)
-		}
-		if m.active != nil && m.active.id == value.ID && !m.sealed {
-			m.active.cancel()
 		}
 		return nil
 	}
@@ -462,7 +464,7 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 			return ErrUnexpectedFrame
 		}
 		m.sealed = true
-		a.sample.LocalSendMicros = value.ProbeMicros
+		a.sample.LocalSendMicros = value.ProbeSendMicros
 		a.sample.RemoteReceiveMicros = now
 		a.probeBudget = value.HoldMicros
 		a.stage = protocol.RTTCalibrationProbe
@@ -478,11 +480,11 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 			}
 			a.stage = protocol.RTTCalibrationReply
 			return protocol.RTTCalibration{
-				Kind:          protocol.RTTCalibrationReply,
-				ID:            a.id,
-				ReceiveMicros: a.sample.RemoteReceiveMicros,
-				ReplyMicros:   send,
-				HoldMicros:    a.replyBudget,
+				Kind:               protocol.RTTCalibrationReply,
+				ID:                 a.id,
+				ProbeReceiveMicros: a.sample.RemoteReceiveMicros,
+				ReplySendMicros:    send,
+				HoldMicros:         a.replyBudget,
 			}, true
 		}}) {
 			// No Reply reached the writer, so this target has not exposed a hold promise.
@@ -492,8 +494,8 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 		if a.stage != protocol.RTTCalibrationProbe {
 			return ErrUnexpectedFrame
 		}
-		a.sample.RemoteReceiveMicros = value.ReceiveMicros
-		a.sample.RemoteSendMicros = value.ReplyMicros
+		a.sample.RemoteReceiveMicros = value.ProbeReceiveMicros
+		a.sample.RemoteSendMicros = value.ReplySendMicros
 		a.sample.LocalReceiveMicros = now
 		a.replyBudget = value.HoldMicros
 		a.stage = protocol.RTTCalibrationReply
@@ -507,16 +509,40 @@ func (s *Scheduler) ObserveRTTCalibration(source protocol.LaneGeneration, value 
 		if a.stage != protocol.RTTCalibrationReply {
 			return ErrUnexpectedFrame
 		}
-		a.sample.LocalReceiveMicros = value.ReceiveMicros
 		a.stage = protocol.RTTCalibrationResult
-		rtt, valid := m.resultLocked(a)
-		if value.Valid && valid {
+		if !value.Valid {
+			m.finishLocked(a)
+			return nil
+		}
+		a.sample.LocalReceiveMicros = value.ReplyReceiveMicros
+		if rtt, valid := m.resultLocked(a); valid {
 			go s.publishMeasurement(a, rtt, func(bool) { m.finish(a) })
 		} else {
 			m.finishLocked(a)
 		}
 	}
 	return nil
+}
+
+// observeCancelLocked accepts withdrawal until the first Probe is built locally or received from the client.
+func (m *measurementCoordinator) observeCancelLocked(id uint64, initiator bool) {
+	if !initiator {
+		// Only a client Cancel can overtake every Begin or retire a previously declined operation.
+		if id >= m.lastPeerID {
+			m.lastPeerID = id
+			clear(m.declined)
+		}
+		if m.sealed {
+			return
+		}
+	}
+	a := m.active
+	// The client seals when queuing Probes. Its writers may not have built any of them yet.
+	if a == nil || a.id != id || initiator && !m.canRevokeLocked() {
+		return
+	}
+	a.peerCanceled = true
+	a.cancel()
 }
 
 // rejectBeginLocked declines preparation without acquiring a pause or failing a healthy lane.
@@ -571,7 +597,7 @@ func (m *measurementCoordinator) sendResult(a *measurementAttempt, valid bool) {
 				Valid: valid && m.usableLocked(a),
 			}
 			if value.Valid {
-				value.ReceiveMicros = a.sample.LocalReceiveMicros
+				value.ReplyReceiveMicros = a.sample.LocalReceiveMicros
 			}
 			a.stage = protocol.RTTCalibrationResult
 			return value, true
@@ -601,8 +627,8 @@ func (m *measurementCoordinator) finishLocked(a *measurementAttempt) {
 	m.active.cancel()
 }
 
-// canRevokeLocked reports whether a lost prefix proof can still end the pause locally. A writer that builds
-// Ready on the server or Probe on the client commits the whole operation, even if the write later fails.
+// canRevokeLocked reports whether preparation can still end locally. Building a positive Ready on the server
+// or a Probe on the client commits the whole operation, even if the write later fails.
 func (m *measurementCoordinator) canRevokeLocked() bool {
 	for _, member := range m.attempts {
 		if member.probeBudget != 0 || !member.peer.RTTCalibrationInitiator && member.stage == protocol.RTTCalibrationReady {
@@ -615,14 +641,43 @@ func (m *measurementCoordinator) canRevokeLocked() bool {
 // revokePreparation stops unexposed preparation, including a drain still in the scheduler queue.
 func (m *measurementCoordinator) revokePreparation() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.active != nil && m.canRevokeLocked() {
-		m.active.cancel()
+	m.revokePreparationLocked()
+	m.mu.Unlock()
+}
+
+// revokePreparationLocked stops unexposed writers before the scheduler routes the withdrawal.
+func (m *measurementCoordinator) revokePreparationLocked() bool {
+	if m.active == nil || !m.canRevokeLocked() {
+		return false
 	}
+	m.active.localWithdrawal = true
+	m.active.cancel()
+	return true
+}
+
+// shouldCancelLocked reports whether the peer may still be preparing and needs a single withdrawal.
+func (m *measurementCoordinator) shouldCancelLocked() bool {
+	a := m.active
+	if a.peerCanceled {
+		return false
+	}
+	if !a.peer.RTTCalibrationInitiator {
+		// Revocation already checked that no writer built a positive Ready.
+		return a.localWithdrawal
+	}
+	if !m.canRevokeLocked() {
+		return false
+	}
+	for _, member := range m.attempts {
+		if member.stage == protocol.RTTCalibrationBegin || member.peerReady {
+			return true
+		}
+	}
+	return false
 }
 
 // released charges actual pause time after Data reopens and returns the operation ID to cancel, or zero.
-// The same mutex guards writer exposure. No queued Probe can become visible after this decision.
+// The same mutex guards writer exposure. No queued Ready or Probe can become visible after this decision.
 func (m *measurementCoordinator) released(a *measurementAttempt, cost time.Duration) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -630,13 +685,8 @@ func (m *measurementCoordinator) released(a *measurementAttempt, cost time.Durat
 		return 0
 	}
 	var cancelID uint64
-	if a.peer.RTTCalibrationInitiator && m.canRevokeLocked() {
-		for _, member := range m.attempts {
-			if member.stage == protocol.RTTCalibrationBegin || member.peerReady {
-				cancelID = a.id
-				break
-			}
-		}
+	if m.shouldCancelLocked() {
+		cancelID = a.id
 	}
 	m.nextAt = time.Now().Add(max(measurementRetryInterval, cost*measurementQuietRatio))
 	m.active = nil

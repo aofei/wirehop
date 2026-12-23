@@ -7,7 +7,7 @@ import (
 )
 
 func TestDataCapacityProbe(t *testing.T) {
-	padding := make([]byte, ProbePayloadSize)
+	padding := make([]byte, CapacityProbePaddingSize)
 	for index := range padding {
 		padding[index] = byte(index)
 	}
@@ -38,7 +38,7 @@ func TestDataCapacityProbe(t *testing.T) {
 	}{
 		{name: "NonzeroDeadline", data: Data{DeadlineMicros: 1, Payload: padding}},
 		{name: "ShortPadding", data: Data{Payload: padding[:len(padding)-1]}},
-		{name: "LongPadding", data: Data{Payload: make([]byte, ProbePayloadSize+1)}},
+		{name: "LongPadding", data: Data{Payload: make([]byte, CapacityProbePaddingSize+1)}},
 		{name: "MissingPadding"},
 		{name: "MissingPacketDeadline", data: Data{PacketID: 1, Payload: padding}},
 	} {

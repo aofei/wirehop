@@ -1430,14 +1430,14 @@ func TestTransmissionStoreStateMachine(t *testing.T) {
 		{name: "Aggregate", bytes: 4096, aggregate: true},
 		{name: "LocalWithProbes", bytes: 16 * 1024, probes: true},
 		{name: "AggregateWithProbes", bytes: 16 * 1024, aggregate: true, probes: true},
-		{name: "LocalSingleProbeCapacity", bytes: protocol.ProbeFrameSize, probes: true},
-		{name: "AggregateSingleProbeCapacity", bytes: protocol.ProbeFrameSize, aggregate: true, probes: true},
+		{name: "LocalSingleProbeCapacity", bytes: protocol.CapacityProbeFrameSize, probes: true},
+		{name: "AggregateSingleProbeCapacity", bytes: protocol.CapacityProbeFrameSize, aggregate: true, probes: true},
 		{name: "LocalRecordBatching", bytes: 4096, recordBatching: true},
 		{name: "AggregateRecordBatching", bytes: 4096, aggregate: true, recordBatching: true},
 		{name: "LocalWithProbesRecordBatching", bytes: 16 * 1024, probes: true, recordBatching: true},
 		{name: "AggregateWithProbesRecordBatching", bytes: 16 * 1024, aggregate: true, probes: true, recordBatching: true},
-		{name: "LocalSingleProbeCapacityRecordBatching", bytes: protocol.ProbeFrameSize, probes: true, recordBatching: true},
-		{name: "AggregateSingleProbeCapacityRecordBatching", bytes: protocol.ProbeFrameSize, aggregate: true, probes: true, recordBatching: true},
+		{name: "LocalSingleProbeCapacityRecordBatching", bytes: protocol.CapacityProbeFrameSize, probes: true, recordBatching: true},
+		{name: "AggregateSingleProbeCapacityRecordBatching", bytes: protocol.CapacityProbeFrameSize, aggregate: true, probes: true, recordBatching: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			limits := packetqueue.Limits{Packets: 32, Bytes: tt.bytes}
@@ -1466,7 +1466,7 @@ func testTransmissionStoreStateMachine(t *testing.T, limits packetqueue.Limits, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { releaseTransmissions(store.drain()) })
-	padding := make([]byte, protocol.ProbePayloadSize)
+	padding := make([]byte, protocol.CapacityProbePaddingSize)
 	padding[0] = 4
 	type writtenFrame struct {
 		transportBytes uint64

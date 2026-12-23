@@ -251,7 +251,7 @@ func TestTransmissionStoreTransferQueuedToWakesExposedPadding(t *testing.T) {
 	}
 	padding := retainedTransmission{
 		deadlineMicros: uint64(now.Add(5 * time.Second).UnixMicro()),
-		packet:         datagram.Packet{Payload: make([]byte, protocol.ProbePayloadSize)},
+		packet:         datagram.Packet{Payload: make([]byte, protocol.CapacityProbePaddingSize)},
 	}
 	if err := source.push(padding); err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestTransmissionStoreTransferQueuedToWakesExposedPadding(t *testing.T) {
 	if source.sentPackets != 1 {
 		t.Fatal("transfer changed source commitments before the next writer turn")
 	}
-	if got := takeOneTransmission(t, source); got.PacketID != 0 || len(got.Payload) != protocol.ProbePayloadSize {
+	if got := takeOneTransmission(t, source); got.PacketID != 0 || len(got.Payload) != protocol.CapacityProbePaddingSize {
 		t.Fatalf("source did not retain and send exposed padding: %+v", got)
 	}
 }

@@ -336,7 +336,7 @@ func FuzzConsumeData(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(seed.Payload)
-	probe, err := MarshalData(Data{Payload: make([]byte, ProbePayloadSize)})
+	probe, err := MarshalData(Data{Payload: make([]byte, CapacityProbePaddingSize)})
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -632,8 +632,8 @@ func TestConsumeData(t *testing.T) {
 		{name: "ShortDatagram", header: []byte{0x21, 1, 1, 0}, payload: make([]byte, 31)},
 		{name: "ShortCompactDatagram", header: []byte{0xa1, 1, 1, 0}, payload: packet[5:]},
 		{name: "OversizedCompactDatagram", header: []byte{0xa1, 1, 1, 0}, payload: make([]byte, MaxPacketSize-3)},
-		{name: "ShortProbe", header: []byte{0}, payload: make([]byte, ProbePayloadSize-1)},
-		{name: "LongProbe", header: []byte{0}, payload: make([]byte, ProbePayloadSize+1)},
+		{name: "ShortProbe", header: []byte{0}, payload: make([]byte, CapacityProbePaddingSize-1)},
+		{name: "LongProbe", header: []byte{0}, payload: make([]byte, CapacityProbePaddingSize+1)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			payload := append(tt.header, tt.payload...)

@@ -1220,7 +1220,7 @@ func TestSchedulerApplyEventInitialTiming(t *testing.T) {
 		old.minimumRTTMicros = 1000
 		old.feedbackDelayMicros = 500
 		old.lastDataFrames = 99
-		old.lastDataBytes = 99 * protocol.ProbeFrameSize
+		old.lastDataBytes = 99 * protocol.CapacityProbeFrameSize
 		lanes := map[protocol.LaneID]*scheduledLane{old.registration.LaneID: old}
 		registration := schedulerRegistration(1, 1, newTestStore(t, packetqueue.Limits{Packets: 1, Bytes: 4096}, time.Now))
 		registration.Generation = 2

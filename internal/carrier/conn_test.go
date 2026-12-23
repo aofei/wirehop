@@ -164,7 +164,7 @@ func TestEncodeFrameBatch(t *testing.T) {
 }
 
 func TestEncodeDataBatch(t *testing.T) {
-	probe := protocol.Data{Payload: make([]byte, protocol.ProbePayloadSize)}
+	probe := protocol.Data{Payload: make([]byte, protocol.CapacityProbePaddingSize)}
 	opaque := protocol.Data{Payload: bytes.Clone(probe.Payload)}
 	opaque.Payload[len(opaque.Payload)-1] = 1
 	packet := protocol.Data{
@@ -222,7 +222,7 @@ func TestEncodeDataBatch(t *testing.T) {
 					break
 				}
 			}
-			private := make([]byte, 0, protocol.ProbeFrameSize)
+			private := make([]byte, 0, protocol.CapacityProbeFrameSize)
 			buffer := private
 			got, err := encodeDataBatch(&buffer, tt.batch)
 			if !errors.Is(err, wantErr) || err == nil && !bytes.Equal(got, want) {
@@ -1080,7 +1080,7 @@ func TestWebSocketConnWriteBoundary(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	probe := protocol.Data{Payload: make([]byte, protocol.ProbePayloadSize)}
+	probe := protocol.Data{Payload: make([]byte, protocol.CapacityProbePaddingSize)}
 	if err := connection.WriteDataBatch(ctx, slices.Repeat([]protocol.Data{probe}, MaximumBatchFrames)); err != nil {
 		t.Fatal(err)
 	}

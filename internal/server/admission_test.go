@@ -90,19 +90,28 @@ func TestServerWebSocketUpgradeBeforeAdmission(t *testing.T) {
 	url := "ws" + strings.TrimPrefix(remote.URL, "http") + "/_wirehop"
 	for _, tt := range []struct {
 		name   string
+		host   string
 		header string
 		value  string
 		status int
 	}{
 		{name: "MissingConnection", header: "Connection", status: http.StatusUpgradeRequired},
 		{name: "MissingUpgrade", header: "Upgrade", status: http.StatusUpgradeRequired},
+		{name: "NonASCIIUpgrade", header: "Upgrade", value: "webſocket", status: http.StatusUpgradeRequired},
 		{name: "WrongVersion", header: "Sec-WebSocket-Version", value: "12", status: http.StatusBadRequest},
 		{name: "MissingKey", header: "Sec-WebSocket-Key", status: http.StatusBadRequest},
 		{name: "MalformedKey", header: "Sec-WebSocket-Key", value: strings.Repeat("!", 24), status: http.StatusBadRequest},
 		{name: "OtherOrigin", header: "Origin", value: "https://other.example", status: http.StatusForbidden},
+		{name: "OriginWithPath", header: "Origin", value: remote.URL + "/", status: http.StatusForbidden},
+		{
+			name: "MalformedHost", host: "relay.example]", header: "Origin", value: "https://relay.example]",
+			status: http.StatusForbidden,
+		},
 		{name: "MissingProtocol", header: "Sec-WebSocket-Protocol", status: http.StatusBadRequest},
 		{name: "WrongCase", header: "Sec-WebSocket-Protocol", value: "WireHop.v1", status: http.StatusBadRequest},
 		{name: "Prefix", header: "Sec-WebSocket-Protocol", value: "wirehop.v10, other.v1", status: http.StatusBadRequest},
+		{name: "MalformedOffer", header: "Sec-WebSocket-Protocol", value: "wirehop.v1, bad token", status: http.StatusBadRequest},
+		{name: "DuplicateOffer", header: "Sec-WebSocket-Protocol", value: "other, wirehop.v1, other", status: http.StatusBadRequest},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -112,6 +121,9 @@ func TestServerWebSocketUpgradeBeforeAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header = headers.Clone()
+			if tt.host != "" {
+				request.Host = tt.host
+			}
 			setWebSocketUpgradeHeaders(request.Header)
 			request.Header.Del(tt.header)
 			if tt.value != "" {
@@ -137,6 +149,32 @@ func TestServerWebSocketUpgradeBeforeAdmission(t *testing.T) {
 			}
 		})
 	}
+	t.Run("DuplicateOfferOnJoin", func(t *testing.T) {
+		join := protocol.ClientHello{
+			Mode:        protocol.HelloJoin,
+			UnixSeconds: time.Now().Unix(),
+			Nonce:       protocol.Nonce{2},
+			LaneID:      1,
+			Generation:  1,
+			PathGroupID: 1,
+			SessionID:   retained.id,
+		}
+		headers, err := wsheader.Headers("/_wirehop", join, retained.secret[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := webSocketAdmissionRequest(headers)
+		request.Header.Add("Sec-WebSocket-Protocol", wsheader.Subprotocol)
+		response := httptest.NewRecorder()
+		instance.WebSocketHandler(t.Context()).ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest || response.Header().Get("WireHop-Rejection") != "" {
+			t.Fatalf("malformed join upgrade returned HTTP %d, headers %v", response.Code, response.Header())
+		}
+		if err := retained.reserveJoinLane(join); err != nil {
+			t.Fatalf("invalid upgrade consumed the join generation: %v", err)
+		}
+		retained.releaseLaneReservation()
+	})
 	// A valid retry with the original nonce must still succeed. The exact offer wins over a case-insensitive match.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

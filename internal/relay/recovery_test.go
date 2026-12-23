@@ -153,7 +153,7 @@ func TestTransmissionStoreRecoveryProofExcludesPaddingAndControls(t *testing.T) 
 		size int
 		want uint64
 	}{
-		{kind: wgpacket.NonWireGuard, size: protocol.ProbePayloadSize},
+		{kind: wgpacket.NonWireGuard, size: protocol.CapacityProbePaddingSize},
 		{kind: wgpacket.HandshakeResponse, size: 92},
 		{kind: wgpacket.TransportData, size: 2048, want: 2048},
 		{kind: wgpacket.TransportData, size: 2048, want: minimumTransportProofBytes},

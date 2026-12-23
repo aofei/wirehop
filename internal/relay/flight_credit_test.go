@@ -86,7 +86,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
 		normal := pushFlightCreditPacket(t, store, 1, 32, now.Add(time.Second))
-		probe := pushFlightCreditPacket(t, store, 0, protocol.ProbePayloadSize, now.Add(time.Second))
+		probe := pushFlightCreditPacket(t, store, 0, protocol.CapacityProbePaddingSize, now.Add(time.Second))
 		pushFlightCreditPacket(t, store, 2, 32, now.Add(time.Second))
 		store.setDeliveryWindows(normal, normal+probe, 0)
 		assertFlightCreditTake(t, store, 1, 0)
@@ -104,9 +104,9 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 	t.Run("StartupPressureRequiresCommittedPadding", func(t *testing.T) {
 		now := time.UnixMicro(1000)
 		store := newFlightCreditStore(t, &now, 65536)
-		store.setDeliveryWindows(65536, 3*protocol.ProbeFrameSize, 0)
+		store.setDeliveryWindows(65536, 3*protocol.CapacityProbeFrameSize, 0)
 		pushFlightCreditPacket(t, store, 1, 8192, now.Add(time.Second))
-		pushFlightCreditPacket(t, store, 0, protocol.ProbePayloadSize, now.Add(time.Second))
+		pushFlightCreditPacket(t, store, 0, protocol.CapacityProbePaddingSize, now.Add(time.Second))
 		assertFlightCreditTake(t, store, 1)
 		if !store.sent.items[store.sent.head].applicationLimited {
 			t.Fatal("blocked padding changed the supply state of a finite transport burst")
@@ -129,7 +129,7 @@ func TestTransmissionStoreFlightCredit(t *testing.T) {
 		}
 		var probeBytes uint64
 		for range 4 {
-			probeBytes = pushFlightCreditPacket(t, store, 0, protocol.ProbePayloadSize, now.Add(time.Second))
+			probeBytes = pushFlightCreditPacket(t, store, 0, protocol.CapacityProbePaddingSize, now.Add(time.Second))
 		}
 		pushFlightCreditPacket(t, store, 11, 1616, now.Add(time.Second))
 		control := schedulerTransmission(100, wgpacket.HandshakeInitiation, now.Add(time.Second))

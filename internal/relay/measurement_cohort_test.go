@@ -150,11 +150,11 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 					t.Fatal("rejected carrier blocked or acquired the remaining target's probe")
 				}
 				client.receive(t, ready, protocol.RTTCalibration{
-					Kind:          protocol.RTTCalibrationReply,
-					ID:            begin.value.ID,
-					ReceiveMicros: 200,
-					ReplyMicros:   200,
-					HoldMicros:    1000,
+					Kind:               protocol.RTTCalibrationReply,
+					ID:                 begin.value.ID,
+					ProbeReceiveMicros: 200,
+					ReplySendMicros:    200,
+					HoldMicros:         1000,
 				}, 300)
 				client.apply(t)
 				result := client.write(t, 400)
@@ -198,10 +198,10 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 				t.Fatal("primary enrollment did not precede its own probe")
 			}
 			early := protocol.RTTCalibration{
-				Kind:        protocol.RTTCalibrationProbe,
-				ID:          begin.value.ID,
-				ProbeMicros: 550,
-				HoldMicros:  1000,
+				Kind:            protocol.RTTCalibrationProbe,
+				ID:              begin.value.ID,
+				ProbeSendMicros: 550,
+				HoldMicros:      1000,
 			}
 			if err := server.scheduler.ObserveRTTCalibration(begin.source, early, 550); err != ErrUnexpectedFrame {
 				t.Fatalf("primary Probe before its Begin returned %v, want protocol error", err)
@@ -382,7 +382,7 @@ func TestMeasurementCoordinatorConcurrentTargets(t *testing.T) {
 				if probe.source.LaneID == 1 {
 					rtt = 1_200_000
 				}
-				sent := probe.value.ProbeMicros
+				sent := probe.value.ProbeSendMicros
 				probe.deliver(t, server, sent+600_000)
 				server.write(t, sent+600_100).deliver(t, client, sent+rtt+100)
 				client.apply(t)

@@ -31,7 +31,7 @@ func TestMeasurementCoordinatorExchange(t *testing.T) {
 			}
 			client.apply(t)
 			result := client.write(t, 100_500)
-			if !result.value.Valid || result.value.ReceiveMicros != 100_450 || client.lanes[1].minimumRTTMicros != 400 {
+			if !result.value.Valid || result.value.ReplyReceiveMicros != 100_450 || client.lanes[1].minimumRTTMicros != 400 {
 				t.Fatal("client did not publish the actual target's four-timestamp result")
 			}
 			result.sent()
@@ -334,11 +334,13 @@ func TestMeasurementCoordinatorOwnership(t *testing.T) {
 
 func TestMeasurementCoordinatorPublication(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		invalidate bool
-		full       bool
+		name        string
+		beforeApply bool
+		afterApply  bool
+		full        bool
 	}{
-		{name: "ProofRevokedBeforeApplication", invalidate: true},
+		{name: "ProofRevokedBeforeApplication", beforeApply: true},
+		{name: "ProofRevokedBeforeResult", afterApply: true},
 		{name: "SchedulerQueueFull", full: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -355,20 +357,73 @@ func TestMeasurementCoordinatorPublication(t *testing.T) {
 				}
 				reply.deliver(t, client, 400)
 				synctest.Wait()
-				if test.invalidate {
+				if test.beforeApply {
 					client.scheduler.invalidateMeasurementDrain()
 				}
 				client.apply(t)
+				wantMinimum := uint64(10_000)
+				if test.afterApply {
+					// The writer must reject the result without rolling back an already applied local sample.
+					client.scheduler.invalidateMeasurementDrain()
+					wantMinimum = 250
+				}
 				result := client.write(t, 500)
-				if result.value.Valid || client.lanes[1].minimumRTTMicros != 10_000 {
+				if result.value.Valid || result.value.ReplyReceiveMicros != 0 || client.lanes[1].minimumRTTMicros != wantMinimum {
 					t.Fatal("unapplied or revoked evidence was published as valid")
 				}
 				result.sent()
 				client.apply(t)
 				result.deliver(t, server, 600)
 				server.apply(t)
-				if client.paused() || server.paused() {
-					t.Fatal("completed rejection did not release the pause")
+				if client.paused() || server.paused() || server.lanes[1].minimumRTTMicros != 10_000 {
+					t.Fatal("rejected result retained a pause or changed the server's minimum")
+				}
+			})
+		})
+	}
+}
+
+func TestMeasurementCoordinatorZeroResultTimestamp(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		revokeClient  bool
+		revokeServer  bool
+		serverMinimum uint64
+	}{
+		{name: "Valid", serverMinimum: 1},
+		{name: "ClientProofRevoked", revokeClient: true, serverMinimum: 10_000},
+		{name: "ServerProofRevoked", revokeServer: true, serverMinimum: 10_000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := newMeasurementFixture(t, true, 1)
+				server := newMeasurementFixture(t, false, 1)
+				prepareMeasurement(t, client, server)
+				// With all four timestamps zero, only the validity bit and local proof distinguish the cases.
+				client.write(t, 0).deliver(t, server, 0)
+				server.write(t, 0).deliver(t, client, 0)
+				client.apply(t)
+				if tt.revokeClient {
+					client.scheduler.invalidateMeasurementDrain()
+				}
+				result := client.write(t, 1)
+				result.sent()
+				client.apply(t)
+				if result.value.Valid == tt.revokeClient || result.value.ReplyReceiveMicros != 0 ||
+					client.lanes[1].minimumRTTMicros != 1 || client.paused() {
+					t.Fatalf("unexpected client result or local publication: %+v", result.value)
+				}
+				if tt.revokeServer {
+					server.scheduler.invalidateMeasurementDrain()
+					server.apply(t)
+					if !server.paused() {
+						t.Fatal("proof loss retracted a positive Reply")
+					}
+				}
+				result.deliver(t, server, 2)
+				server.apply(t)
+				if server.paused() || len(server.cancels) != 0 || server.lanes[1].minimumRTTMicros != tt.serverMinimum {
+					t.Fatal("server failed to release the pause or misjudged a zero timestamp")
 				}
 			})
 		})
@@ -384,7 +439,6 @@ func TestMeasurementCoordinatorRejectsWrongDirection(t *testing.T) {
 		{name: "ClientBegin", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationBegin, ID: 1}},
 		{name: "ClientProbe", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationProbe, ID: 1, HoldMicros: 1}},
 		{name: "ClientResult", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationResult, ID: 1}},
-		{name: "ClientCancel", client: true, value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationCancel, ID: 1}},
 		{name: "ServerHint", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationHint}},
 		{name: "ServerIncludeLane", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationIncludeLane, ID: 1}},
 		{name: "ServerReady", value: protocol.RTTCalibration{Kind: protocol.RTTCalibrationReady, ID: 1, Accepted: true}},
@@ -426,8 +480,8 @@ func TestMeasurementCoordinatorRejectsInvalidEvidence(t *testing.T) {
 				prepareMeasurement(t, client, server)
 				client.write(t, 100).deliver(t, server, 200)
 				reply := server.write(t, 250)
-				reply.value.ReceiveMicros = test.receive
-				reply.value.ReplyMicros = test.reply
+				reply.value.ProbeReceiveMicros = test.receive
+				reply.value.ReplySendMicros = test.reply
 				reply.value.HoldMicros = test.hold
 				reply.deliver(t, client, test.t4)
 				client.apply(t)
@@ -586,6 +640,14 @@ func (f *measurementFixture) receive(t *testing.T, source protocol.LaneGeneratio
 	if err := f.scheduler.ObserveRTTCalibration(source, value, now); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *measurementFixture) removeLane(t *testing.T, id protocol.LaneID) {
+	t.Helper()
+	f.scheduler.events <- schedulerEvent{
+		kind: schedulerRemove, laneID: id, generation: f.lanes[id].registration.Generation, result: make(chan error, 1),
+	}
+	f.apply(t)
 }
 
 func (f *measurementFixture) commit(t *testing.T, id protocol.LaneID) {
@@ -796,6 +858,10 @@ func TestMeasurementCoordinatorIgnoresOtherOperationPhases(t *testing.T) {
 						t.Fatalf("operation %d changed measurement %d after %v", tt.id, attempt.id, frame.value.Kind)
 					}
 				}
+				ignore(client, measurementTransmission{
+					value:  protocol.RTTCalibration{Kind: protocol.RTTCalibrationCancel},
+					source: client.target,
+				}, 1)
 				ready := server.write(t, 1)
 				ignore(client, ready, 1)
 				ready.deliver(t, client, 1)
@@ -839,7 +905,7 @@ func TestSchedulerObserveRTTCalibrationRetainedProbe(t *testing.T) {
 				prepareMeasurement(t, client, server)
 				client.write(t, 100).deliver(t, server, 200)
 				reply := server.write(t, 250)
-				if reply.value.ProbeMicros != 0 {
+				if reply.value.ProbeSendMicros != 0 {
 					t.Fatal("reply repeated the retained probe timestamp")
 				}
 				value := reply.value

@@ -20,21 +20,23 @@ import (
 
 func TestMeasurementCoordinatorLiveLanes(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		targets    int
-		delayReady bool
+		name          string
+		targets       int
+		delayReady    bool
+		removeStandby bool
 	}{
 		{name: "SingleTarget", targets: 1},
 		{name: "ConcurrentTargets", targets: 2},
 		{name: "CancelWhileReadyBlocked", targets: 1, delayReady: true},
+		{name: "ServerCancelWhileAwaitingProgress", targets: 1, removeStandby: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			testMeasurementLiveTargets(t, tt.targets, tt.delayReady)
+			testMeasurementLiveTargets(t, tt.targets, tt.delayReady, tt.removeStandby)
 		})
 	}
 }
 
-func testMeasurementLiveTargets(t *testing.T, targets int, delayReady bool) {
+func testMeasurementLiveTargets(t *testing.T, targets int, delayReady, removeStandby bool) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var workers []chan struct{}
@@ -143,15 +145,19 @@ func testMeasurementLiveTargets(t *testing.T, targets int, delayReady bool) {
 		client := makeEndpoint(clientConnections, true)
 		server := makeEndpoint(serverConnections, false)
 		endpoints := []*endpoint{client, server}
+		queueProbe := func(store *TransmissionStore) {
+			t.Helper()
+			if err := store.push(retainedTransmission{
+				deadlineMicros: clock.NowMicros() + 1_000_000,
+				packet:         datagram.Packet{Payload: probePadding[:]},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Qualify actual rate observations without consuming an ordinary PacketID or retaining a standby prefix.
 		for _, e := range endpoints {
 			for _, store := range e.stores {
-				if err := store.push(retainedTransmission{
-					deadlineMicros: clock.NowMicros() + 1_000_000,
-					packet:         datagram.Packet{Payload: probePadding[:]},
-				}); err != nil {
-					t.Fatal(err)
-				}
+				queueProbe(store)
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -167,6 +173,15 @@ func testMeasurementLiveTargets(t *testing.T, targets int, delayReady bool) {
 				}
 			}
 		}
+		if removeStandby {
+			// Model an unreported prefix on a third carrier. Only the server observes its retirement.
+			standby := newTestStore(t, packetqueue.Limits{Packets: 64, Bytes: 2 << 20}, now)
+			queueProbe(standby)
+			takeOneTransmission(t, standby)
+			if err := server.scheduler.Register(ctx, schedulerRegistration(3, 1, standby)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		started := time.Now()
 		for index := range targets {
 			client.scheduler.measurements.request(protocol.LaneGeneration{LaneID: protocol.LaneID(index + 1), Generation: 1})
@@ -174,6 +189,24 @@ func testMeasurementLiveTargets(t *testing.T, targets int, delayReady bool) {
 		time.Sleep(10 * time.Millisecond)
 		synctest.Wait()
 		measured := targets
+		if removeStandby {
+			if !client.scheduler.pendingMeasurementDrain.Load() || !server.scheduler.pendingMeasurementDrain.Load() {
+				t.Fatal("unreported standby prefix did not hold both preparations")
+			}
+			if err := server.scheduler.Remove(ctx, 3, 1); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(10 * time.Millisecond)
+			synctest.Wait()
+			begins := append(client.carriers[0].observed(), client.carriers[1].observed()...)
+			cancels := append(server.carriers[0].observed(), server.carriers[1].observed()...)
+			if len(begins) != 1 || begins[0].value.Kind != protocol.RTTCalibrationBegin ||
+				len(cancels) != 1 || cancels[0].value.Kind != protocol.RTTCalibrationCancel ||
+				cancels[0].value.ID != begins[0].value.ID || cancels[0].paused {
+				t.Fatalf("unexpected withdrawal on live lanes: client %+v, server %+v", begins, cancels)
+			}
+			measured = 0
+		}
 		if delayReady {
 			if !client.scheduler.pendingMeasurementDrain.Load() || !server.scheduler.pendingMeasurementDrain.Load() {
 				t.Fatal("delayed readiness did not hold both preparations")

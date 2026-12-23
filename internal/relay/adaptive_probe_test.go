@@ -301,7 +301,7 @@ func TestSchedulerTransportProbeBudgetRepresentative(t *testing.T) {
 	limit, until := lanes[4].probeByteLimit, lanes[4].probeUntil
 	scheduler.recordTransportPrimary(lanes, 1, lanes[3], now)
 	// Report one complete startup window so the active representative can refill its measured credit.
-	const frames = initialDeliveryWindow / protocol.ProbeFrameSize
+	const frames = initialDeliveryWindow / protocol.CapacityProbeFrameSize
 	for range frames {
 		takeOneTransmission(t, lanes[4].registration.Store)
 	}
@@ -345,7 +345,7 @@ func TestSchedulerTransportProbeBudgetImmutable(t *testing.T) {
 			if _, stale, err := store.acknowledge(uint64(packets), uint64(now.UnixMicro())+300_000); err != nil || stale {
 				t.Fatalf("initial discovery feedback = stale %t, %v", stale, err)
 			}
-			candidate.probeBytes = limit - protocol.ProbeFrameSize
+			candidate.probeBytes = limit - protocol.CapacityProbeFrameSize
 			primary.deliveryRate = tt.rate
 			if !scheduler.fillTransportProbe(lanes, 1, now, 0) || candidate.probeBytes != limit {
 				t.Fatal("incumbent rate change altered the captured discovery allowance")

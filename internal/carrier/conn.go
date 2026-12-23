@@ -608,7 +608,7 @@ func encodeFrameBatch(buffer *[]byte, frames []protocol.Frame) ([]byte, error) {
 // holds the connection's write lock until the carrier finishes reading the returned bytes.
 func encodeDataBatch(buffer *[]byte, data []protocol.Data) ([]byte, error) {
 	if len(data) > 1 && len(data) <= MaximumBatchFrames && data[0].PacketID == 0 && zeroProbeBatch(data) {
-		return encodedProbes()[:len(data)*protocol.ProbeFrameSize], nil
+		return encodedProbes()[:len(data)*protocol.CapacityProbeFrameSize], nil
 	}
 	encoded := (*buffer)[:0]
 	// Every frame is larger than its payload. A short first datagram can precede a full jumbo batch.
@@ -663,8 +663,8 @@ func zeroProbeBatch(data []protocol.Data) bool {
 	return true
 }
 
-// zeroPadding is the reference payload for an ordinary capacity probe.
-var zeroPadding [protocol.ProbePayloadSize]byte
+// zeroPadding supplies the reference bytes for recognizing and encoding zero-filled capacity probes.
+var zeroPadding [protocol.CapacityProbePaddingSize]byte
 
 // encodedProbes provides one immutable vector for all lanes that run capacity discovery.
 var encodedProbes = sync.OnceValue(func() []byte {

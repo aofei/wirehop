@@ -24,11 +24,11 @@ const (
 	// MaxPacketSize is the largest UDP datagram carried by WireHop.
 	MaxPacketSize = 65_535
 
-	// ProbeFrameSize is the complete encoded size of a capacity probe.
-	ProbeFrameSize = 4096
+	// CapacityProbeFrameSize is the complete encoded size of a capacity probe.
+	CapacityProbeFrameSize = 4096
 
-	// ProbePayloadSize excludes the extended frame header and the zero layout byte.
-	ProbePayloadSize = ProbeFrameSize - maximumFrameHeaderSize - 1
+	// CapacityProbePaddingSize counts the opaque bytes after the zero layout byte.
+	CapacityProbePaddingSize = CapacityProbeFrameSize - maximumFrameHeaderSize - 1
 
 	// MaxPacketLifetimeMicros is the absolute wire-protocol packet lifetime limit.
 	MaxPacketLifetimeMicros = uint64(5 * time.Minute / time.Microsecond)
@@ -44,6 +44,7 @@ type Data struct {
 	// DeadlineMicros uses the runtime clock precision and rounds up to milliseconds on the wire.
 	DeadlineMicros uint64
 
+	// Payload is the complete datagram or exactly CapacityProbePaddingSize bytes of probe padding.
 	Payload []byte
 }
 
@@ -100,10 +101,10 @@ type dataEncoding struct {
 // of consumed metadata in which the receiver can restore the transport header.
 func dataLayout(data Data) (dataEncoding, error) {
 	if data.PacketID == 0 {
-		if data.DeadlineMicros != 0 || len(data.Payload) != ProbePayloadSize {
+		if data.DeadlineMicros != 0 || len(data.Payload) != CapacityProbePaddingSize {
 			return dataEncoding{}, ErrInvalidDataFrame
 		}
-		return dataEncoding{size: 1 + ProbePayloadSize}, nil
+		return dataEncoding{size: 1 + CapacityProbePaddingSize}, nil
 	}
 	if data.DeadlineMicros == 0 || data.DeadlineMicros > math.MaxUint64-math.MaxUint64%DeadlineResolutionMicros ||
 		len(data.Payload) < wgpacket.TransportKeepaliveLength || len(data.Payload) > MaxPacketSize {
@@ -156,7 +157,7 @@ func ConsumeData(frame Frame) (Data, error) {
 	}
 	tag := payload[0]
 	if tag == 0 {
-		if len(payload) != ProbePayloadSize+1 {
+		if len(payload) != CapacityProbePaddingSize+1 {
 			return Data{}, ErrInvalidDataFrame
 		}
 		return Data{Payload: payload[1:]}, nil

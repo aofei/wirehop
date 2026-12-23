@@ -690,9 +690,6 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 	case schedulerRemove:
 		lane := lanes[event.laneID]
 		if lane != nil && lane.registration.Generation == event.generation {
-			if s.measurements != nil {
-				s.measurements.remove(event.laneID, event.generation)
-			}
 			s.invalidateLaneState(lanes, preferred, lane, now)
 			delete(lanes, event.laneID)
 			s.invalidateLaneOrders()
@@ -743,9 +740,6 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 		if lane != nil && lane.registration.Generation == event.generation && !lane.abandoning {
 			s.invalidateLaneState(lanes, preferred, lane, now)
 			lane.abandoning = true
-			if s.measurements != nil {
-				s.measurements.remove(lane.registration.LaneID, lane.registration.Generation)
-			}
 			lane.registration.Abandon()
 		}
 		event.result <- nil
@@ -769,10 +763,13 @@ func (s *Scheduler) applyEvent(lanes map[protocol.LaneID]*scheduledLane, preferr
 	}
 }
 
-// invalidateLaneState revokes drain proof and releases a retiring primary. Abandonment can precede removal by several
-// scheduling decisions.
+// invalidateLaneState retires the generation from calibration, revokes drain proof and releases a retiring primary.
 func (s *Scheduler) invalidateLaneState(lanes map[protocol.LaneID]*scheduledLane, preferred *protocol.LaneID,
 	lane *scheduledLane, now time.Time) {
+	// Stop the old reader from starting or canceling preparation between invalidation and replacement.
+	if s.measurements != nil {
+		s.measurements.remove(lane.registration.LaneID, lane.registration.Generation)
+	}
 	s.invalidateMeasurementDrain()
 	if *preferred == lane.registration.LaneID {
 		*preferred = 0
@@ -801,7 +798,7 @@ func (s *Scheduler) invalidateMeasurementDrain() {
 }
 
 // releaseMeasurementDrain reopens Data before notifying the coordinator. Cancel is best effort and may travel on
-// any remaining lane. A full queue or failed write leaves the server's independent deadline in force.
+// any remaining lane. A full queue or failed write leaves the peer's independent deadline in force.
 func (s *Scheduler) releaseMeasurementDrain(lanes map[protocol.LaneID]*scheduledLane, drain *measurementDrain) {
 	drain.finish(false)
 	s.measurementDrain = nil
@@ -1442,9 +1439,6 @@ func (s *Scheduler) checkAbandonment(lanes map[protocol.LaneID]*scheduledLane, p
 		lane.degraded = !assessment.committedPacket || assessment.atRisk || alternative
 		if proven {
 			s.invalidateLaneState(lanes, preferred, lane, now)
-			if s.measurements != nil {
-				s.measurements.remove(lane.registration.LaneID, lane.registration.Generation)
-			}
 			lane.abandoning = true
 			s.announceAbandonment(lanes, lane)
 			lane.registration.Abandon()

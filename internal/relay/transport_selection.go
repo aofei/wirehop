@@ -13,7 +13,7 @@ const (
 	initialDeliveryWindow = 16 * 1024
 
 	// minimumDeliveryWindow allows one full probe even at the lowest measured rates.
-	minimumDeliveryWindow = protocol.ProbeFrameSize
+	minimumDeliveryWindow = protocol.CapacityProbeFrameSize
 
 	// minimumTransportQueueBytes bounds startup queueing independently from committed feedback credit.
 	minimumTransportQueueBytes = 16 * 1024
@@ -178,8 +178,8 @@ func (s *Scheduler) canRefreshTransportProbe(primary *scheduledLane, now time.Ti
 	return s.transportDemandBytes >= required
 }
 
-// probePadding supplies immutable payload storage shared by capacity probes.
-var probePadding [protocol.ProbePayloadSize]byte
+// probePadding supplies immutable padding shared by capacity probes.
+var probePadding [protocol.CapacityProbePaddingSize]byte
 
 // fillTransportProbe samples one eligible path without consuming packet IDs or producing UDP traffic.
 func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane, preferred protocol.LaneID,
@@ -220,7 +220,7 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		if candidate.degraded || candidate.abandoning || candidate.registration.LaneID == preferred && !active {
 			continue
 		}
-		if active && saturatingAdd(candidate.probeBytes, protocol.ProbeFrameSize) > candidate.probeByteLimit {
+		if active && saturatingAdd(candidate.probeBytes, protocol.CapacityProbeFrameSize) > candidate.probeByteLimit {
 			continue
 		}
 		if !active && (now.Before(candidate.nextProbeAt) || !candidate.nextProbeAt.IsZero() && !refresh) {
@@ -231,8 +231,8 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 			continue
 		}
 		limit, single := candidate.probeAllowance(reserveBytes)
-		if retained > limit || protocol.ProbeFrameSize > limit-retained ||
-			!candidate.registration.Store.canAccept(protocol.ProbeFrameSize) {
+		if retained > limit || protocol.CapacityProbeFrameSize > limit-retained ||
+			!candidate.registration.Store.canAccept(protocol.CapacityProbeFrameSize) {
 			continue
 		}
 		if single && candidate.registration.Store.hasProbe() {
@@ -293,14 +293,14 @@ func (s *Scheduler) fillTransportProbe(lanes map[protocol.LaneID]*scheduledLane,
 		if reserveBytes > 0 && packets >= probe.registration.Store.limits.Packets-1 {
 			break
 		}
-		if bytes > limit || protocol.ProbeFrameSize > limit-bytes ||
-			saturatingAdd(probe.probeBytes, protocol.ProbeFrameSize) > byteBudget {
+		if bytes > limit || protocol.CapacityProbeFrameSize > limit-bytes ||
+			saturatingAdd(probe.probeBytes, protocol.CapacityProbeFrameSize) > byteBudget {
 			break
 		}
-		if err := probe.registration.Store.pushValidatedAt(transmission, protocol.ProbeFrameSize, headroom, now); err != nil {
+		if err := probe.registration.Store.pushValidatedAt(transmission, protocol.CapacityProbeFrameSize, headroom, now); err != nil {
 			break
 		}
-		probe.probeBytes += protocol.ProbeFrameSize
+		probe.probeBytes += protocol.CapacityProbeFrameSize
 		progressed = true
 		if single {
 			break
@@ -433,7 +433,7 @@ func (l *scheduledLane) probeAllowance(reserveBytes uint64) (uint64, bool) {
 
 // probeAllowanceForWindow adjusts the normal window for padding, pending traffic, and startup limits.
 func (l *scheduledLane) probeAllowanceForWindow(window, reserveBytes uint64) (uint64, bool) {
-	single := !l.rateObserved || window < minimumDeliveryWindow+2*protocol.ProbeFrameSize
+	single := !l.rateObserved || window < minimumDeliveryWindow+2*protocol.CapacityProbeFrameSize
 	// Reserve pending traffic against the normal window, independently of the startup padding cap.
 	if reserveBytes > 0 {
 		window -= min(window, reserveBytes)
