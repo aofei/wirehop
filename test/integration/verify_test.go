@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -671,6 +672,7 @@ func TestVerifyRecoveryCapacityChange(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			scenario := cmp.Or(tt.scenario, "native-capacity-change")
 			flow := directionalFlow(40)
 			for index := range 40 {
 				bytes := uint64(0)
@@ -681,21 +683,27 @@ func TestVerifyRecoveryCapacityChange(t *testing.T) {
 				}
 				flow.ServerOutput.Intervals[index].Sum.Bytes = bytes
 				flow.Intervals[index].Reverse.Bytes = bytes
-				if strings.HasSuffix(tt.scenario, "-reverse") {
+				if strings.HasSuffix(scenario, "-reverse") {
 					flow.Intervals[index].Sum = flow.Intervals[index].Reverse
 				}
 			}
 			if tt.mutate != nil {
 				tt.mutate(&flow)
 			}
-			attachReceiverCounters(&flow, tt.scenario)
-			_, err := verifyRecovery(tt.scenario, flow)
+			attachReceiverCounters(&flow, scenario)
+			measurements, err := verifyRecovery(scenario, flow)
+			// An earlier window can report the expected threshold failure for the wrong reason.
+			for _, m := range measurements {
+				if m.Phase == "recovered" && (m.Start != 35 || m.End != 40) {
+					t.Fatalf("verifyRecovery(%q) measured [%g, %g), want [35, 40)", scenario, m.Start, m.End)
+				}
+			}
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("verifyCapacityChange(%q) = %v, want error containing %q", tt.scenario, err, tt.wantErr)
+				t.Fatalf("verifyRecovery(%q) = %v, want error containing %q", scenario, err, tt.wantErr)
 			}
 		})
 	}
