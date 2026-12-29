@@ -65,7 +65,7 @@ func TestVerifyRecoveryOrigins(t *testing.T) {
 				}
 			}
 			attachReceiverCounters(&flow, scenario)
-			measurements, err := verifyRecovery(scenario, flow, 20, 0)
+			measurements, err := verifyRecovery(scenario, flow)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("verifyRecovery() = %+v, %v, want %q", measurements, err, tt.wantErr)
@@ -128,7 +128,7 @@ func TestVerifyRTTStepOrigins(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
 			writeRTTStepEvidence(t, directory)
-			flow := rttStepDirectionalFlow()
+			flow := directionalFlow(60)
 			flow.ServerOutput.Started += float64(tt.offset)
 			flow.ServerOutput.Intervals = nil
 			for index := range 60 - tt.offset {
@@ -178,7 +178,7 @@ func TestVerifyRecoveryOriginTimestamp(t *testing.T) {
 	flow := originFlow(-3, 20)
 	flow.Started = 0
 	attachReceiverCounters(&flow, "tcp-asymmetric-stall")
-	if _, err := verifyRecovery("tcp-asymmetric-stall", flow, 20, 0); err == nil {
+	if _, err := verifyRecovery("tcp-asymmetric-stall", flow); err == nil {
 		t.Fatal("accepted receiver data without a common origin")
 	}
 }
@@ -188,13 +188,13 @@ func TestVerifyRecoveryOriginRounding(t *testing.T) {
 	flow.ServerOutput.Started += 0.00002
 	flow.ServerOutput.Intervals[len(flow.ServerOutput.Intervals)-1].Sum.End -= 0.00002
 	attachReceiverCounters(&flow, "tcp-asymmetric-stall")
-	measurements, err := verifyRecovery("tcp-asymmetric-stall", flow, 20, 0)
+	measurements, err := verifyRecovery("tcp-asymmetric-stall", flow)
 	if err != nil || math.Abs(measurements[0].Covered-4) > 1e-12 || math.Abs(measurements[1].Covered-5) > 1e-12 {
 		t.Fatalf("small initialization skew invalidated measured coverage: %+v, %v", measurements, err)
 	}
 	// Complete reporting intervals cannot replace missing counter evidence.
 	flow.ServerOutput.Receiver = nil
-	if _, err := verifyRecovery("tcp-asymmetric-stall", flow, 20, 0); err == nil {
+	if _, err := verifyRecovery("tcp-asymmetric-stall", flow); err == nil {
 		t.Fatal("accepted reporting intervals without receiver counter evidence")
 	}
 }

@@ -5,6 +5,11 @@ They require Docker with a Linux kernel supporting WireGuard, plus Go for the re
 `NET_ADMIN` inside a disposable internal Docker network. Host interfaces, routes, WireGuard configuration, and sysctls
 are not changed. The scripts remove their containers and network on exit and retain the result directory for review.
 
+Both endpoint containers reserve ports 51820 through 51823 with `net.ipv4.ip_local_reserved_ports` at creation. This
+keeps automatic allocation, including Docker's embedded DNS sockets, from taking the WireGuard, local relay, or carrier
+ports. It also prevents ephemeral source ports from matching the traffic filter for the other carrier. The setting
+applies only to the endpoint network namespaces.
+
 Result files are readable by the host verifier and artifact uploader even when containers run as root. Private keys stay
 under the container's temporary directory with restricted permissions.
 
@@ -108,15 +113,13 @@ control for TCP recovery, byte-accounting granularity, and iperf3 result exchang
 
 ### Asymmetric paths and capacity changes
 
-The client container reserves ports 51822 and 51823 with `net.ipv4.ip_local_reserved_ports`. This keeps ephemeral source
-ports from matching the traffic filter for the other carrier. The setting applies only to the client network namespace.
-
 The `tcp-asymmetric` case uses distinct TCP path groups with 5 ms one-way delay at 100 Mbit/s and 150 ms one-way delay
-at 20 Mbit/s. `tcp-asymmetric-stall` additionally interrupts only the faster path for four seconds. Its `-reverse` and
-`-bidir` variants exercise the opposite direction and simultaneous bidirectional traffic. Each exercised direction must
-recover at least 25 percent of its measured pre-fault throughput during the final five seconds. These cases check
-completed delivery and substantial recovery with unequal paths. They do not guarantee uninterrupted inner TCP progress
-during a carrier stall.
+at 20 Mbit/s. `tcp-asymmetric-stall` interrupts client egress on the faster path from second 5 to second 9. Its
+`-reverse` and `-bidir` variants exercise the opposite direction and simultaneous bidirectional traffic. Queue snapshots
+must show both configured paths before and after the stall and traffic on both paths at each endpoint. During the stall,
+the client's fast path must show 100 percent loss and an increasing drop counter, with unchanged shaping on the slow
+path. During the final five seconds of the 20-second flow, each receiver must deliver at least 25 percent of its
+throughput over the first four seconds. These checks allow interruptions during the stall.
 
 The `tcp-multipath-capacity-change` case offers 20 Mbit/s with 16 KiB application writes. Both endpoint links have a 1
 Gbit/s ceiling, drop to 32 kbit/s five seconds into the flow, and return to 1 Gbit/s seven seconds later. The TBF and
@@ -146,11 +149,32 @@ controls help distinguish inner TCP recovery limits from relay-specific regressi
 
 The `native-rtt-step`, `tcp-rtt-step`, and `tcp-multipath-rtt-step` cases keep a 20 Mbit/s bottleneck throughout a
 60-second transfer. Both endpoint delays rise from 5 to 600 milliseconds after ten seconds and return to 5 milliseconds
-thirty seconds later. The multipath case uses two lanes in one path group. Their `-reverse` and `-bidir` variants
-exercise the reverse direction and simultaneous bidirectional traffic. Receiver counter data in each direction must show
-at least 5 Mbit/s before the change and retain at least 25 percent of its own baseline during the settled high-delay and
-restored phases. Both endpoints record the actual change times. Every phase must exercise the configured queue without
-drops, and the carrier connections must remain unchanged. Sender-side buffered bytes do not satisfy the delivery checks.
+thirty seconds later. The multipath case uses two lanes in one path group. The `-reverse` and `-bidir` variants exercise
+the reverse direction and simultaneous bidirectional traffic. Every phase must exercise the configured queue without
+drops, and the carrier connections must remain unchanged.
+
+Each receiver must deliver at least 5 Mbit/s during the baseline and at least 25 percent of its own baseline in each
+subsequent window. The nominal windows in seconds are [2, 8), [28, 38), and [50, 58). Both endpoints record their actual
+change times. The baseline ends two seconds before the first increase. The high-delay window starts 18 seconds after the
+later increase and ends two seconds before the first restoration. The restored window starts ten seconds after the later
+restoration and ends at second 58.
+
+### Paced controls
+
+To compare recovery at a lower offered rate, select one or more paced controls by name. The default matrix and CI omit
+these cases.
+
+```sh
+sh test/integration/run.sh /tmp/wirehop-linux /tmp/wirehop-paced-results \
+  native-rtt-step-paced-bidir tcp-rtt-step-paced-bidir tcp-multipath-rtt-step-paced-bidir \
+  tcp-asymmetric-stall-paced-bidir
+```
+
+The controls use the same TCP streams, 128 KiB application blocks, faults, and recovery windows as their unconstrained
+bidirectional counterparts. RTT controls target 10 Mbit/s per direction on the 20 Mbit/s link. The asymmetric control
+targets 40 Mbit/s per direction, above the slower path's capacity and below the faster path's capacity. It requires a
+baseline of at least 20 Mbit/s in each direction. Receivers can exceed these sender targets in individual windows as a
+stream catches up after an interruption. Each selected case must pass independently.
 
 ## Measurement timing
 
@@ -230,26 +254,31 @@ cancellation cannot split TCP counter bookkeeping. The verifier requires the eve
 local receiver's final total to agree. For bidirectional results the summary's `sender` flag identifies the local
 receiver. The ordinary client `sum_received` can describe its peer and must not substitute for the reverse receiver.
 Origin comparisons allow one serialized microsecond of timestamp rounding. Ratio comparisons allow normalized float64
-roundoff of `1e-12`. Recovery uses the final five seconds of the prescribed flow with a four-second baseline. RTT-step
-windows follow observed changes and use a 60-second deadline. The 25 percent threshold detects substantial recovery and
-is not a statistical calibration of GitHub-hosted runner performance.
+roundoff of `1e-12`. Every recovery window is evaluated independently. A later recovery cannot compensate for an earlier
+miss. The 25 percent threshold detects substantial recovery and is not a statistical calibration of GitHub-hosted runner
+performance.
 
 ## Verification and results
 
 Each verified case writes `verification.json` and prints every measured direction and phase, including failures. The
 report contains window boundaries, covered time, receiver byte and bitrate bounds, baseline fraction bounds when
-defined, and status. Independent throughput and carrier assertions are all reported. The runner retains container exit
-codes and continues through the remaining cases and repetitions after a completed case fails verification.
+defined, and status. `no-progress` identifies a window with no possible delivery, while `below-threshold` records an
+insufficient positive upper bound. Independent throughput and carrier assertions are all reported. The runner retains
+container exit codes and continues through the remaining cases and repetitions after a completed case fails
+verification.
 
 Invalid baselines invalidate subsequent recovery comparisons. Fault timing checks also reject reversed events and
 incorrect fault durations. Reverse-only checks still require a completed server result. Malformed client JSON does not
 hide independent carrier assertions. The collector rejects missing event payloads and preserves subprocess failures even
 when the producer emitted an otherwise complete result.
 
-The verifier checks the client's `start.test_start` against the prescribed protocol, direction, stream count, block
-size, duration, and rate settings. Each direction must deliver data to the receiver. The sender and receiver durations
-must each reach the requested duration with a one-second completion allowance. The summary derives goodput from receiver
-bytes and elapsed time.
+The verifier checks `start.test_start` in the client result and every required server result against the prescribed
+protocol, direction, stream count, block size, duration, and rate settings. Each direction must have positive byte
+counts at both endpoints. The sender and receiver durations must each reach the requested duration with a one-second
+completion allowance. For each required server result, the verifier checks the server's own receive duration for forward
+traffic and send duration for reverse traffic. Each local byte count must be positive and match the same server counter
+reported to the client. Data in flight can make the two endpoints' counts differ. The summary derives goodput from
+receiver bytes and elapsed time.
 
 Ordinary single-lane cases check the client's TCP active-open count to detect unexpected reconnect attempts. Server
 passive-open counts can include discarded child sockets during concurrent handshake processing and are retained only as
@@ -284,10 +313,6 @@ Diagnostics and cleanup use those IDs. A name collision preserves the existing r
 before an endpoint starts. The runner reports removal failures and continues cleaning up the remaining resources. A
 cleanup failure makes an otherwise successful run fail and preserves any earlier nonzero exit status.
 
-Periodic observations retain UDP socket queue occupancy and per-socket drops alongside namespace UDP counters. Read
-these timestamped snapshots with calibration and fault events when attributing receive-buffer loss. Final namespace
-totals alone do not identify the affected socket or the time of a drop.
-
 Fault cases with separate server results keep the client's relay running for up to ten seconds after its producer exits.
 The server can still need the relay for final control messages and TCP acknowledgments. A missing completion marker or
 failed server producer fails the case. This collection allowance does not extend the traffic duration or the receiver
@@ -306,6 +331,11 @@ run and commit, executable build metadata, runner image version, Docker engine r
 image identity. Observations consume CPU and must be enabled consistently when comparing binaries. In cases that require
 stable carriers, an identity change fails verification. Diagnosing the cause requires socket, queue, and timing
 evidence. Short transient reconnects can fall inside the product's initial quiet logging period.
+
+Periodic observations retain UDP socket queue occupancy and per-socket drops alongside namespace UDP counters. The
+`TcpExt` rows from `/proc/net/netstat` also show when TCP timeouts, timestamp rejections, and reordering counters
+increase. Compare changes between snapshots with fault times, relay events, and individual TCP socket samples. Namespace
+counters include both carrier and inner connections and cannot identify the affected socket on their own.
 
 For packet attribution, keep captures at both endpoints through both producers' completion and retain capture counters
 and wall-to-monotonic clock brackets.

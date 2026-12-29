@@ -612,7 +612,7 @@ func (s *Scheduler) Run(ctx context.Context) (result error) {
 			case <-s.measurementChanged:
 				s.updateMeasurementDrain(lanes, hasPending || hasPreempted)
 			case <-check:
-				s.checkAbandonment(lanes, &preferred, s.ingress.Now())
+				s.maintainLanes(ctx, lanes, &preferred, hasPending || hasPreempted)
 			case <-expiryReady:
 				s.ingress.Expire()
 				expiryAt = time.Time{}
@@ -630,11 +630,26 @@ func (s *Scheduler) Run(ctx context.Context) (result error) {
 			s.updateMeasurementDrain(lanes, hasPending || hasPreempted)
 		case <-s.ingress.Ready():
 		case <-check:
-			s.checkAbandonment(lanes, &preferred, s.ingress.Now())
+			s.maintainLanes(ctx, lanes, &preferred, hasPending || hasPreempted)
 		case <-expiryReady:
 			s.ingress.Expire()
 			expiryAt = time.Time{}
 		}
+	}
+}
+
+// maintainLanes applies feedback already queued when a maintenance tick wins the select. Closing a generation
+// first could discard a healthy carrier. The scheduler is the only reader, so the initial queue length bounds
+// the work even if new events keep arriving.
+func (s *Scheduler) maintainLanes(ctx context.Context, lanes map[protocol.LaneID]*scheduledLane,
+	preferred *protocol.LaneID, unassigned bool) {
+	for pending := len(s.events); ctx.Err() == nil; pending-- {
+		now := s.ingress.Now()
+		if pending == 0 {
+			s.checkAbandonment(lanes, preferred, now)
+			return
+		}
+		s.applyEvent(lanes, preferred, <-s.events, now, unassigned)
 	}
 }
 
@@ -1300,10 +1315,7 @@ func (l *scheduledLane) updateDeliveryRate(sample deliverySample, receiveMicros 
 	l.rateHistory[l.rateHistoryNext] = rateObservation{rate: rate, receivedMicros: receiveMicros}
 	l.rateHistoryNext = (l.rateHistoryNext + 1) % len(l.rateHistory)
 	l.rateHistoryCount = min(l.rateHistoryCount+1, len(l.rateHistory))
-	rtt := l.minimumRTTMicros
-	if rtt == 0 {
-		rtt = l.rttMicros
-	}
+	rtt := l.unloadedRTTMicros()
 	lifetime := uint64(math.MaxUint64)
 	if rtt <= math.MaxUint64/4 {
 		lifetime = max(uint64(time.Second/time.Microsecond), rtt*4)

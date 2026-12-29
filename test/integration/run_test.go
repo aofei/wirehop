@@ -164,6 +164,10 @@ exit 0
 case "$1:$2" in
   network:create) printf 'fixture-network\n' ;;
   run:*)
+    case " $* " in
+      *" --sysctl net.ipv4.ip_local_reserved_ports=51820-51823 "*) ;;
+      *) echo "missing endpoint port reservation" >&2; exit 38 ;;
+    esac
     previous=
     for argument in "$@"; do
       if [ "$previous" = --cidfile ]; then printf 'fixture-container\n' > "$argument"; fi

@@ -29,9 +29,7 @@ func TestVerifyScenarioOrdinaryReceiverProgress(t *testing.T) {
 			}{{name: "Delivered"}, {name: "BufferedSender", stalled: true}} {
 				t.Run(delivery.name, func(t *testing.T) {
 					directory := t.TempDir()
-					flow := rttStepDirectionalFlow()
-					flow.Intervals = flow.Intervals[:tt.duration]
-					flow.ServerOutput.Intervals = flow.ServerOutput.Intervals[:tt.duration]
+					flow := directionalFlow(tt.duration)
 					flow.End.Received.Bytes = 20_000_000
 					flow.ServerOutput.End.Received.Bytes = 20_000_000
 					if delivery.stalled {
@@ -94,9 +92,7 @@ func TestVerifyProgress(t *testing.T) {
 		{name: "ReverseStalled", scenario: "tcp-stall-bidir", wantStatus: "no-progress", mutate: func(flow *flowResult) { flow.Intervals[19].Reverse.Bytes = 0 }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			flow := rttStepDirectionalFlow()
-			flow.Intervals = flow.Intervals[:20]
-			flow.ServerOutput.Intervals = flow.ServerOutput.Intervals[:20]
+			flow := directionalFlow(20)
 			if tt.mutate != nil {
 				tt.mutate(&flow)
 			}

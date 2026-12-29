@@ -36,6 +36,30 @@ func TestVerifyRekey(t *testing.T) {
 	}
 }
 
+func TestScenarioWorkloadPacing(t *testing.T) {
+	for _, tt := range []struct {
+		name, scenario string
+		duration       int
+		bitrate        uint64
+	}{
+		{name: "Native", scenario: "native-rtt-step", duration: 60, bitrate: 10e6},
+		{name: "SingleLane", scenario: "tcp-rtt-step", duration: 60, bitrate: 10e6},
+		{name: "SameGroup", scenario: "tcp-multipath-rtt-step", duration: 60, bitrate: 10e6},
+		{name: "Asymmetric", scenario: "tcp-asymmetric-stall", duration: 20, bitrate: 40e6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			want := flowWorkload{Protocol: "TCP", Streams: 1, BlockSize: 128 * 1024, Duration: tt.duration, Bidir: 1}
+			if got := scenarioWorkload(tt.scenario + "-bidir"); got != want {
+				t.Fatalf("unconstrained workload = %+v, want %+v", got, want)
+			}
+			want.Bitrate = tt.bitrate
+			if got := scenarioWorkload(tt.scenario + "-paced-bidir"); got != want {
+				t.Fatalf("paced workload = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestVerifyResultWorkload(t *testing.T) {
 	for _, tt := range []struct {
 		name, old, replacement, want string
@@ -49,6 +73,13 @@ func TestVerifyResultWorkload(t *testing.T) {
 		{name: "WrongBlockSize", old: `"blksize":1200`, replacement: `"blksize":128`, want: "workload"},
 		{name: "ShortSender", old: `"seconds":20`, replacement: `"seconds":1`, want: "duration"},
 		{name: "ShortReceiver", old: `"seconds":21`, replacement: `"seconds":1`, want: "duration"},
+		{name: "ProducerError", old: `"end":`, replacement: `"error":"interrupted","end":`, want: "flow.json: interrupted"},
+		{
+			name:        "NoDelivery",
+			old:         `"bytes":49800000`,
+			replacement: `"bytes":0`,
+			want:        "forward receiver reported 0 bytes in 21.000000s (49998000 sent)",
+		},
 		{name: "ScheduledThreshold", old: `"bytes":49800000`, replacement: `"bytes":47500000`},
 		{name: "BelowScheduledThreshold", old: `"bytes":49800000`, replacement: `"bytes":47499999`, want: "UDP delivery"},
 		{name: "SentThreshold", old: `"bytes":49998000`, replacement: `"bytes":52421052`},
@@ -85,22 +116,43 @@ func TestVerifyResultWorkload(t *testing.T) {
 }
 
 func TestVerifyResult(t *testing.T) {
+	const paced = "tcp-multipath-rtt-step-paced-bidir"
 	for _, tt := range []struct {
-		name, scenario string
-		replace        map[string]string
-		remove         string
-		missingEnd     bool
-		want           []string
+		name, scenario         string
+		clientRate, serverRate uint64
+		replace                map[string]string
+		remove                 string
+		missingEnd             bool
+		want                   []string
 	}{
 		{name: "Complete"},
+		{name: "PacedControl", scenario: paced, clientRate: 10e6, serverRate: 10e6},
+		{name: "UnpacedClient", scenario: paced, serverRate: 10e6, want: []string{"flow.json: workload"}},
+		{name: "UnpacedServer", scenario: paced, clientRate: 10e6, want: []string{"server-flow.json: workload"}},
+		{name: "MissingForwardSend", want: []string{"flow.json: no bytes sent"}},
+		{name: "MissingClientReverseSend", want: []string{"flow.json: no bytes sent", "reverse send byte count"}},
+		{name: "NoReverseDelivery", want: []string{"reverse receiver reported 0 bytes in 60.000000s (62000000 sent)"}},
+		{name: "MissingReverseSend", want: []string{"server-flow.json: incomplete reverse send"}},
+		{name: "ShortServerReceive", want: []string{"server-flow.json: incomplete forward receive"}},
+		{name: "ShortServerSend", want: []string{"server-flow.json: incomplete reverse send"}},
+		{name: "DifferentReceiveCount", want: []string{"forward receive byte count"}},
+		{name: "DifferentSendCount", want: []string{"reverse send byte count"}},
 		{name: "ShortReverseSender", want: []string{"transfer duration"}},
 		{name: "ShortReverseReceiver", want: []string{"transfer duration"}},
 		{name: "ClientExit", replace: map[string]string{"client-exit.txt": "7"}, want: []string{"client-exit.txt records process exit 7"}},
 		{name: "ServerExit", replace: map[string]string{"server-flow-exit.txt": "7"}, want: []string{"server-flow-exit.txt records process exit 7"}},
 		{name: "MissingClientExit", remove: "client-exit.txt", want: []string{"client-exit.txt"}},
 		{name: "MissingServer", remove: "server-flow.json", want: []string{"server-flow.json", "forward direction"}},
-		{name: "IncompleteServer", replace: map[string]string{"server-flow.json": `{"started_boottime":1700000000,"start":{"started_boottime":1700000000}}`}, want: []string{"server-flow.json: transfer did not complete"}},
-		{name: "IntervalsWithoutServerCompletion", missingEnd: true, want: []string{"server-flow.json: transfer did not complete"}},
+		{
+			name:    "IncompleteServer",
+			replace: map[string]string{"server-flow.json": `{"started_boottime":1700000000,"start":{"started_boottime":1700000000}}`},
+			want:    []string{"server-flow.json: incomplete forward receive", "server-flow.json: incomplete reverse send"},
+		},
+		{
+			name:       "IntervalsWithoutServerCompletion",
+			missingEnd: true,
+			want:       []string{"server-flow.json: incomplete forward receive", "server-flow.json: incomplete reverse send"},
+		},
 		{
 			name: "MalformedClientAndChurn",
 			replace: map[string]string{
@@ -119,6 +171,11 @@ func TestVerifyResult(t *testing.T) {
 		},
 		{name: "HarnessFailure", replace: map[string]string{"harness-error.txt": "server observations did not complete"}, want: []string{"test harness: server observations"}},
 		{name: "Reverse", scenario: "tcp-multipath-rtt-step-reverse"},
+		{
+			name:     "ReverseOnlyNoDelivery",
+			scenario: "tcp-multipath-rtt-step-reverse",
+			want:     []string{"reverse receiver reported 0 bytes in 60.000000s (62000000 sent)"},
+		},
 		{name: "ReverseMissingServer", scenario: "tcp-multipath-rtt-step-reverse", remove: "server-flow.json", want: []string{"server-flow.json"}},
 		{
 			name:     "ReverseServerError",
@@ -132,9 +189,9 @@ func TestVerifyResult(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
 			writeRTTStepEvidence(t, directory)
-			flow := rttStepDirectionalFlow()
+			flow := directionalFlow(60)
 			flow.End.Received.Bytes, flow.End.ReverseReceived.Bytes = 60_000_000, 60_000_000
-			flow.ServerOutput.End.Received.Bytes, flow.ServerOutput.End.Sent.Bytes = 60_000_000, 60_000_000
+			flow.End.Sent.Bytes, flow.End.ReverseSent.Bytes = 61_000_000, 62_000_000
 			scenario := tt.scenario
 			if scenario == "" {
 				scenario = "tcp-multipath-rtt-step-bidir"
@@ -145,19 +202,41 @@ func TestVerifyResult(t *testing.T) {
 				BlockSize: 128 * 1024,
 				Duration:  60,
 				Bidir:     1,
+				Bitrate:   tt.clientRate,
 			}
 			flow.End.Sent.Seconds, flow.End.Received.Seconds = 60, 60
 			flow.End.ReverseSent.Seconds, flow.End.ReverseReceived.Seconds = 60, 60
-			if tt.name == "ShortReverseSender" {
+			flow.ServerOutput.End.Received = flow.End.Received
+			flow.ServerOutput.End.ReverseSent = flow.End.ReverseSent
+			switch tt.name {
+			case "MissingForwardSend":
+				flow.End.Sent.Bytes = 0
+			case "MissingClientReverseSend":
+				flow.End.ReverseSent.Bytes = 0
+			case "NoReverseDelivery":
+				flow.End.ReverseReceived.Bytes = 0
+			case "ReverseOnlyNoDelivery":
+				flow.End.Received.Bytes = 0
+			case "ShortReverseSender":
 				flow.End.ReverseSent.Seconds = 20
-			}
-			if tt.name == "ShortReverseReceiver" {
+			case "ShortReverseReceiver":
 				flow.End.ReverseReceived.Seconds = 20
+			case "MissingReverseSend":
+				flow.ServerOutput.End.ReverseSent.Bytes = 0
+			case "ShortServerReceive":
+				flow.ServerOutput.End.Received.Seconds = 20
+			case "ShortServerSend":
+				flow.ServerOutput.End.ReverseSent.Seconds = 20
+			case "DifferentReceiveCount":
+				flow.End.Received.Bytes--
+			case "DifferentSendCount":
+				flow.End.ReverseSent.Bytes--
 			}
 			after := "TcpActiveOpens 6\n"
 			if strings.HasSuffix(scenario, "-reverse") {
 				flow.Start.Workload.Bidir, flow.Start.Workload.Reverse = 0, 1
-				flow.End.ReverseSent.Seconds, flow.End.ReverseReceived.Seconds = 0, 0
+				flow.End.Sent, flow.End.ReverseSent = flow.End.ReverseSent, flowSummary{}
+				flow.End.ReverseReceived = flowSummary{}
 				for index := range flow.Intervals {
 					flow.Intervals[index].Sum = flow.Intervals[index].Reverse
 					flow.Intervals[index].Reverse = flowInterval{}
@@ -165,8 +244,11 @@ func TestVerifyResult(t *testing.T) {
 					flow.ServerOutput.Intervals[index].Reverse = flowInterval{}
 				}
 				flow.ServerOutput.End.Received.Bytes = 0
+				flow.ServerOutput.End.Sent, flow.ServerOutput.End.ReverseSent = flow.ServerOutput.End.ReverseSent, flowSummary{}
 				after = "TcpActiveOpens 5\n"
 			}
+			flow.ServerOutput.Start.Workload = flow.Start.Workload
+			flow.ServerOutput.Start.Workload.Bitrate = tt.serverRate
 			attachReceiverCounters(&flow, scenario)
 			for _, direction := range receiverDirections(scenario, &flow) {
 				role := "server"
@@ -183,8 +265,7 @@ func TestVerifyResult(t *testing.T) {
 				writeReceiverTrace(t, directory, role, receiver.Receiver)
 			}
 			if tt.missingEnd {
-				flow.ServerOutput.End.Received.Bytes = 0
-				flow.ServerOutput.End.Sent.Bytes = 0
+				flow.ServerOutput.End.Received.Bytes, flow.ServerOutput.End.ReverseSent.Bytes = 0, 0
 			}
 			for name, result := range map[string]*flowResult{"flow.json": &flow, "server-flow.json": flow.ServerOutput} {
 				data, err := json.Marshal(result)

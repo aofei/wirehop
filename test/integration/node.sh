@@ -277,7 +277,9 @@ case "$scenario" in
       "$flow_tool" wait /results/client-flow-start.txt 5
       tc qdisc replace dev eth0 parent 1:1 handle 10: netem loss 100%
       "$flow_tool" now > /results/path-dropped.txt
+      tc -s qdisc show dev eth0 > /results/client-qdisc-stalled.txt
       "$flow_tool" wait /results/path-dropped.txt 4
+      tc -s qdisc show dev eth0 > /results/client-qdisc-before-recovery.txt
       tc qdisc replace dev eth0 parent 1:1 handle 10: netem delay 5ms rate 100mbit limit 1000
       "$flow_tool" now > /results/path-recovered.txt
     ) &
@@ -331,6 +333,8 @@ esac
 case "$scenario" in
   *-udp) set -- -u -b 20M -l 1200 ;;
   *-capacity-change*) set -- "$@" -b 20M -l 16K ;;
+  *-rtt-step-paced-bidir) set -- "$@" -b 10M ;;
+  tcp-asymmetric-stall-paced-bidir) set -- "$@" -b 40M ;;
   *-slow32|*-slow64|*-slow128) set -- "$@" -l 16K ;;
 esac
 if [ -n "$interval" ]; then set -- "$@" -i "$interval"; fi

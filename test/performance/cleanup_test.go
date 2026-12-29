@@ -204,6 +204,14 @@ case "$1:$2" in
       previous=$argument
     done
     case "$name" in
+      *-server|*-client)
+        case " $* " in
+          *" --sysctl net.ipv4.ip_local_reserved_ports=51820-51823 "*) ;;
+          *) echo "$name omitted the endpoint port reservation" >&2; exit 38 ;;
+        esac
+        ;;
+    esac
+    case "$name" in
       *-router) id=$WIREHOP_MOCK_ROUTER ;;
       *-server)
         if [ "$WIREHOP_MOCK_FAILURE_STAGE" = ServerCollision ]; then exit 37; fi
@@ -211,10 +219,6 @@ case "$1:$2" in
         touch "$results/ready"
         ;;
       *-client)
-        case " $* " in
-          *" --sysctl net.ipv4.ip_local_reserved_ports=51822,51823 "*) ;;
-          *) echo "client omitted the carrier port reservation" >&2; exit 38 ;;
-        esac
         if [ "$WIREHOP_MOCK_FAILURE_STAGE" = DiagnosticWriteFailure ]; then
           mkdir "$results/client-container.json" "$results/client-failure-container.json"
           exit 37

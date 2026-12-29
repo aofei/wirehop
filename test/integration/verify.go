@@ -122,13 +122,22 @@ type throughputMeasurement struct {
 // throughputRoundoff permits float64 roundoff at exact throughput-ratio boundaries.
 const throughputRoundoff = 1e-12
 
-// rttStepQdiscPattern extracts the configured root netem and its cumulative traffic and drop counters.
-var rttStepQdiscPattern = regexp.MustCompile(`(?m)^qdisc netem 10: root ([^\n]*)\n Sent ([0-9]+) bytes [0-9]+ pkt \(dropped ([0-9]+),`)
+// qdiscStatsPattern captures settings, sent bytes, and cumulative packet drops after a queue's identity.
+const qdiscStatsPattern = ` ([^\n]*)\n Sent ([0-9]+) bytes [0-9]+ pkt \(dropped ([0-9]+),`
+
+// rttStepQdiscPattern matches the root netem used for RTT changes.
+var rttStepQdiscPattern = regexp.MustCompile(`(?m)^qdisc netem 10: root` + qdiscStatsPattern)
+
+// firstChildQdiscPattern matches the fast path or the netem below the capacity test's rate limiter.
+var firstChildQdiscPattern = regexp.MustCompile(`(?m)^qdisc netem 10: parent 1:1` + qdiscStatsPattern)
+
+// secondChildQdiscPattern matches the slow path of the asymmetric tests.
+var secondChildQdiscPattern = regexp.MustCompile(`(?m)^qdisc netem 20: parent 1:2` + qdiscStatsPattern)
 
 // capacityChangeQdiscPatterns extract the root TBF and child netem configuration and cumulative counters.
 var capacityChangeQdiscPatterns = [2]*regexp.Regexp{
-	regexp.MustCompile(`(?m)^qdisc tbf 1: root ([^\n]*)\n Sent ([0-9]+) bytes [0-9]+ pkt \(dropped ([0-9]+),`),
-	regexp.MustCompile(`(?m)^qdisc netem 10: parent 1:1 ([^\n]*)\n Sent ([0-9]+) bytes [0-9]+ pkt \(dropped ([0-9]+),`),
+	regexp.MustCompile(`(?m)^qdisc tbf 1: root` + qdiscStatsPattern),
+	firstChildQdiscPattern,
 }
 
 // main validates every requested scenario and exits unsuccessfully if any transfer failed or made no progress.
@@ -189,6 +198,9 @@ func main() {
 // verifyResult loads endpoint evidence and process results without hiding independent carrier failures.
 func verifyResult(directory, scenario string) (flowResult, []throughputMeasurement, error) {
 	flow, readError := loadFlow(filepath.Join(directory, "flow.json"))
+	want := scenarioWorkload(scenario)
+	// Allow one second for completion timing, as in the routed comparison.
+	minimum := float64(want.Duration - 1)
 	monitored := strings.Contains(scenario, "-rtt-step") || strings.Contains(scenario, "-capacity-change") ||
 		strings.HasPrefix(scenario, "tcp-asymmetric-stall") || hasPathFault(scenario)
 	failures := []error{readError}
@@ -200,12 +212,29 @@ func verifyResult(directory, scenario string) (flowResult, []throughputMeasureme
 			if !validTimestamp(server.Started) {
 				failures = append(failures, fmt.Errorf("server-flow.json: missing valid data-start timestamp"))
 			}
-			bytes := server.End.Received.Bytes
-			if strings.HasSuffix(scenario, "-reverse") {
-				bytes = server.End.Sent.Bytes
+			if server.Error != "" {
+				failures = append(failures, fmt.Errorf("server-flow.json: %s", server.Error))
+			} else if server.Start.Workload != want {
+				failures = append(failures, fmt.Errorf("server-flow.json: workload %+v, want %+v", server.Start.Workload, want))
 			}
-			if server.Error != "" || bytes == 0 {
-				failures = append(failures, fmt.Errorf("server-flow.json: transfer did not complete with data: %s", server.Error))
+			// The client repeats the server's counters after result exchange. Compare the same endpoint's
+			// totals, since data still in flight can make sender and receiver counts differ.
+			checkServerCounter := func(operation string, local, reported flowSummary) {
+				if local.Bytes == 0 || local.Seconds < minimum {
+					failures = append(failures, fmt.Errorf("server-flow.json: incomplete %s, %d bytes in %.6fs (minimum %.0fs)",
+						operation, local.Bytes, local.Seconds, minimum))
+				} else if readError == nil && flow.Error == "" && server.Error == "" && local.Bytes != reported.Bytes {
+					failures = append(failures, fmt.Errorf("server-flow.json: %s byte count %d differs from %d in flow.json",
+						operation, local.Bytes, reported.Bytes))
+				}
+			}
+			if want.Reverse == 0 {
+				checkServerCounter("forward receive", server.End.Received, flow.End.Received)
+			} else {
+				checkServerCounter("reverse send", server.End.Sent, flow.End.Sent)
+			}
+			if want.Bidir != 0 {
+				checkServerCounter("reverse send", server.End.ReverseSent, flow.End.ReverseSent)
 			}
 		}
 		for _, direction := range receiverDirections(scenario, &flow) {
@@ -223,12 +252,12 @@ func verifyResult(directory, scenario string) (flowResult, []throughputMeasureme
 	var measurements []throughputMeasurement
 	if readError == nil {
 		if flow.Error == "" {
-			want := scenarioWorkload(scenario)
 			if flow.Start.Workload != want {
 				failures = append(failures, fmt.Errorf("flow.json: workload %+v, want %+v", flow.Start.Workload, want))
 			}
-			// Allow one second for completion timing, as in the routed comparison.
-			minimum := float64(want.Duration - 1)
+			if flow.End.Sent.Bytes == 0 || want.Bidir != 0 && flow.End.ReverseSent.Bytes == 0 {
+				failures = append(failures, fmt.Errorf("flow.json: no bytes sent in a requested direction"))
+			}
 			if flow.End.Sent.Seconds < minimum || flow.End.Received.Seconds < minimum ||
 				want.Bidir != 0 && (flow.End.ReverseSent.Seconds < minimum || flow.End.ReverseReceived.Seconds < minimum) {
 				failures = append(failures, fmt.Errorf("flow.json: incomplete transfer duration, require at least %.0f seconds", minimum))
@@ -308,6 +337,11 @@ func scenarioWorkload(scenario string) flowWorkload {
 		workload.Duration, workload.BlockSize, workload.Bitrate = 40, 16*1024, 20e6
 	case strings.Contains(scenario, "-rtt-step"):
 		workload.Duration = 60
+		if strings.HasSuffix(scenario, "-paced-bidir") {
+			workload.Bitrate = 10e6
+		}
+	case scenario == "tcp-asymmetric-stall-paced-bidir":
+		workload.Bitrate = 40e6
 	case strings.HasSuffix(scenario, "-udp"):
 		workload.Protocol, workload.BlockSize, workload.Bitrate = "UDP", 1200, 20e6
 	case strings.Contains(scenario, "-slow"):
@@ -325,11 +359,23 @@ func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMe
 	if !validTimestamp(flow.Started) {
 		failures = append(failures, fmt.Errorf("missing valid client data-start timestamp"))
 	}
-	if flow.Error != "" || flow.End.Received.Bytes == 0 {
-		failures = append(failures, fmt.Errorf("transfer did not complete with data: %s", flow.Error))
-	}
-	if strings.HasSuffix(scenario, "-bidir") && flow.End.ReverseReceived.Bytes == 0 {
-		failures = append(failures, fmt.Errorf("reverse TCP flow made no progress"))
+	if flow.Error != "" {
+		failures = append(failures, fmt.Errorf("flow.json: %s", flow.Error))
+	} else {
+		checkDelivery := func(direction string, sent, received flowSummary) {
+			if received.Bytes == 0 {
+				failures = append(failures, fmt.Errorf("flow.json: %s receiver reported 0 bytes in %.6fs (%d sent)",
+					direction, received.Seconds, sent.Bytes))
+			}
+		}
+		if workload.Reverse != 0 {
+			checkDelivery("reverse", flow.End.Sent, flow.End.Received)
+		} else {
+			checkDelivery("forward", flow.End.Sent, flow.End.Received)
+		}
+		if workload.Bidir != 0 {
+			checkDelivery("reverse", flow.End.ReverseSent, flow.End.ReverseReceived)
+		}
 	}
 	if strings.HasSuffix(scenario, "-rekey") {
 		failures = append(failures, verifyRekey(directory, int64(duration)))
@@ -346,10 +392,11 @@ func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMe
 		}
 	}
 	if strings.HasPrefix(scenario, "tcp-asymmetric-stall") {
-		measured, err := verifyRecovery(scenario, flow, duration, 0)
+		measured, err := verifyRecovery(scenario, flow)
 		measurements = append(measurements, measured...)
 		failures = append(failures, err)
 		failures = append(failures, verifyFaultTimes(directory, flow.Started, "path", 5, 9))
+		failures = append(failures, verifyAsymmetricStallQdiscs(directory))
 	} else if hasPathFault(scenario) {
 		prefix, recovered := "path", 9.0
 		if strings.HasSuffix(scenario, "-prohibit") || strings.HasSuffix(scenario, "-blackhole") {
@@ -366,7 +413,7 @@ func verifyScenario(directory, scenario string, flow flowResult) ([]throughputMe
 	}
 	if strings.Contains(scenario, "-capacity-change") {
 		failures = append(failures, verifyCapacityChangeFault(directory, flow.Started))
-		measured, err := verifyRecovery(scenario, flow, duration, 5e6)
+		measured, err := verifyRecovery(scenario, flow)
 		measurements = append(measurements, measured...)
 		failures = append(failures, err)
 	}
@@ -563,6 +610,9 @@ func measureThroughput(trace *receiverTrace, origin float64, windows []throughpu
 				measurement.LowerFraction, measurement.UpperFraction = &lower, &upper
 				if upper+throughputRoundoff < 0.25 {
 					measurement.Status = "below-threshold"
+					if measurement.UpperBytes == 0 {
+						measurement.Status = "no-progress"
+					}
 					failures = append(failures, fmt.Errorf("%s receiver throughput is at most %.4f percent of baseline, require at least 25 percent",
 						window.name, upper*100))
 				} else if lower+throughputRoundoff < 0.25 {
@@ -706,6 +756,82 @@ func verifyFaultTimes(directory string, started float64, prefix string, dropped,
 	return errors.Join(failures...)
 }
 
+// qdiscStats holds one queue's settings and cumulative counters from tc -s.
+type qdiscStats struct {
+	settings string
+	bytes    uint64
+	drops    uint64
+}
+
+// parseQdiscStats matches the expected queue identity and normalizes spaces for whole-setting comparisons.
+func parseQdiscStats(data []byte, pattern *regexp.Regexp) (qdiscStats, error) {
+	match := pattern.FindSubmatch(data)
+	if match == nil {
+		return qdiscStats{}, errors.New("missing queue or counters")
+	}
+	bytes, err := strconv.ParseUint(string(match[2]), 10, 64)
+	if err != nil {
+		return qdiscStats{}, err
+	}
+	drops, err := strconv.ParseUint(string(match[3]), 10, 64)
+	if err != nil {
+		return qdiscStats{}, err
+	}
+	settings := " " + strings.Join(strings.Fields(string(match[1])), " ") + " "
+	return qdiscStats{settings: settings, bytes: bytes, drops: drops}, nil
+}
+
+// verifyAsymmetricStallQdiscs checks both shaped paths in each direction and requires drops on the client's fast path.
+func verifyAsymmetricStallQdiscs(directory string) error {
+	var initialDrops uint64
+	for _, snapshot := range []struct{ role, phase string }{
+		{"client", "initial"},
+		{"client", "stalled"},
+		{"client", "before-recovery"},
+		{"client", "final"},
+		{"server", "initial"},
+		{"server", "final"},
+	} {
+		name := snapshot.role + "-qdisc-" + snapshot.phase + ".txt"
+		data, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			return err
+		}
+		fast, err := parseQdiscStats(data, firstChildQdiscPattern)
+		if err != nil {
+			return fmt.Errorf("%s fast path: %w", name, err)
+		}
+		slow, err := parseQdiscStats(data, secondChildQdiscPattern)
+		if err != nil {
+			return fmt.Errorf("%s slow path: %w", name, err)
+		}
+		if snapshot.phase == "final" && (fast.bytes == 0 || slow.bytes == 0) {
+			return fmt.Errorf("%s must show shaped traffic on both paths", name)
+		}
+		if !strings.Contains(slow.settings, " limit 1000 ") || !strings.Contains(slow.settings, " delay 150ms ") ||
+			!strings.Contains(slow.settings, " rate 20Mbit ") || strings.Contains(slow.settings, " loss ") {
+			return fmt.Errorf("%s altered the slow path", name)
+		}
+		if snapshot.phase == "initial" || snapshot.phase == "final" {
+			if !strings.Contains(fast.settings, " limit 1000 ") || !strings.Contains(fast.settings, " delay 5ms ") ||
+				!strings.Contains(fast.settings, " rate 100Mbit ") || strings.Contains(fast.settings, " loss ") {
+				return fmt.Errorf("%s lacks the healthy fast path", name)
+			}
+			continue
+		}
+		if !strings.Contains(fast.settings, " loss 100% ") {
+			return fmt.Errorf("%s lacks the fast path stall", name)
+		}
+		// Count only drops between the two snapshots taken with the fault in force.
+		if snapshot.phase == "stalled" {
+			initialDrops = fast.drops
+		} else if fast.drops <= initialDrops {
+			return fmt.Errorf("%s records no additional fast path drops during the stall", name)
+		}
+	}
+	return nil
+}
+
 // verifyRTTStepQdiscs verifies successful impairment changes without queue replacement, packet drops, or bypass.
 func verifyRTTStepQdiscs(directory, role string) error {
 	var previousBytes uint64
@@ -720,24 +846,19 @@ func verifyRTTStepQdiscs(directory, role string) error {
 		if err != nil {
 			return err
 		}
-		match := rttStepQdiscPattern.FindStringSubmatch(string(data))
-		if match == nil {
-			return fmt.Errorf("%s lacks root netem evidence", name)
+		queue, err := parseQdiscStats(data, rttStepQdiscPattern)
+		if err != nil {
+			return fmt.Errorf("%s root netem evidence: %w", name, err)
 		}
-		configuration := " " + match[1] + " "
 		for _, setting := range []string{"limit 10000", "delay " + phase.delay, "rate 20Mbit"} {
-			if !strings.Contains(configuration, " "+setting+" ") {
+			if !strings.Contains(queue.settings, " "+setting+" ") {
 				return fmt.Errorf("%s lacks expected %s", name, setting)
 			}
 		}
-		bytes, err := strconv.ParseUint(match[2], 10, 64)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		if match[3] != "0" || phase.name != "initial" && bytes <= previousBytes {
+		if queue.drops != 0 || phase.name != "initial" && queue.bytes <= previousBytes {
 			return fmt.Errorf("%s records packet drops or no additional shaped traffic", name)
 		}
-		previousBytes = bytes
+		previousBytes = queue.bytes
 	}
 	return nil
 }
@@ -778,7 +899,7 @@ func verifyCapacityChangeFault(directory string, started float64) error {
 
 // verifyCapacityChangeQdiscs checks shaping, counter continuity, and loss-free queue recovery.
 func verifyCapacityChangeQdiscs(directory, role string) error {
-	var previousBytes, previousDrops [2]uint64
+	var previous [2]qdiscStats
 	for _, phase := range []struct{ name, rate, limit string }{
 		{name: "initial", rate: "1Gbit", limit: "10000"},
 		{name: "limited", rate: "32Kbit", limit: "8"},
@@ -791,11 +912,10 @@ func verifyCapacityChangeQdiscs(directory, role string) error {
 			return err
 		}
 		for index, pattern := range capacityChangeQdiscPatterns {
-			match := pattern.FindStringSubmatch(string(data))
-			if match == nil {
-				return fmt.Errorf("%s lacks capacity queue %d evidence", name, index)
+			queue, err := parseQdiscStats(data, pattern)
+			if err != nil {
+				return fmt.Errorf("%s capacity queue %d evidence: %w", name, index, err)
 			}
-			configuration := " " + strings.Join(strings.Fields(match[1]), " ") + " "
 			settings := []string{"rate " + phase.rate}
 			if index == 0 && phase.name == "limited" {
 				settings = append(settings, "burst 4Kb", "lat 1s")
@@ -804,40 +924,40 @@ func verifyCapacityChangeQdiscs(directory, role string) error {
 				settings = []string{"limit " + phase.limit}
 				if phase.name == "limited" {
 					settings = append(settings, "delay 100ms 20ms", "loss 0.2%")
-				} else if strings.Contains(configuration, " delay ") || strings.Contains(configuration, " loss ") {
+				} else if strings.Contains(queue.settings, " delay ") || strings.Contains(queue.settings, " loss ") {
 					return fmt.Errorf("%s retains delay or loss outside the fault", name)
 				}
 			}
 			for _, setting := range settings {
-				if !strings.Contains(configuration, " "+setting+" ") {
+				if !strings.Contains(queue.settings, " "+setting+" ") {
 					return fmt.Errorf("%s lacks expected %s", name, setting)
 				}
 			}
-			bytes, err := strconv.ParseUint(match[2], 10, 64)
-			if err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			drops, err := strconv.ParseUint(match[3], 10, 64)
-			if err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			if bytes < previousBytes[index] || drops < previousDrops[index] {
+			if queue.bytes < previous[index].bytes || queue.drops < previous[index].drops {
 				return fmt.Errorf("%s resets capacity queue %d counters", name, index)
 			}
-			if (phase.name == "limited" || phase.name == "final") && bytes == previousBytes[index] {
+			if (phase.name == "limited" || phase.name == "final") && queue.bytes == previous[index].bytes {
 				return fmt.Errorf("%s records no additional shaped traffic in queue %d", name, index)
 			}
-			if phase.name == "initial" && drops != 0 || phase.name == "final" && drops != previousDrops[index] {
+			if phase.name == "initial" && queue.drops != 0 || phase.name == "final" && queue.drops != previous[index].drops {
 				return fmt.Errorf("%s records packet drops outside the capacity fault in queue %d", name, index)
 			}
-			previousBytes[index], previousDrops[index] = bytes, drops
+			previous[index] = queue
 		}
 	}
 	return nil
 }
 
 // verifyRecovery checks every exercised receiver against its own pre-fault delivery and the prescribed flow deadline.
-func verifyRecovery(scenario string, flow flowResult, duration, minimumBaseline float64) ([]throughputMeasurement, error) {
+func verifyRecovery(scenario string, flow flowResult) ([]throughputMeasurement, error) {
+	duration := float64(scenarioWorkload(scenario).Duration)
+	var minimumBaseline float64
+	switch {
+	case scenario == "tcp-asymmetric-stall-paced-bidir":
+		minimumBaseline = 20e6
+	case strings.Contains(scenario, "-capacity-change"):
+		minimumBaseline = 5e6
+	}
 	var measurements []throughputMeasurement
 	var failures []error
 	for _, direction := range receiverDirections(scenario, &flow) {

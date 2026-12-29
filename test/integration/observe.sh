@@ -30,7 +30,7 @@ while [ ! -f "$results/flow-done.txt" ]; do
     /usr/local/bin/wirehop-test-flow now
     ss -toinm state established
     ss -uanm
-    cat /proc/net/snmp /proc/net/udp
+    cat /proc/net/snmp /proc/net/netstat /proc/net/udp
     if [ -r /proc/net/udp6 ]; then cat /proc/net/udp6; fi
     cat /proc/net/dev
     cat /proc/stat

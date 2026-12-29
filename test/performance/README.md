@@ -27,8 +27,10 @@ Both profiles use 5 ms one-way delay on port 51822 and 150 ms on port 51823:
 | HighCapacity | 10 Mbit/s | 100 Mbit/s |
 | LowCapacity | 100 Mbit/s | 10 Mbit/s |
 
-The client container reserves both ports with `net.ipv4.ip_local_reserved_ports` so an ephemeral source port cannot
-match the router's filter for the other carrier. The setting applies only to the client network namespace.
+Both endpoint containers reserve ports 51820 through 51823 with `net.ipv4.ip_local_reserved_ports` at creation. This
+keeps automatic allocation, including Docker's embedded DNS sockets, from taking the WireGuard, local relay, or carrier
+ports. It also prevents an ephemeral source port from matching the router's filter for the other carrier. The setting
+applies only to the endpoint network namespaces.
 
 Each netem queue permits 8192 packets, including delayed data and return traffic. At 100 Mbit/s, 150 ms of one-way
 propagation already requires about 1.875 MB, or roughly 1300 full-sized packets, before accounting for bursts and

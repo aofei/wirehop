@@ -22,7 +22,8 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		control := transportQueueControl{
 			lane:       protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
 			aboveSince: now.Add(-time.Second),
-			dropping:   true,
+			lastDrop:   now.Add(-time.Millisecond),
+			count:      1,
 		}
 		reads := 0
 		readBacklog := func() int {
@@ -33,7 +34,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		if control.drop(now, queued, readBacklog, 1500, lane) || reads != 0 {
 			t.Fatal("fresh packet needed a backlog check")
 		}
-		if control.dropping || !control.aboveSince.IsZero() || control.lastDequeue != now || control.packetBytes != 1500 {
+		if control.count != 0 || !control.aboveSince.IsZero() || control.lastDequeue != now || control.packetBytes != 1500 {
 			t.Fatal("fresh packet failed to reset congestion or record its service")
 		}
 		now = now.Add(time.Microsecond)
@@ -74,6 +75,73 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		}
 	})
 
+	t.Run("CompressedBurst", func(t *testing.T) {
+		lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+		var control transportQueueControl
+		start := time.Unix(100, 0)
+		// The head stays old for a full interval, but these packets came from one short burst.
+		for step := range 21 {
+			now := start.Add(time.Duration(step) * 10 * time.Millisecond)
+			arrival := start.Add(-50*time.Millisecond + time.Duration(step)*time.Millisecond)
+			if control.drop(now, uint64(arrival.UnixMicro()), backlog(64*1024), 1500, lane) {
+				t.Fatal("a compressed burst looked like sustained arrivals")
+			}
+		}
+		now := start.Add(210 * time.Millisecond)
+		if control.drop(now, uint64(now.UnixMicro()), backlog(0), 1500, lane) || !control.aboveSince.IsZero() {
+			t.Fatal("a drained burst left a congestion episode")
+		}
+	})
+
+	t.Run("ShallowHeadBetweenDeepBursts", func(t *testing.T) {
+		lane := schedulerLane(t, 1, 1, 100_000, 2_500_000)
+		lane.minimumRTTMicros = 10_000
+		lane.latestRTTMicros = 120_000
+		var control transportQueueControl
+		start := time.Unix(100, 0)
+		signal := func(elapsed, age time.Duration) bool {
+			now := start.Add(elapsed)
+			return control.drop(now, uint64(now.Add(-age).UnixMicro()), backlog(64*1024), 1500, lane)
+		}
+		// At 100 ms the head is still above the unloaded target but below one operating
+		// feedback cycle. Only arrivals from that head onward can establish a deep queue.
+		if signal(0, 150*time.Millisecond) || signal(100*time.Millisecond, 50*time.Millisecond) ||
+			signal(240*time.Millisecond, 150*time.Millisecond) ||
+			signal(440*time.Millisecond-time.Microsecond, 150*time.Millisecond) {
+			t.Fatal("two separate bursts looked like one sustained deep queue")
+		}
+		if !signal(440*time.Millisecond, 150*time.Millisecond) {
+			t.Fatal("a full interval of deep arrivals did not trigger a signal")
+		}
+	})
+
+	for _, tt := range []struct {
+		name   string
+		latest uint64
+	}{
+		{name: "UnresponsiveOverload"},
+		{name: "FasterServiceDuringBurst", latest: 1_200_000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+			lane.latestRTTMicros = tt.latest
+			var control transportQueueControl
+			start := time.Unix(100, 0)
+			arrival := uint64(start.Add(-50 * time.Millisecond).UnixMicro())
+			// Under heavy overload the head's arrival timestamp can advance arbitrarily slowly.
+			for step := range 28 {
+				now := start.Add(time.Duration(step) * 10 * time.Millisecond)
+				if control.drop(now, arrival, backlog(64*1024), 1500, lane) {
+					t.Fatal("did not allow a full extra interval for one burst")
+				}
+				lane.latestRTTMicros = 10_000
+			}
+			if !control.drop(start.Add(280*time.Millisecond), arrival, backlog(64*1024), 1500, lane) {
+				t.Fatal("slow service indefinitely deferred persistent congestion")
+			}
+		})
+	}
+
 	t.Run("PersistentCongestionAndQueueDrain", func(t *testing.T) {
 		lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
 		var control transportQueueControl
@@ -92,7 +160,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 		if control.drop(now, uint64(start.UnixMicro()), backlog(minimumDeliveryWindow), 1500, lane) {
 			t.Fatal("queue control consumed the final useful backlog")
 		}
-		if !control.aboveSince.IsZero() || control.dropping {
+		if !control.aboveSince.IsZero() || control.count != 0 {
 			t.Fatal("draining the queue retained congestion state")
 		}
 		if control.drop(now.Add(time.Millisecond), uint64(start.UnixMicro()), backlog(64*1024), 1500, lane) {
@@ -101,8 +169,207 @@ func TestTransportQueueControlDrop(t *testing.T) {
 	})
 
 	for _, tt := range []struct {
+		name         string
+		latest, next uint64
+		age          time.Duration
+		first        time.Duration
+		repeat       time.Duration
+	}{
+		{
+			name:   "SlowerSampleDuringFeedback",
+			next:   1_200_000,
+			age:    50 * time.Millisecond,
+			first:  140 * time.Millisecond,
+			repeat: 2400 * time.Millisecond,
+		},
+		{
+			name:   "BacklogPredatesFeedback",
+			age:    200 * time.Millisecond,
+			first:  140 * time.Millisecond,
+			repeat: 235 * time.Millisecond,
+		},
+		{
+			name:   "FasterSampleDuringFeedback",
+			latest: 200_000,
+			next:   10_000,
+			age:    50 * time.Millisecond,
+			first:  400 * time.Millisecond,
+			repeat: 400 * time.Millisecond,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+			lane.latestRTTMicros = tt.latest
+			var control transportQueueControl
+			now := time.Unix(100, 0)
+			signal := func(elapsed time.Duration) bool {
+				at := now.Add(elapsed)
+				return control.drop(at, uint64(at.Add(-tt.age).UnixMicro()), backlog(64*1024), 1500, lane)
+			}
+			if signal(0) || !signal(tt.first) {
+				t.Fatal("missing first congestion signal")
+			}
+			now = now.Add(tt.first)
+			lane.latestRTTMicros = tt.next
+			for elapsed := 100 * time.Millisecond; elapsed < tt.repeat; elapsed += 100 * time.Millisecond {
+				if signal(elapsed) {
+					t.Fatalf("repeated congestion signal after only %v", elapsed)
+				}
+			}
+			if signal(tt.repeat-time.Microsecond) || !signal(tt.repeat) {
+				t.Fatal("did not allow the previous signal's full feedback time")
+			}
+		})
+	}
+
+	for _, reset := range []string{"FreshHead", "DrainedBacklog", "NewGeneration"} {
+		t.Run("FeedbackAfter"+reset, func(t *testing.T) {
+			lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+			var control transportQueueControl
+			now := time.Unix(100, 0)
+			signal := func(offset, age time.Duration, bytes int) bool {
+				at := now.Add(offset)
+				return control.drop(at, uint64(at.Add(-age).UnixMicro()), backlog(bytes), 1500, lane)
+			}
+			const depth = 64 * 1024
+			if signal(-140*time.Millisecond, 400*time.Millisecond, depth) || !signal(0, 400*time.Millisecond, depth) {
+				t.Fatal("missing signal with a 435 ms feedback interval")
+			}
+			switch reset {
+			case "FreshHead":
+				signal(10*time.Millisecond, 5*time.Millisecond, depth)
+			case "DrainedBacklog":
+				signal(10*time.Millisecond, 400*time.Millisecond, 0)
+			case "NewGeneration":
+				lane.registration.Generation++
+			}
+			if signal(70*time.Millisecond, 50*time.Millisecond, depth) || control.count != 0 {
+				t.Fatal("a new episode inherited congestion acceleration")
+			}
+			// A new generation needs only its own observation interval. On the same generation
+			// the sender still needs time to respond to the previous signal.
+			next := 435 * time.Millisecond
+			if reset == "NewGeneration" {
+				next = 210 * time.Millisecond
+			}
+			for offset := 210 * time.Millisecond; offset < next; offset += 140 * time.Millisecond {
+				if signal(offset, 50*time.Millisecond, depth) {
+					t.Fatalf("premature signal at %v", offset)
+				}
+			}
+			if signal(next-time.Microsecond, 50*time.Millisecond, depth) ||
+				!signal(next, 50*time.Millisecond, depth) || control.count != 1 {
+				t.Fatalf("new episode did not start signaling after %v", next)
+			}
+		})
+	}
+
+	t.Run("QueueReliefDuringAcceleration", func(t *testing.T) {
+		lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+		var control transportQueueControl
+		start := time.Unix(100, 0)
+		signal := func(elapsed, age time.Duration) bool {
+			now := start.Add(elapsed)
+			return control.drop(now, uint64(now.Add(-age).UnixMicro()), backlog(256*1024), 1500, lane)
+		}
+		// The 140 ms observation interval is shorter than the 300 ms queue plus a 35 ms feedback cycle.
+		const steady = 300 * time.Millisecond
+		for _, step := range []int{0, 140, 280, 420, 475, 615, 755} {
+			if signal(time.Duration(step)*time.Millisecond, steady) != (step == 140 || step == 475) {
+				t.Fatalf("unexpected signal decision at %d ms", step)
+			}
+		}
+		// The next head arrived exactly one feedback cycle after the second discard. Its wait has already
+		// fallen by one target, so using the accelerated interval would signal again as the queue drains.
+		const reduced = steady - 35*time.Millisecond
+		// One microsecond less relief still permits acceleration at the same arrival time.
+		near := control
+		now := start.Add(775*time.Millisecond + time.Microsecond)
+		if !near.drop(now, uint64(start.Add(510*time.Millisecond).UnixMicro()), backlog(256*1024), 1500, lane) {
+			t.Fatal("a smaller delay change suppressed acceleration")
+		}
+		if signal(775*time.Millisecond, reduced) || signal(810*time.Millisecond-time.Microsecond, reduced) {
+			t.Fatal("a draining queue accelerated the next signal")
+		}
+		if !signal(810*time.Millisecond, reduced) || control.count != 3 {
+			t.Fatal("a declining but persistent queue lost its full-interval signal")
+		}
+	})
+
+	t.Run("DelayedServiceDoesNotBunchSignals", func(t *testing.T) {
+		lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+		var control transportQueueControl
+		now := time.Unix(100, 0)
+		signal := func() bool {
+			return control.drop(now, uint64(now.Add(-50*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane)
+		}
+		if signal() {
+			t.Fatal("unexpected initial congestion signal")
+		}
+		// Service once per feedback interval reaches the queue just after each accelerated deadline.
+		for range 4 {
+			now = now.Add(140 * time.Millisecond)
+			if !signal() {
+				t.Fatal("missing congestion signal at service")
+			}
+		}
+		if signal() {
+			t.Fatal("delayed service discarded two consecutive packets in the same burst")
+		}
+		now = now.Add(70 * time.Millisecond)
+		if control.drop(now, uint64(now.Add(-70*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane) {
+			t.Fatal("a packet already in the queue accelerated the next signal")
+		}
+		if signal() {
+			t.Fatal("an arrival before the sender could respond accelerated the next signal")
+		}
+		if !control.drop(now, uint64(now.Add(-35*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane) {
+			t.Fatal("persistent congestion lost its inverse-square-root acceleration")
+		}
+		now = now.Add(140 * time.Millisecond)
+		if !control.drop(now, uint64(now.Add(-150*time.Millisecond).UnixMicro()), backlog(64*1024), 1500, lane) {
+			t.Fatal("slowly advancing arrivals suppressed the next full-interval signal")
+		}
+	})
+
+	for _, tt := range []struct {
+		name           string
+		previous, next uint64
+	}{
+		{name: "FasterFeedbackDuringAcceleration", previous: 40_000, next: 10_000},
+		{name: "SlowerFeedbackDuringAcceleration", previous: 10_000, next: 40_000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lane := schedulerLane(t, 1, 1, 10_000, 1_250_000)
+			lane.latestRTTMicros = tt.previous
+			var control transportQueueControl
+			now := time.Unix(100, 0)
+			signal := func(age time.Duration) bool {
+				return control.drop(now, uint64(now.Add(-age).UnixMicro()), backlog(64*1024), 1500, lane)
+			}
+			if signal(50 * time.Millisecond) {
+				t.Fatal("unexpected initial congestion signal")
+			}
+			for range 2 {
+				now = now.Add(140 * time.Millisecond)
+				if !signal(50 * time.Millisecond) {
+					t.Fatal("missing full-interval congestion signal")
+				}
+			}
+			// After two signals the accelerated interval is just under 100 ms. Two heads
+			// straddle the end of the longer feedback cycle, 65 ms after the last signal.
+			lane.latestRTTMicros = tt.next
+			now = now.Add(100 * time.Millisecond)
+			if signal(35*time.Millisecond+time.Microsecond) || !signal(35*time.Millisecond) {
+				t.Fatal("acceleration did not respect both feedback estimates")
+			}
+		})
+	}
+
+	for _, tt := range []struct {
 		name     string
 		rtt      uint64
+		minimum  uint64
 		latest   uint64
 		rate     uint64
 		frame    uint64
@@ -126,6 +393,28 @@ func TestTransportQueueControlDrop(t *testing.T) {
 			frame:    1500,
 			age:      2 * time.Second,
 			interval: 4900 * time.Millisecond,
+			backlog:  64 * 1024,
+		},
+		{
+			name:     "ShallowQueueDuringRTTIncrease",
+			rtt:      110_000,
+			minimum:  11_000,
+			latest:   194_000,
+			rate:     2_000_000,
+			frame:    1500,
+			age:      50 * time.Millisecond,
+			interval: 776 * time.Millisecond,
+			backlog:  64 * 1024,
+		},
+		{
+			name:     "DeepQueueDuringRTTIncrease",
+			rtt:      110_000,
+			minimum:  11_000,
+			latest:   194_000,
+			rate:     2_000_000,
+			frame:    1500,
+			age:      135 * time.Millisecond,
+			interval: 388 * time.Millisecond,
 			backlog:  64 * 1024,
 		},
 		{
@@ -159,6 +448,7 @@ func TestTransportQueueControlDrop(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lane := schedulerLane(t, 1, 1, tt.rtt, tt.rate)
+			lane.minimumRTTMicros = tt.minimum
 			lane.latestRTTMicros = tt.latest
 			var control transportQueueControl
 			start := time.Unix(100, 0)
@@ -269,9 +559,11 @@ func TestSchedulerScheduleTransportQueue(t *testing.T) {
 				ingress:  queue,
 				packetID: 7,
 				transportQueue: transportQueueControl{
-					lane:        protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
-					aboveSince:  now.Add(-140 * time.Millisecond),
-					lastDequeue: now.Add(-time.Millisecond),
+					lane:               protocol.LaneGeneration{LaneID: 1, Generation: lane.registration.Generation},
+					aboveSince:         now.Add(-140 * time.Millisecond),
+					initialInterval:    140 * time.Millisecond,
+					arrivalStartMicros: uint64(now.Add(-190 * time.Millisecond).UnixMicro()),
+					lastDequeue:        now.Add(-time.Millisecond),
 				},
 			}
 			kind, size := wgpacket.TransportData, 1400
@@ -356,9 +648,8 @@ func TestSchedulerUpdateMeasurementDrainResetsCongestion(t *testing.T) {
 		ingress: ingress,
 		transportQueue: transportQueueControl{
 			aboveSince: now.Add(-time.Second),
-			dropNext:   now,
+			lastDrop:   now,
 			count:      100,
-			dropping:   true,
 		},
 		measurementDrain: drain,
 	}

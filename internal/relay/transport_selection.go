@@ -473,14 +473,17 @@ func (l *scheduledLane) windowBytes(interval uint64) uint64 {
 	return min(maximum, saturatingAdd(bytes, minimumDeliveryWindow))
 }
 
-// deliveryWindowHorizonMicros uses the minimum RTT for ordinary traffic, falling back to the operating RTT
-// until the first timing sample.
-func (l *scheduledLane) deliveryWindowHorizonMicros() uint64 {
-	rtt := l.minimumRTTMicros
-	if rtt == 0 {
-		rtt = l.rttMicros
+// unloadedRTTMicros uses the operating estimate until the first valid timing sample.
+func (l *scheduledLane) unloadedRTTMicros() uint64 {
+	if l.minimumRTTMicros != 0 {
+		return l.minimumRTTMicros
 	}
-	return l.windowHorizonMicros(rtt)
+	return l.rttMicros
+}
+
+// deliveryWindowHorizonMicros returns the flight horizon for ordinary traffic.
+func (l *scheduledLane) deliveryWindowHorizonMicros() uint64 {
+	return l.windowHorizonMicros(l.unloadedRTTMicros())
 }
 
 // windowHorizonMicros returns four feedback cycles for the given RTT, saturating on overflow.

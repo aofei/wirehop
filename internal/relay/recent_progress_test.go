@@ -90,3 +90,79 @@ func TestSchedulerCheckAbandonmentRecentRTT(t *testing.T) {
 		}
 	})
 }
+
+func TestSchedulerMaintainLanes(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		report      protocol.LaneProgress
+		wantError   error
+		wantAbandon bool
+	}{
+		{name: "Progress", report: protocol.LaneProgress{LaneID: 1, Generation: 2, DataFrames: 1}},
+		{name: "OldGeneration", report: protocol.LaneProgress{LaneID: 1, Generation: 1, DataFrames: 1}, wantAbandon: true},
+		{name: "Duplicate", report: protocol.LaneProgress{LaneID: 1, Generation: 2}, wantAbandon: true},
+		{
+			name: "UnsentFrame", report: protocol.LaneProgress{LaneID: 1, Generation: 2, DataFrames: 2},
+			wantError: ErrInvalidLaneProgress, wantAbandon: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Unix(123, 0)
+			queue, err := packetqueue.NewWithClock[Packet](packetqueue.Limits{Packets: 8, Bytes: 8192},
+				func() time.Time { return now })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer queue.Close()
+			scheduler, err := NewScheduler(&Ingress{queue: queue})
+			if err != nil {
+				t.Fatal(err)
+			}
+			primary := schedulerLane(t, 1, 1, 10_000, 1_000_000)
+			primary.registration.Generation = 2
+			primary.lastProgressAt = now
+			store := primary.registration.Store
+			store.now = queue.Now
+			defer store.discard()
+			if err := store.push(schedulerTransmission(1, wgpacket.TransportData, now.Add(time.Second))); err != nil {
+				t.Fatal(err)
+			}
+			takeOneTransmission(t, store)
+			alternate := schedulerLane(t, 2, 2, 10_000, 1_000_000)
+			lanes := map[protocol.LaneID]*scheduledLane{1: primary, 2: alternate}
+			preferred := protocol.LaneID(1)
+
+			// The tick wins the select after feedback has arrived behind another event. A new event
+			// arriving during the check must wait for the next scheduler turn.
+			alternate.registration.ValidatePingProgress = func(uint64) bool {
+				scheduler.events <- schedulerEvent{kind: schedulerTiming, laneID: 2, generation: 1}
+				return true
+			}
+			now = now.Add(time.Millisecond)
+			enqueue := func(report protocol.LaneProgress) chan error {
+				result := make(chan error, 1)
+				scheduler.events <- schedulerEvent{
+					kind: schedulerReport, laneID: 2, generation: 1, report: report,
+					receiveMicros: uint64(now.UnixMicro()), result: result,
+				}
+				return result
+			}
+			first := enqueue(protocol.LaneProgress{LaneID: 2, Generation: 1, PingID: 1})
+			second := enqueue(tt.report)
+			now = now.Add(minimumProgressStall)
+			scheduler.maintainLanes(t.Context(), lanes, &preferred, false)
+			if len(scheduler.events) != 1 || len(first) != 1 || len(second) != 1 {
+				t.Fatal("maintenance did not process exactly the events queued at the start of the tick")
+			}
+			if err := <-first; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-second; err != tt.wantError {
+				t.Fatalf("report error = %v, want %v", err, tt.wantError)
+			}
+			if primary.abandoning != tt.wantAbandon || primary.degraded != tt.wantAbandon {
+				t.Fatalf("abandoning = %t, degraded = %t, want both %t", primary.abandoning, primary.degraded, tt.wantAbandon)
+			}
+		})
+	}
+}

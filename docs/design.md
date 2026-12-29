@@ -936,12 +936,32 @@ maximum-observed frame serialization times at that lane's estimated rate. A feed
 without being classified as persistent congestion. The observation interval covers at least 100 ms, the complete
 committed-flight feedback horizon, two operating RTTs, and two delay targets. A recent larger RTT sample also extends
 the interval. This allows a normal feedback flight to drain before a startup burst can cause repeated congestion
-signals. Transient compressed-acknowledgment bursts retain the physical queue headroom, while responsive inner
-transports receive congestion signals instead of filling the entire allowance indefinitely. At least one
-maximum-observed frame or 4 KiB of remaining ingress backlog is preserved, whichever is larger.
+signals.
 
-A fresh queue head, drained backlog, lane-generation change, or service interruption longer than the interval restarts
-the congestion observation. Coordinated timing pauses reset the controller and suspend its decisions. WireGuard
+Serving a short burst can take a full interval even when arrivals have stopped. Before the first signal the controller
+also checks that the arrival times of successive queue heads span an interval. A head delayed by less than one feedback
+cycle at the smoothed RTT restarts this span, so two bursts separated by a shallow queue cannot look like one deep
+queue. The arrival check expires after two intervals above the unloaded target. Both limits use the shorter of the
+initial and current observation intervals. The full current interval of service above the target still applies.
+
+At each discard the controller estimates when the sender's response could reach the queue head. It adds the current
+ingress delay to one feedback cycle at the larger of the smoothed and latest RTTs. The base interval for the next signal
+is the maximum of this estimate and the observation intervals at the discard and at the current dequeue. Spacing starts
+at the actual discard, so a delayed dequeue cannot accumulate missed signals.
+
+Only packets that arrived at least one feedback cycle after the last discard can reflect the sender's response. This
+check uses the longer of the previous and current feedback estimates. A shrinking queue can bring these arrivals to the
+head early. If the head's delay has fallen by at least one current delay target since the last discard, the controller
+waits the full base interval. Otherwise, for arrivals after the feedback cycle, it divides the base interval by the
+square root of the number of discards in the current episode. Older packets still require the full interval.
+
+Transient compressed-acknowledgment bursts retain the physical queue headroom, while responsive inner transports receive
+congestion signals instead of filling the entire allowance indefinitely. At least one maximum-observed frame or 4 KiB of
+remaining ingress backlog is preserved, whichever is larger.
+
+A fresh queue head, drained backlog, or service interruption longer than the interval restarts observation and clears
+acceleration. The sender still gets the full feedback interval for the last discard on that generation. A change of lane
+or generation clears all history. Coordinated timing pauses reset the controller and suspend its decisions. WireGuard
 handshakes and cookies retain control priority. Initial empty keepalives also bypass congestion dropping. Physical
 limits and deadline expiry still apply during outages. This controller preserves FIFO order and does not inspect inner
 flow headers, mark ECN, or provide per-flow fairness. It cannot remove earlier kernel UDP receive queueing or data
@@ -1108,6 +1128,10 @@ after successfully transferring work from that preferred lane.
 
 The progress guard starts no earlier than the first outstanding carrier write. Fully reporting that sent prefix resets
 the outstanding interval. Time spent idle or holding only queued work cannot make the next fresh burst appear stalled.
+
+When a maintenance tick competes with queued feedback, the scheduler processes the events already queued at the start of
+the check in arrival order. This lets valid progress prevent a false stall while preserving generation changes and
+report validation. New arrivals cannot keep extending the check.
 
 WireHop considers abandoning a stalled generation only when its unreported prefix includes a WireGuard packet and an
 eligible alternative predicts delivery within both the remaining lifetime of the earliest unexpired, unmigrated

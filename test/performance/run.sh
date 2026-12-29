@@ -184,6 +184,7 @@ SH
         docker exec -d "$router_id" sh /test/observe.sh router "/results/$profile-$repetition-$path"
       fi
       docker run -d --cidfile "$server_cid" --name "$server" --network "$network_id" --read-only --cap-add NET_ADMIN --tmpfs /tmp \
+        --sysctl net.ipv4.ip_local_reserved_ports=51820-51823 \
         "$@" \
         -v "$binary:/wirehop:ro" -v "$scripts:/test:ro" -v "$case_results:/results" \
         -e WIREHOP_TEST_ROUTED=true -e "WIREHOP_TEST_ROUTER=$router_ip" -e "WIREHOP_TEST_SUBNET=$subnet" \
@@ -202,7 +203,7 @@ exec sh /test/node.sh server tcp-asymmetric' > /dev/null
       if [ "$ready" != true ]; then docker logs "$server_id" >&2; exit 1; fi
       server_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server_id")
       docker run -d --cidfile "$client_cid" --name "$client" --network "$network_id" --read-only --cap-add NET_ADMIN --tmpfs /tmp \
-        --sysctl net.ipv4.ip_local_reserved_ports=51822,51823 \
+        --sysctl net.ipv4.ip_local_reserved_ports=51820-51823 \
         "$@" \
         -v "$binary:/wirehop:ro" -v "$scripts:/test:ro" -v "$case_results:/results" \
         -e WIREHOP_TEST_ROUTED=true -e "WIREHOP_TEST_SERVER=$server_ip" -e "WIREHOP_TEST_PATH=$path" \

@@ -121,7 +121,7 @@ func TestMeasureThroughputCounterThreshold(t *testing.T) {
 		{name: "ExactlyThreshold", bytes: 25, want: "pass"},
 		{name: "AboveThreshold", bytes: 26, want: "pass"},
 		{name: "BelowThreshold", bytes: 24, want: "below-threshold"},
-		{name: "NoDelivery", want: "below-threshold"},
+		{name: "NoDelivery", want: "no-progress"},
 		{name: "UncertainCrossing", bytes: 25, uncertain: true, want: "inconclusive"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

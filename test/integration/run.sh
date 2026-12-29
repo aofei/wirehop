@@ -38,6 +38,10 @@ scenarios='
   ws-slow32 ws-slow64 ws-slow128 ws-outage ws-roam
   wss-slow32 wss-slow64 wss-slow128 wss-outage wss-roam tls-stall ws-stall wss-stall
 '
+paced_scenarios='
+  native-rtt-step-paced-bidir tcp-rtt-step-paced-bidir tcp-multipath-rtt-step-paced-bidir
+  tcp-asymmetric-stall-paced-bidir
+'
 if [ "$#" -eq 0 ]; then
   set -- $scenarios
 fi
@@ -45,7 +49,7 @@ ipv6=false
 selected_cases=
 for scenario in "$@"; do
   known=false
-  for name in $scenarios; do
+  for name in $scenarios $paced_scenarios; do
     if [ "$scenario" = "$name" ]; then
       known=true
       break
@@ -173,6 +177,7 @@ while :; do
     client_cid=$case_results/client.cid
     server_cid=$case_results/server.cid
     docker run -d --cidfile "$server_cid" --name "$server" --network "$network_id" --read-only --cap-add NET_ADMIN --tmpfs /tmp \
+      --sysctl net.ipv4.ip_local_reserved_ports=51820-51823 \
       -v "$binary:/wirehop:ro" -v "$scripts:/test:ro" -v "$results/$scenario:/results" \
       --entrypoint sh "$image" /test/node.sh server "$scenario" > /dev/null
     server_id=$(cat "$server_cid")
@@ -203,7 +208,7 @@ while :; do
         ;;
     esac
     docker run -d --cidfile "$client_cid" --name "$client" --network "$network_id" --read-only --cap-add NET_ADMIN --tmpfs /tmp \
-      --sysctl net.ipv4.ip_local_reserved_ports=51822,51823 \
+      --sysctl net.ipv4.ip_local_reserved_ports=51820-51823 \
       -v "$binary:/wirehop:ro" -v "$scripts:/test:ro" -v "$results/$scenario:/results" \
       -e "WIREHOP_TEST_SERVER=$server_ip" --entrypoint sh "$image" /test/node.sh client "$scenario" > /dev/null
     client_id=$(cat "$client_cid")

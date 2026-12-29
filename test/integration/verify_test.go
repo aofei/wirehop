@@ -258,7 +258,7 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
 			writeRTTStepEvidence(t, directory)
-			flow := rttStepDirectionalFlow()
+			flow := directionalFlow(60)
 			if strings.HasSuffix(tt.scenario, "-reverse") {
 				for index := range flow.Intervals {
 					flow.Intervals[index].Sum = flow.Intervals[index].Reverse
@@ -280,7 +280,7 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 	t.Run("SharedOriginMarkerMismatch", func(t *testing.T) {
 		directory := t.TempDir()
 		writeRTTStepEvidence(t, directory)
-		flow := rttStepDirectionalFlow()
+		flow := directionalFlow(60)
 		flow.Started -= 5
 		attachReceiverCounters(&flow, "tcp-rtt-step-bidir")
 		_, err := verifyRTTStep(directory, "tcp-rtt-step-bidir", flow)
@@ -295,7 +295,7 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 	t.Run("MissingReverseReceiverTrace", func(t *testing.T) {
 		directory := t.TempDir()
 		writeRTTStepEvidence(t, directory)
-		flow := rttStepDirectionalFlow()
+		flow := directionalFlow(60)
 		attachReceiverCounters(&flow, "tcp-rtt-step-bidir")
 		flow.Receiver = nil
 		measurements, err := verifyRTTStep(directory, "tcp-rtt-step-bidir", flow)
@@ -313,7 +313,7 @@ func TestVerifyRTTStepDirections(t *testing.T) {
 	})
 }
 
-func rttStepDirectionalFlow() flowResult {
+func directionalFlow(duration int) flowResult {
 	var flow flowResult
 	flow.Started = 1_700_000_000
 	flow.Start.Started = flow.Started
@@ -321,7 +321,7 @@ func rttStepDirectionalFlow() flowResult {
 	flow.ServerOutput.Started = flow.Started
 	flow.ServerOutput.Start.Started = flow.Started
 	sender, receiver := true, false
-	for index := range 60 {
+	for index := range duration {
 		sent := flowInterval{
 			Bytes:  1_000_000,
 			Start:  float64(index),
@@ -334,6 +334,21 @@ func rttStepDirectionalFlow() flowResult {
 		flow.ServerOutput.Intervals = append(flow.ServerOutput.Intervals, flowIntervalResult{Sum: received, Reverse: sent})
 	}
 	return flow
+}
+
+func replaceQdiscEvidence(t *testing.T, directory, role, phase, old, replacement string) {
+	t.Helper()
+	path := filepath.Join(directory, role+"-qdisc-"+phase+".txt")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), old) {
+		t.Fatalf("missing mutation target %q in %s", old, path)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), old, replacement, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestVerifyRTTStepQdiscs(t *testing.T) {
@@ -351,15 +366,7 @@ func TestVerifyRTTStepQdiscs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()
 			writeRTTStepEvidence(t, directory)
-			path := filepath.Join(directory, "client-qdisc-"+tt.phase+".txt")
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data = []byte(strings.Replace(string(data), tt.original, tt.replacement, 1))
-			if err := os.WriteFile(path, data, 0600); err != nil {
-				t.Fatal(err)
-			}
+			replaceQdiscEvidence(t, directory, "client", tt.phase, tt.original, tt.replacement)
 			if err := verifyRTTStepQdiscs(directory, "client"); err == nil {
 				t.Fatal("verifyRTTStepQdiscs() accepted incorrect impairment evidence")
 			}
@@ -498,17 +505,7 @@ func TestVerifyCapacityChangeQdiscs(t *testing.T) {
 			directory := t.TempDir()
 			writeCapacityChangeEvidence(t, directory)
 			if tt.phase != "" {
-				path := filepath.Join(directory, "client-qdisc-"+tt.phase+".txt")
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(string(data), tt.old) {
-					t.Fatalf("missing mutation target %q", tt.old)
-				}
-				if err := os.WriteFile(path, []byte(strings.Replace(string(data), tt.old, tt.replacement, 1)), 0600); err != nil {
-					t.Fatal(err)
-				}
+				replaceQdiscEvidence(t, directory, "client", tt.phase, tt.old, tt.replacement)
 			}
 			err := verifyCapacityChangeQdiscs(directory, "client")
 			if tt.wantErr == "" {
@@ -674,9 +671,7 @@ func TestVerifyRecoveryCapacityChange(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			flow := rttStepDirectionalFlow()
-			flow.Intervals = flow.Intervals[:40]
-			flow.ServerOutput.Intervals = flow.ServerOutput.Intervals[:40]
+			flow := directionalFlow(40)
 			for index := range 40 {
 				bytes := uint64(0)
 				if index < 5 {
@@ -694,7 +689,7 @@ func TestVerifyRecoveryCapacityChange(t *testing.T) {
 				tt.mutate(&flow)
 			}
 			attachReceiverCounters(&flow, tt.scenario)
-			_, err := verifyRecovery(tt.scenario, flow, 40, 5e6)
+			_, err := verifyRecovery(tt.scenario, flow)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -736,8 +731,10 @@ func TestVerifyRecovery(t *testing.T) {
 		{name: "LongReverseStalled", duration: 40, intervals: 40, recovered: 100, reverse: 1, bidirectional: true, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			flow := flowResult{Started: 1_700_000_000}
-			receiver := false
+			scenario := "tcp-asymmetric-stall"
+			if tt.duration == 40 {
+				scenario = "native-capacity-change"
+			}
 			recoveryStart := tt.duration - 5
 			if tt.earlyRecovery {
 				recoveryStart = 15
@@ -745,37 +742,21 @@ func TestVerifyRecovery(t *testing.T) {
 			if tt.lateRecovery {
 				recoveryStart = tt.duration + 1
 			}
-			for index := range tt.intervals {
-				interval := flowIntervalResult{
-					Sum: flowInterval{
-						Start:  float64(index),
-						End:    float64(index + 1),
-						Sender: &receiver,
-					},
-					Reverse: flowInterval{
-						Start:  float64(index),
-						End:    float64(index + 1),
-						Sender: &receiver,
-					},
-				}
-				if index < 4 {
-					interval.Sum.Bytes = 100
-					interval.Reverse.Bytes = 100
-				}
+			flow := directionalFlow(tt.intervals)
+			for index := 4; index < tt.intervals; index++ {
+				var forward, reverse uint64
 				if index >= recoveryStart && index < recoveryStart+5 {
-					interval.Sum.Bytes = tt.recovered
-					interval.Reverse.Bytes = tt.reverse
+					forward = tt.recovered * 10_000
+					reverse = tt.reverse * 10_000
 				}
-				flow.Intervals = append(flow.Intervals, interval)
+				flow.ServerOutput.Intervals[index].Sum.Bytes = forward
+				flow.Intervals[index].Reverse.Bytes = reverse
 			}
-			server := flow
-			flow.ServerOutput = &server
-			scenario := "tcp-asymmetric-stall"
 			if tt.bidirectional {
 				scenario += "-bidir"
 			}
 			attachReceiverCounters(&flow, scenario)
-			if _, err := verifyRecovery(scenario, flow, float64(tt.duration), 0); (err != nil) != tt.wantErr {
+			if _, err := verifyRecovery(scenario, flow); (err != nil) != tt.wantErr {
 				t.Fatalf("recovery validation = %v, want error %t", err, tt.wantErr)
 			}
 		})
